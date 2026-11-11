@@ -1,0 +1,4 @@
+aiohttp>=3.9,<4
+pystray>=0.19,<1
+pywin32>=306
+pillow>=10.0,<12

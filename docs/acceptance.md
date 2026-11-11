@@ -16,17 +16,17 @@
 
 | ID | 任务 | 结果 | 日期 | 证据 / 备注 |
 |---|---|---|---|---|
-| T0.1 | 工具链就绪 | 进行中 | 2026-11-11 | `docs/SETUP.md`；JDK17/E8 已满足，E1/E2/E4/E5/E6 待闭环 |
+| T0.1 | 工具链就绪 | 进行中 | 2026-11-11 | JDK17=`<JDK_HOME>\17`(17.0.12)；8765 空闲；`check-env.ps1` 3 阻塞项：E1 无真机 / E2 无 SDK / E4 无 Python 3.11；E5 防火墙规则未加、E6 WOL 待确认 |
 | T0.2 | Android 空壳工程 | 未开始 | — | |
-| T0.3 | PC 空壳工程 | 未开始 | — | |
-| T1.1 | 配置加载 | 未开始 | — | |
-| T1.2 | 单端口 WS+HTTP | 未开始 | — | |
-| T1.3 | 连接与会话管理 | 未开始 | — | |
-| T1.4 | 开关机事件 | 未开始 | — | |
-| T1.5 | Collector 骨架 | 未开始 | — | |
-| T1.6 | 电脑端 Debug 通道 | 未开始 | — | |
-| T1.7 | 托盘与单实例 | 未开始 | — | |
-| T1.8 | PC 单测 | 未开始 | — | |
+| T0.3 | PC 空壳工程 | 通过 | 2026-11-11 | `main.py --version` -> `DeskLink PC Agent 1.0`；`--check-config` 正常配置 exit=0、缺 token exit=1、port=99999 exit=1（解释器为 DSH 内置 3.12，待 3.11 复跑） |
+| T1.1 | 配置加载 | 通过 | 2026-11-11 | 缺 token 启动失败并提示；端口越界报错；`--config` 指定路径生效（同上，3.12 环境） |
+| T1.2 | 单端口 WS+HTTP | 通过 | 2026-11-11 | `scripts/smoke_pc_agent.py` 5 项全 PASS：/status 无 token 401、带 token 200 `{"state":"on","agentVersion":"1.0"}`、WS 握手 401（错 token）、hello+power.on、ping->pong |
+| T1.3 | 连接与会话管理 | 通过 | 2026-11-11 | pytest：hello 字段正确；2 客户端同时收到 `power` 广播；断开后 `hub.count` 归零 |
+| T1.4 | 开关机事件 | 未验证 | — | 需 pywin32 + 真机：`shutdown /s /t 60` 后 2s 内推 power.off 并安全关闭；本机缺 pywin32，EvtSubscribe 调用形式按候选签名自动探测（见 `power.py`） |
+| T1.5 | Collector 骨架 | 通过 | 2026-11-11 | `AfterburnerCollector.enabled is False`、`collect()` 返回 `{}`；启动日志「采集器 afterburner 未启用，跳过 perf 推送」；XML 按小写 `srcName/data` 解析有单测 |
+| T1.6 | 电脑端 Debug 通道 | 通过（部分） | 2026-11-11 | 关闭时 debug 帧被完全忽略（不回复，下一帧直接 pong）；开启时 `dumpState` 返回 power/连接数/采集器；环形 200 条；`mockPerf` 周期推送待联调实测 |
+| T1.7 | 托盘与单实例 | 未验证 | — | `--no-tray` 路径已验证服务可独立运行；托盘菜单、互斥体、退出推 power.off 需 pywin32/pystray 到位后实测 |
+| T1.8 | PC 单测 | 通过 | 2026-11-11 | `pytest -q` -> 14 passed（鉴权 5、协议 8、collector 1），覆盖鉴权/未知 type/hello/广播/collector 默认不发/debug 关闭忽略 |
 | T2.1 | 模型与持久化 | 未开始 | — | |
 | T2.2 | 环形日志 | 未开始 | — | |
 | T2.3 | RootShell | 未开始 | — | |

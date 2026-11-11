@@ -27,9 +27,12 @@ scripts/     check-env.ps1 等开发脚本
 
 ## 当前状态
 
-- [x] 仓库初始化、文档就位、环境自检脚本
+- [x] 仓库初始化、文档就位、环境自检脚本 `scripts/check-env.ps1`
+- [x] T0.3 / M1 PC Agent（`pc_agent/`）：配置、单端口 WS+HTTP、连接管理、1074 监听、Collector 骨架、Debug 通道、托盘、单实例
+  - `pytest -q` 14 passed；`scripts/smoke_pc_agent.py` 5 项全 PASS
+  - 未验证：T1.4 1074 实测、T1.7 托盘/互斥体（需 pywin32 真机）
 - [ ] T0.1 工具链就绪（待 Android SDK、Python 3.11、真机）
-- [ ] T0.2 / T0.3 空壳工程
+- [ ] T0.2 Android 空壳工程
 
 开工自检：
 

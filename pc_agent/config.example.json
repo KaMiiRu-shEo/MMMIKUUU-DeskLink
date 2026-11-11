@@ -1,0 +1,19 @@
+{
+  "token": "change-me-to-a-random-string",
+  "port": 8765,
+  "pcName": "",
+  "logLevel": "INFO",
+  "debug": {
+    "enabled": false,
+    "mockPerfIntervalMs": 1500
+  },
+  "collectors": {
+    "afterburner": {
+      "enabled": false,
+      "host": "127.0.0.1",
+      "port": 82,
+      "username": "MSIAfterburner",
+      "password": ""
+    }
+  }
+}

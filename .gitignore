@@ -18,8 +18,11 @@ venv/
 .pytest_cache/
 pc_agent/config.json
 
-# 本机环境备份（不属于交付物）
+# 本机环境备份与测试脚手架（不属于交付物）
 *-acl-recovery/
+.venvlib/
+.tmp/
+.pipcheck*/
 
 # OS / 编辑器
 .DS_Store
