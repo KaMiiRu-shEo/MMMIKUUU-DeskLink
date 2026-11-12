@@ -61,32 +61,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.core.LaunchMethod
-import com.mmmikuuu.desklink.core.LaunchResult
 import com.mmmikuuu.desklink.core.PackageRepo
-import com.mmmikuuu.desklink.core.PackageResult
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.FreezeArbiter
-import com.mmmikuuu.desklink.mode.FreezeOutcome
+import com.mmmikuuu.desklink.mode.ModeController
+import com.mmmikuuu.desklink.mode.ModeEvent
+import com.mmmikuuu.desklink.mode.ModeStep
+import com.mmmikuuu.desklink.mode.ModeStepKind
+import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.service.CoreService
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 /**
@@ -145,6 +142,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * 记录「主界面是不是真的在前台」。任务 08 的 [com.mmmikuuu.desklink.service.PanelLauncher]
+     * 靠这个进程内标志判断「后台启动 Activity 有没有被系统静默拦掉」（F-04）。
+     *
+     * 只用一个 `@Volatile` 布尔，不申请任何权限、不读 `ActivityManager`（那里拿不到可靠结果）。
+     */
+    override fun onResume() {
+        super.onResume()
+        isForeground = true
+    }
+
+    /** 一旦不可见就置 false：被系统拦掉的启动不会走到这里，所以它能当「是否成功」的判据。 */
+    override fun onPause() {
+        isForeground = false
+        super.onPause()
+    }
+
+    /**
      * 申请 POST_NOTIFICATIONS（仅 Android 13+ 有）。
      *
      * 不判断结果、不看返回值：拒绝了也只是通知栏看不到那条常驻通知，
@@ -184,6 +198,10 @@ class MainActivity : ComponentActivity() {
         // 两者都只被界面读取状态 / 调用方法，界面本身不拼 root 命令。
         val freezeRepo = remember(context) { PackageRepo(context) }
         val freezeArbiter = remember(context) { FreezeArbiter.get(context) }
+
+        // 状态机：全进程唯一（ModeController.get 内部保证）。界面只读它的 state，
+        // 按钮只往里投事件；没有任何一处直接改 UiMode（任务 08 硬性要求 1）。
+        val modeController = remember(context) { ModeController.get(context) }
 
         // form 为 null 表示还在读盘；读到之后才渲染输入框，避免用默认值覆盖已保存值
         var form by remember { mutableStateOf<ConfigForm?>(null) }
@@ -253,12 +271,13 @@ class MainActivity : ComponentActivity() {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // ---------------- 桌面 / 桌搭模式（任务 07） ----------------
+                // ---------------- 桌面 / 桌搭模式（任务 07，任务 08 改为只读状态机） ----------------
                 // 放在连接状态上面：打开 App 第一眼就能看到「全部解冻（应急）」这条安全绳
                 FreezeCard(
                     saved = savedSettings,
                     repo = freezeRepo,
-                    arbiter = freezeArbiter
+                    arbiter = freezeArbiter,
+                    modeController = modeController
                 )
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -267,9 +286,9 @@ class MainActivity : ComponentActivity() {
                 ConnectionStatusCard()
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // ---------------- 开机（任务 06） ----------------
+                // ---------------- 开机（任务 06，任务 08 改为投事件） ----------------
                 // 紧跟在连接状态下面：出门前先看一眼电脑在不在线，再点「开机」
-                WakeCard(saved = savedSettings)
+                WakeCard()
                 Spacer(modifier = Modifier.height(4.dp))
 
                 SelfCheckRow(
@@ -364,26 +383,25 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 「桌面 / 桌搭模式」卡片（任务 07）。
+     * 「桌面 / 桌搭模式」卡片（任务 07 做的按钮，任务 08 改成只读状态机）。
      *
-     * 界面只做四件事：
-     * 1. 读 `FreezeArbiter` 的三个 StateFlow（auto / manual / shouldFreeze）并显示；
-     * 2. 把按钮点击翻译成「改策略 + 调仲裁器」；
-     * 3. 把逐包结果原样列出来（成功/失败 + 原因），失败绝不静默；
-     * 4. 把保护名单画成灰色、Checkbox 禁用，从交互上就选不中。
+     * 界面现在只做三件事：
+     * 1. 读 `ModeController.state`（模式 / 最近事件 / 原因 / 逐包结果）与
+     *    `FreezeArbiter` 的三个只读 StateFlow，原样显示；
+     * 2. 把按钮点击翻译成 [ModeEvent] 投给状态机（**不直接调仲裁器**，
+     *    否则就变成第二个动作发起方，和 power 联动抢着冻结）；
+     * 3. 「全部解冻（应急）」直接调 [ModeController.emergencyUnsuspend]（安全绳，不排队）。
      *
      * 所有 root 命令都在 `PackageRepo` → `RootShell` 里，界面不拼任何命令字符串。
-     * 「全部解冻（应急）」按钮永远 `enabled=true`：即使别的动作正在跑，点它也会取消当前任务、
-     * 立刻执行无条件解冻。
      */
     @Composable
     private fun FreezeCard(
         saved: AppSettings,
         repo: PackageRepo,
-        arbiter: FreezeArbiter
+        arbiter: FreezeArbiter,
+        modeController: ModeController
     ) {
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
+        val modeState by modeController.state.collectAsState()
 
         val auto by arbiter.autoFreeze.collectAsState()
         val manual by arbiter.manualFreeze.collectAsState()
@@ -415,65 +433,9 @@ class MainActivity : ComponentActivity() {
 
         var selected by remember(deskPkgs) { mutableStateOf(deskPkgs.toSet()) }
         var extraPkg by remember { mutableStateOf("") }
-        var results by remember { mutableStateOf<List<FreezeUiResult>>(emptyList()) }
-        var statusLine by remember { mutableStateOf<String?>(null) }
-        var busy by remember { mutableStateOf(false) }
-        var actionJob by remember { mutableStateOf<Job?>(null) }
-
-        // 同一时刻只允许一个冻结/解冻动作；应急按钮会取消旧动作后重新排队
-        val actionMutex = remember { Mutex() }
-        val actionGeneration = remember { AtomicInteger(0) }
 
         val extraValid = extraPkg.trim().let { it.isNotEmpty() && repo.isValidPackageName(it) }
         fun labelOf(pkg: String): String = labels[pkg] ?: pkg
-
-        /**
-         * 启动一个动作。
-         *
-         * @param cancelCurrent true 时先取消正在跑的动作（只给「全部解冻（应急）」用）
-         */
-        fun startAction(cancelCurrent: Boolean, block: suspend () -> Unit) {
-            if (busy && !cancelCurrent) return
-            if (cancelCurrent) actionJob?.cancel()
-
-            val generation = actionGeneration.incrementAndGet()
-            busy = true
-            val newJob = scope.launch {
-                try {
-                    // 串行化：旧动作清理 su 会话时，新动作在这里等，不会两条链路同时发命令
-                    actionMutex.withLock { block() }
-                } catch (e: CancellationException) {
-                    // 被应急按钮取消：把取消继续抛给协程框架，不显示成失败
-                    throw e
-                } catch (e: Exception) {
-                    statusLine = context.getString(
-                        R.string.freeze_status_unexpected,
-                        e.message ?: e.javaClass.simpleName
-                    )
-                } finally {
-                    // 只有「当前这一代」动作能清掉 busy；旧动作晚到的 finally 不能覆盖新动作
-                    if (actionGeneration.get() == generation) busy = false
-                }
-            }
-            actionJob = newJob
-        }
-
-        fun freezeUi(result: PackageResult): FreezeUiResult = FreezeUiResult(
-            label = labelOf(result.pkg),
-            success = result.success,
-            detail = result.reason,
-            isLaunch = false,
-            launchMethod = null
-        )
-
-        fun launchUi(result: LaunchResult): FreezeUiResult = FreezeUiResult(
-            label = labelOf(result.pkg),
-            success = result.success,
-            detail = result.reason,
-            isLaunch = true,
-            launchMethod = result.method
-        )
-
         fun extraIfValid(): String? = extraPkg.trim().takeIf { extraValid }
 
         Card(
@@ -500,17 +462,11 @@ class MainActivity : ComponentActivity() {
                 // ── 安全绳：永远在最上面、永远可点 ─────────────────────────
                 Button(
                     onClick = {
-                        startAction(cancelCurrent = true) {
-                            val extra = extraIfValid()
-                            val all = (deskPkgs + protectedPkgs + listOfNotNull(extra)).distinct()
-                            statusLine = null
-                            // 应急解冻不经过「目标是否变化」的幂等判断，只要真实挂着就解
-                            val outcome: FreezeOutcome = arbiter.emergencyUnsuspend(all)
-                            results = outcome.results.map(::freezeUi)
-                            statusLine = outcome.message
-                        }
+                        // 安全绳：不排队、先打断当前动作，再清 auto/manual 并无条件解冻。
+                        // 具体动作用状态机内部处理（它仍然负责改 UiMode）
+                        modeController.emergencyUnsuspend(listOfNotNull(extraIfValid()))
                     },
-                    // 任何时候都可点：不随 busy 变灰
+                    // 任何时候都可点：不随 busy 变灰（台账第 49 条）
                     enabled = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))
@@ -525,6 +481,34 @@ class MainActivity : ComponentActivity() {
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
+                // ── 状态机（任务 08）：这里**只读**，不参与任何判断 ──────────
+                Text(
+                    text = stringResource(R.string.mode_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = stringResource(R.string.mode_current, uiModeLabel(modeState.uiMode)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = modeColor(modeState.uiMode)
+                )
+                Text(
+                    text = stringResource(
+                        R.string.mode_last_event,
+                        modeState.lastEvent ?: stringResource(R.string.mode_no_event)
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                modeState.reason?.let { reason ->
+                    Text(
+                        text = stringResource(R.string.mode_reason, reason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 // ── 目标状态 ─────────────────────────────────────────────
                 Text(
                     text = stringResource(
@@ -537,7 +521,7 @@ class MainActivity : ComponentActivity() {
                     fontWeight = FontWeight.Medium,
                     color = if (shouldFreeze) Color(0xFFB54708) else Color(0xFF166534)
                 )
-                if (busy) {
+                if (modeState.busy) {
                     Text(
                         text = stringResource(R.string.freeze_busy),
                         style = MaterialTheme.typography.bodySmall,
@@ -549,127 +533,28 @@ class MainActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // 两个按钮都只投事件：真正的 manual/suspend/unsuspend/启动全在状态机里做。
+                    // 「追加测试包名」通过事件参数并进本次动作（验收辅助）。
                     Button(
                         onClick = {
-                            startAction(cancelCurrent = false) {
-                                val extra = extraIfValid()
-                                val pkgs = (
-                                    selected.filterNot { it in protectedPkgs } +
-                                        listOfNotNull(extra)
-                                    ).distinct()
-
-                                if (pkgs.isEmpty()) {
-                                    statusLine = context.getString(R.string.freeze_status_no_selection)
-                                } else {
-                                    statusLine = null
-                                    // 顺序按任务书：先 manual=true，再 suspend 全部
-                                    arbiter.setManual(true)
-                                    val outcome = arbiter.apply(pkgs)
-                                    results = outcome.results.map(::freezeUi)
-                                    statusLine = outcome.message
-                                }
-                            }
+                            modeController.dispatch(
+                                ModeEvent.EnterDesktop,
+                                listOfNotNull(extraIfValid())
+                            )
                         },
-                        enabled = !busy
+                        enabled = !modeState.busy
                     ) {
                         Text(text = stringResource(R.string.freeze_desktop_mode))
                     }
 
                     Button(
                         onClick = {
-                            startAction(cancelCurrent = false) {
-                                val extra = extraIfValid()
-                                val unfreezePkgs = (deskPkgs + listOfNotNull(extra)).distinct()
-
-                                statusLine = context.getString(R.string.freeze_status_unfreezing)
-                                // 只解冻，不启动任何界面；先解冻再用进程列表判断后台是否还在运行。
-                                val outcome = arbiter.ensureUnsuspended(unfreezePkgs)
-                                results = outcome.results.map(::freezeUi)
-
-                                statusLine = context.getString(R.string.freeze_status_waiting_launch)
-                                // 延迟常量全工程唯一来源：Protocol.FREEZE_CMD_DELAY（PLAN.md §6.3）
-                                delay(Protocol.FREEZE_CMD_DELAY)
-
-                                val foreground = saved.deskSetup.foregroundApp?.trim().orEmpty()
-                                val backgrounds = saved.deskSetup.backgroundApps
-                                    .map { it.trim() }
-                                    .filter { it.isNotEmpty() && it != foreground }
-                                    .distinct()
-
-                                // 解冻后查后台应用「是否还在运行」（一次 ps，不逐包起 su）。
-                                // 还在运行 → 只解冻，不再 am start，避免把它的界面顶到前台；
-                                // 没在运行（手机重启后的冷启动 / 被系统杀进程）→ 才启动兜底。
-                                val runningState = if (backgrounds.isEmpty()) {
-                                    emptyMap()
-                                } else {
-                                    repo.queryRunning(backgrounds)
-                                }
-                                val alreadyRunning = backgrounds.filter { runningState[it] == true }
-                                val notRunning = backgrounds.filter { runningState[it] != true }
-
-                                val launchResults = mutableListOf<LaunchResult>()
-                                // 顺序：先启动没在运行的后台，再启动前台。
-                                // 这样即使后台是冷启动、软件界面短暂出现，前台最后启动也会把它压到后面。
-                                notRunning.forEach { pkg ->
-                                    launchResults += repo.launch(pkg)
-                                }
-                                if (foreground.isNotEmpty()) {
-                                    launchResults += repo.launch(foreground)
-                                }
-
-                                // 最后才把 manual 清零（与任务书的事件顺序一致）
-                                arbiter.setManual(false)
-
-                                val rows = mutableListOf<FreezeUiResult>()
-                                rows += outcome.results.map(::freezeUi)
-                                // 后台逐包结果：还在运行的写「跳过启动」，没运行的写真实启动结果
-                                backgrounds.forEach { pkg ->
-                                    val launched = launchResults.firstOrNull { it.pkg == pkg }
-                                    if (launched != null) {
-                                        rows += launchUi(launched)
-                                    } else {
-                                        rows += FreezeUiResult(
-                                            label = labelOf(pkg),
-                                            success = true,
-                                            detail = "解冻后进程仍在运行，未重复启动界面",
-                                            isLaunch = true,
-                                            launchMethod = null
-                                        )
-                                    }
-                                }
-                                // 前台结果放最后，和实际启动顺序一致
-                                if (foreground.isNotEmpty()) {
-                                    launchResults.firstOrNull { it.pkg == foreground }?.let {
-                                        rows += launchUi(it)
-                                    }
-                                }
-                                results = rows
-
-                                val launchFailures = launchResults.count { !it.success }
-                                statusLine = when {
-                                    foreground.isEmpty() && backgrounds.isEmpty() ->
-                                        context.getString(R.string.freeze_status_desk_empty)
-
-                                    launchFailures > 0 -> context.getString(
-                                        R.string.freeze_status_desk_partial,
-                                        launchFailures
-                                    )
-
-                                    foreground.isEmpty() -> context.getString(
-                                        R.string.freeze_status_desk_no_foreground,
-                                        alreadyRunning.size,
-                                        notRunning.size
-                                    )
-
-                                    else -> context.getString(
-                                        R.string.freeze_status_desk_summary,
-                                        alreadyRunning.size,
-                                        notRunning.size
-                                    )
-                                }
-                            }
+                            modeController.dispatch(
+                                ModeEvent.EnterDesk,
+                                listOfNotNull(extraIfValid())
+                            )
                         },
-                        enabled = !busy
+                        enabled = !modeState.busy
                     ) {
                         Text(text = stringResource(R.string.freeze_desk_mode))
                     }
@@ -818,22 +703,22 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium
                 )
-                statusLine?.let { line ->
+                modeState.message?.let { line ->
                     Text(
                         text = line,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF475467)
                     )
                 }
-                if (results.isEmpty()) {
+                if (modeState.steps.isEmpty()) {
                     Text(
                         text = stringResource(R.string.freeze_result_empty),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                results.forEach { result ->
-                    FreezeResultRow(result)
+                modeState.steps.forEach { step ->
+                    ModeStepRow(step = step, label = labelOf(step.pkg))
                 }
             }
         }
@@ -842,58 +727,42 @@ class MainActivity : ComponentActivity() {
     /**
      * 一行逐包结果：`<应用名>：成功 / 失败（原因）`。
      *
-     * 启动结果也用同一套格式：`<应用名>：启动成功（第一级 …）/ 启动失败（原因）`；
-     * 后台应用解冻后仍在运行时显示 `<应用名>：跳过启动（…）`，不再打开软件界面。
+     * 数据来自 `ModeController.state.steps`（由状态机产出，界面只负责翻译成中文）：
+     * - 解冻 / 冻结：`<应用名>：成功（原因）` / `<应用名>：失败（原因）`；
+     * - 启动：`<应用名>：启动成功（第一级 …）` / `<应用名>：启动失败（原因）`；
+     * - 后台仍在运行、没有重复启动：`<应用名>：跳过启动（…）`。
      */
     @Composable
-    private fun FreezeResultRow(result: FreezeUiResult) {
-        val text = when {
-            // 后台应用解冻后进程还在：没有启动界面，属于成功的一种
-            result.isLaunch && result.success && result.launchMethod == null ->
-                stringResource(
-                    R.string.freeze_launch_skipped,
-                    result.label,
-                    result.detail ?: "进程仍在运行"
-                )
+    private fun ModeStepRow(step: ModeStep, label: String) {
+        val detail = step.detail ?: "未知原因"
+        val method = when (step.method) {
+            LaunchMethod.RESOLVE_ACTIVITY -> stringResource(R.string.freeze_launch_method_resolve)
+            LaunchMethod.MONKEY -> stringResource(R.string.freeze_launch_method_monkey)
+            null -> ""
+        }
+        val text = when (step.kind) {
+            ModeStepKind.SKIP_LAUNCH ->
+                stringResource(R.string.freeze_launch_skipped, label, step.detail ?: "进程仍在运行")
 
-            result.isLaunch && result.success -> {
-                val method = when (result.launchMethod) {
-                    LaunchMethod.RESOLVE_ACTIVITY ->
-                        stringResource(R.string.freeze_launch_method_resolve)
-
-                    LaunchMethod.MONKEY ->
-                        stringResource(R.string.freeze_launch_method_monkey)
-
-                    null -> ""
-                }
-                stringResource(R.string.freeze_launch_success, result.label, method)
+            ModeStepKind.LAUNCH -> if (step.success) {
+                stringResource(R.string.freeze_launch_success, label, method)
+            } else {
+                stringResource(R.string.freeze_launch_failed, label, detail)
             }
 
-            result.isLaunch -> stringResource(
-                R.string.freeze_launch_failed,
-                result.label,
-                result.detail ?: "未知原因"
-            )
+            ModeStepKind.UNFREEZE, ModeStepKind.SUSPEND -> when {
+                step.success && !step.detail.isNullOrBlank() ->
+                    stringResource(R.string.freeze_result_success_reason, label, step.detail)
 
-            result.success && !result.detail.isNullOrBlank() -> stringResource(
-                R.string.freeze_result_success_reason,
-                result.label,
-                result.detail
-            )
-
-            result.success -> stringResource(R.string.freeze_result_success, result.label)
-
-            else -> stringResource(
-                R.string.freeze_result_failed_reason,
-                result.label,
-                result.detail ?: "未知原因"
-            )
+                step.success -> stringResource(R.string.freeze_result_success, label)
+                else -> stringResource(R.string.freeze_result_failed_reason, label, detail)
+            }
         }
 
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (result.success) Color(0xFF166534) else Color(0xFFB42318)
+            color = if (step.success) Color(0xFF166534) else Color(0xFFB42318)
         )
     }
 
@@ -1047,6 +916,25 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * 三种界面模式的中文名（任务 08 的 [UiMode]，全工程只读、不写）。
+     */
+    @Composable
+    private fun uiModeLabel(mode: UiMode): String = when (mode) {
+        UiMode.PANEL -> stringResource(R.string.mode_panel)
+        UiMode.DESK -> stringResource(R.string.mode_desk)
+        UiMode.DESKTOP -> stringResource(R.string.mode_desktop)
+    }
+
+    /**
+     * 模式对应的颜色：桌搭绿、桌面橙、面板灰。
+     */
+    private fun modeColor(mode: UiMode): Color = when (mode) {
+        UiMode.DESK -> Color(0xFF166534)
+        UiMode.DESKTOP -> Color(0xFFB54708)
+        UiMode.PANEL -> Color(0xFF475467)
+    }
+
+    /**
      * 把链路错误原因翻成一句中文；文案全部在 `strings.xml` 里。
      */
     @Composable
@@ -1059,19 +947,21 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 「开机」卡片（任务 06 第 4 条）：一个按钮 + 一段状态文字 + 超时后的「重试」。
+     * 「开机」卡片（任务 06 第 4 条；任务 08 起按钮只投 [ModeEvent.WakeClicked]）。
      *
      * 界面这边什么都不做，只做两件事：
      * 1. 订阅 [WakeController.instance] 的状态流，按状态决定按钮能不能点、文字写什么；
-     * 2. 点击时把「当前已保存的配置」交给 controller，由它在 IO 线程里发包、轮询。
+     * 2. 点击时把「点了一下开机」这件事交给状态机 —— 发包、轮询、成功后进哪个模式
+     *    全在 `ModeController` 的 13 行表里，界面不参与判断。
      *
-     * 所以这里**没有**任何 socket、协程计时或重试逻辑 —— 60 秒的上限、2 秒的间隔都在
-     * `PortProbe` 里，界面刷新不会影响它们。
+     * 60 秒上限、2 秒间隔都在 `PortProbe` 里；界面刷新不会影响它们。
      */
     @Composable
-    private fun WakeCard(saved: AppSettings) {
+    private fun WakeCard() {
+        val context = LocalContext.current
         val controller = WakeController.instance
         val state by controller.state.collectAsState()
+        val modeController = remember(context) { ModeController.get(context) }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1101,7 +991,7 @@ class MainActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Button(
-                        onClick = { controller.wake(saved) },
+                        onClick = { modeController.dispatch(ModeEvent.WakeClicked) },
                         // 等待期间禁用：连点也只会被 controller 再挡一次，不会发出一堆包
                         enabled = state.canClickWake
                     ) {
@@ -1110,7 +1000,7 @@ class MainActivity : ComponentActivity() {
 
                     // 60 秒不通才出现「重试」；其他时候不占位置
                     if (state is WakeState.Timeout) {
-                        TextButton(onClick = { controller.wake(saved) }) {
+                        TextButton(onClick = { modeController.dispatch(ModeEvent.WakeClicked) }) {
                             Text(text = stringResource(R.string.wake_retry))
                         }
                     }
@@ -1644,6 +1534,16 @@ class MainActivity : ComponentActivity() {
         /** 日志 tag，排查通知权限时 `adb logcat -s MainActivity`。 */
         private const val TAG = "MainActivity"
 
+        /**
+         * 主界面当前是不是真的在前台（任务 08：判断后台启动 Activity 有没有被拦）。
+         *
+         * `onResume` 置 true、`onPause` 置 false。只给 [com.mmmikuuu.desklink.service.PanelLauncher]
+         * 读，界面自己不读它做任何业务判断。
+         */
+        @Volatile
+        var isForeground: Boolean = false
+            private set
+
         /** 一秒钟的毫秒数，只用于把「最后活跃」换算成秒。 */
         private const val ONE_SECOND_MS = 1_000L
 
@@ -1847,18 +1747,4 @@ private data class ScreenInfo(
     val heightDp: Int,
     val widthPx: Int,
     val heightPx: Int
-)
-
-/**
- * 界面上的一行逐包结果。
- *
- * `isLaunch=true` 时 `launchMethod` 表示走通的 F-02 级别；启动失败时它为 null，
- * 原因在 [detail] 里。冻结/解冻结果则看 [detail]（例如「已是挂起状态」）。
- */
-private data class FreezeUiResult(
-    val label: String,
-    val success: Boolean,
-    val detail: String?,
-    val isLaunch: Boolean,
-    val launchMethod: LaunchMethod?
 )

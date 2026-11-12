@@ -89,6 +89,18 @@ interface PackageOps {
 
     /** 按 F-02 的三级策略启动一个应用。 */
     suspend fun launch(pkg: String): LaunchResult
+
+    /**
+     * 一次查询多个包当前**是否在运行**（有没有对应进程）。
+     *
+     * 任务 07 的「桌搭模式」用它决定「已在运行的后台只解冻、不 `am start`」；
+     * 任务 08 的自动进桌搭复用同一套流程（台账第 50 条）。
+     *
+     * 默认实现返回「全都查不出来」（值是 `null`），调用方会按冷启动处理 ——
+     * 这样单测里的假实现不必为它写代码，行为也依然安全（最多多启动一次界面）。
+     */
+    suspend fun queryRunning(pkgs: List<String>): Map<String, Boolean?> =
+        pkgs.distinct().associateWith { null }
 }
 
 /**
@@ -182,7 +194,7 @@ class PackageRepo(
      *
      * @return 包名 → 是否在运行；`null` 表示查不出来，调用方应按冷启动处理
      */
-    suspend fun queryRunning(pkgs: List<String>): Map<String, Boolean?> {
+    override suspend fun queryRunning(pkgs: List<String>): Map<String, Boolean?> {
         val distinct = pkgs.distinct()
         if (distinct.isEmpty()) return emptyMap()
 

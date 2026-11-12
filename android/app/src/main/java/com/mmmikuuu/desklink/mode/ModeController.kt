@@ -1,0 +1,877 @@
+package com.mmmikuuu.desklink.mode
+
+import android.content.Context
+import android.util.Log
+import com.mmmikuuu.desklink.core.LaunchResult
+import com.mmmikuuu.desklink.core.PackageOps
+import com.mmmikuuu.desklink.core.PackageRepo
+import com.mmmikuuu.desklink.core.PackageResult
+import com.mmmikuuu.desklink.core.WakeController
+import com.mmmikuuu.desklink.core.WakeState
+import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
+import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.debug.DebugBus
+import com.mmmikuuu.desklink.debug.DebugEvent
+import com.mmmikuuu.desklink.net.PcState
+import com.mmmikuuu.desklink.net.PcStateProvider
+import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.service.AndroidModeActions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 状态机（`PLAN.md` §6.4 的 13 行表，`任务书.md` §7.2）。
+ *
+ * ### 它是什么
+ * 整个 App 里**唯一**能改 [UiMode] 的地方。所有输入都收敛成 [ModeEvent]，由本类串行处理：
+ *
+ * ```
+ * 亮灭屏 / power 帧 / WS 断链 / 按钮 / 开机广播
+ *              ↓  翻译成 ModeEvent
+ *        ModeController（单队列 + 单 Mutex）
+ *              ↓  动作 + 结果
+ *      StateFlow<ModeState>  →  UI / 悬浮窗只读
+ * ```
+ *
+ * ### 三条不可退让的规矩（任务 08 硬性要求）
+ * 1. **状态变更只在这里产生**：界面与悬浮窗只读 [state]，不许自己判断「该不该冻结」；
+ * 2. **所有动作串行**：事件进队列，由**一个**消费者协程按顺序取出，每一条都在
+ *    [actionMutex] 里执行，绝不允许两路 suspend/unsuspend 并发；
+ * 3. **同类事件 300ms 内合并**：见 [dispatch] 与 [Protocol.MODE_EVENT_MERGE]。
+ *
+ * ### 13 行表的实现位置
+ * 每个事件一个 `handleXxx()` 方法，方法头注释里写明它在表里的「前置 / 动作 / 结果」，
+ * 方便逐行验收（`docs/验收报告/08-报告.md` 每行给一条证据）。
+ *
+ * ### 线程模型
+ * - [dispatch] 可以在任意线程调用（主线程、广播接收器、IO 协程），它只入队、不等结果；
+ * - 消费者固定跑 [Dispatchers.IO]（root 命令、`am start` 都是阻塞 IO）；
+ * - 需要主线程的动作（例如 `startActivity`）由 [ModeDeviceActions] 的实现自己切回 Main；
+ * - [state] 是 `StateFlow`，界面随便订阅，读到的永远是最新值。
+ *
+ * @param scope 跑状态机的作用域（生产环境：进程级 IO 作用域；单测：`runTest` 的作用域）
+ * @param arbiter 冻结仲裁器（唯一入口 `FreezeArbiter.get(context)`，见台账第 46 条）
+ * @param packages 包操作（生产环境就是 `PackageRepo`；单测注入假实现）
+ * @param settingsProvider 读当前配置（生产环境读 `SettingsStore.settings`；首次会读一次盘）
+ * @param actions 亮屏 / 熄屏 / 弹面板（生产环境是 `AndroidModeActions`）
+ * @param pcStateProvider 电脑四态的当前值（只用来判断「电脑是否离线」这个前置条件）
+ * @param wakeState 开机链路的状态流（由 [start] 桥接成 [ModeEvent.WakeSuccess] / [ModeEvent.WakeFailed]）
+ * @param startWake 真正发起唤醒（生产环境就是 `WakeController.instance.wake`）
+ * @param clock 时间源（单测里换成可控时钟，用来验证 120 秒冷却）
+ */
+class ModeController(
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val arbiter: FreezeArbiter,
+    private val packages: PackageOps,
+    private val settingsProvider: suspend () -> AppSettings,
+    private val actions: ModeDeviceActions,
+    private val pcStateProvider: () -> PcState,
+    private val wakeState: StateFlow<WakeState>,
+    private val startWake: (AppSettings) -> Unit,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+
+    private val _state = MutableStateFlow(ModeState(updatedAt = clock()))
+
+    /** 界面与悬浮窗**唯一**该读的状态（任务 08 硬性要求 1）。 */
+    val state: StateFlow<ModeState> = _state.asStateFlow()
+
+    /** 当前模式的快捷读法（只需要模式的场景用它）。 */
+    val uiMode: UiMode get() = _state.value.uiMode
+
+    // ------------------------------------------------------------------
+    // 串行化
+    // ------------------------------------------------------------------
+
+    /** 事件队列：保证「谁先到谁先处理」，与协程调度顺序无关。 */
+    private val queue = Channel<QueuedEvent>(Channel.UNLIMITED)
+
+    /** 唯一把动作串起来的锁：任何时刻只有一个动作在跑（硬性要求 2）。 */
+    private val actionMutex = Mutex()
+
+    /** 当前正在执行的动作（「全部解冻（应急）」要能打断它）。 */
+    @Volatile
+    private var currentAction: Job? = null
+
+    /** 同类事件合并窗口用的「上次接受时间」。 */
+    private val lastAcceptedAt = HashMap<String, Long>()
+
+    /** 合并窗口的锁（[dispatch] 可能被多线程同时调用）。 */
+    private val mergeLock = Any()
+
+    /** 进程内上一次「成功弹出面板」的时间，用来实现 120 秒冷却（`PLAN.md` §6.3）。 */
+    @Volatile
+    private var lastPanelShownAt: Long = 0L
+
+    private val started = AtomicBoolean(false)
+
+    init {
+        // 唯一的消费者：按入队顺序逐个执行，每条都在 actionMutex 里
+        scope.launch {
+            for (item in queue) {
+                val job = launch {
+                    actionMutex.withLock { handle(item) }
+                }
+                currentAction = job
+                job.join()
+                if (currentAction === job) currentAction = null
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 对外入口
+    // ------------------------------------------------------------------
+
+    /**
+     * 启动过程级的两个桥接（幂等）：
+     * 1. 预热配置（读一次盘，避免第一条事件等磁盘）；
+     * 2. 把 [wakeState] 的成功 / 失败翻译成 [ModeEvent.WakeSuccess] / [ModeEvent.WakeFailed]。
+     *
+     * 为什么唤醒结果是「桥接」而不是在 [handleWakeClicked] 里等：
+     * `WakeController` 最多要等 60 秒（任务 06），如果在状态机里等，会把 [actionMutex] 占 60 秒，
+     * 期间 `power.off` 这种要命的事件就排队了。唤醒链路只发包 + 探测端口、不碰冻结，
+     * 所以它自己串行，结果再以事件形式回到状态机。
+     */
+    fun start() {
+        if (!started.compareAndSet(false, true)) {
+            Log.i(TAG, "状态机已经启动过，本次忽略重复调用")
+            return
+        }
+        Log.i(TAG, "状态机启动：当前模式=${_state.value.uiMode.displayName}")
+        scope.launch {
+            try {
+                settingsProvider()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "启动时预热配置失败（后续事件仍会重试读取）", e)
+            }
+        }
+        scope.launch { bridgeWakeState() }
+    }
+
+    /**
+     * 投递一个事件。
+     *
+     * 合并规则（`PLAN.md` §6.4）：同一类事件在 [Protocol.MODE_EVENT_MERGE] 内重复到达时，
+     * 只处理第一条，后面的丢弃并记日志 —— 典型场景是亮屏瞬间系统连发两次 `SCREEN_ON`。
+     *
+     * @param extraPackages 验收辅助：任务 07 界面上的「追加测试包名」输入框用它把一个
+     *   故意写错的包名并进本次动作，验证「单包失败不影响其余包」。正式路径不传。
+     */
+    fun dispatch(event: ModeEvent, extraPackages: List<String> = emptyList()) {
+        val now = clock()
+        val window = Protocol.MODE_EVENT_MERGE.inWholeMilliseconds
+        synchronized(mergeLock) {
+            val last = lastAcceptedAt[event.name]
+            if (last != null && now - last < window) {
+                Log.i(TAG, "同类事件 ${event.name} 距上次 ${now - last}ms（<$window" + "ms）→ 合并丢弃")
+                return
+            }
+            lastAcceptedAt[event.name] = now
+        }
+
+        val extras = extraPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val extraText = if (extras.isEmpty()) "" else "（追加验收包 $extras）"
+        Log.i(TAG, "事件入队：${event.name}$extraText")
+        val result = queue.trySend(QueuedEvent(event, extras))
+        if (result.isFailure) {
+            // 只有队列被关闭 / 取消时才会走到这里；不许静默
+            val reason = result.exceptionOrNull()?.message ?: "队列已关闭"
+            Log.e(TAG, "事件 ${event.name} 入队失败：$reason")
+            DebugBus.emit { DebugEvent.Error(TAG, "事件 ${event.name} 入队失败：$reason") }
+        }
+    }
+
+    /**
+     * 「全部解冻（应急）」—— 整个项目唯一的安全绳（台账第 49 条）。
+     *
+     * 它**故意不走事件队列**：排队意味着要等前面那个可能卡住的冻结动作跑完，
+     * 而安全绳的定义是「立刻生效」。执行顺序：
+     * 1. 打断当前动作（`cancelAndJoin`，等它把 su 会话清理干净再往下走）；
+     * 2. 让仲裁器清掉 auto / manual 并无条件 `pm unsuspend`（仲裁器内部自己串行）；
+     * 3. 模式回到 [UiMode.PANEL]，逐包结果交给界面。
+     *
+     * 注意：这里仍然由本类改 [UiMode]，符合「状态变更只能由 ModeController 产生」。
+     */
+    fun emergencyUnsuspend(extraPackages: List<String> = emptyList()) {
+        scope.launch {
+            Log.w(TAG, "收到「全部解冻（应急）」：先打断当前动作，再清 auto/manual 并无条件解冻")
+            try {
+                currentAction?.cancelAndJoin()
+                currentAction = null
+
+                val settings = settingsProvider()
+                val all = (deskPackages(settings, extraPackages) + DEFAULT_PROTECTED + settings.protectedPackages)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+
+                _state.update { it.copy(busy = true, lastEvent = EVENT_EMERGENCY) }
+                val outcome = arbiter.emergencyUnsuspend(all)
+                val steps = stepsOf(outcome, ModeStepKind.UNFREEZE)
+                _state.update {
+                    it.copy(busy = false, lastEvent = EVENT_EMERGENCY, steps = steps, message = outcome.message)
+                }
+                logFailures("应急解冻", steps)
+                setUiMode(
+                    UiMode.PANEL,
+                    "用户点了「全部解冻（应急）」：已清除自动/手动冻结标记，并按真实状态解冻 ${steps.size} 个应用"
+                )
+            } catch (e: CancellationException) {
+                Log.w(TAG, "应急解冻被取消")
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "应急解冻失败（这是安全绳，必须看清楚原因）", e)
+                DebugBus.emit { DebugEvent.Error(TAG, "应急解冻失败：${e.message}") }
+                _state.update {
+                    it.copy(busy = false, message = "应急解冻失败：${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 事件分发（13 行表）
+    // ------------------------------------------------------------------
+
+    /** 单条事件的处理入口：统一加日志、统一兜异常、统一维护 busy。 */
+    private suspend fun handle(item: QueuedEvent) {
+        val event = item.event
+        _state.update { it.copy(busy = true, lastEvent = event.name) }
+        Log.i(TAG, "处理事件 ${event.name}（当前模式=${_state.value.uiMode.displayName}）")
+        try {
+            when (event) {
+                ModeEvent.ScreenOn -> handleScreenOn()
+                ModeEvent.PowerOn -> handlePowerOn(SOURCE_POWER_ON, item.extras)
+                ModeEvent.PowerOff -> handlePowerOff(item.extras)
+                ModeEvent.WsDown -> handleWsDown()
+                ModeEvent.WsUp -> handleWsUp()
+                ModeEvent.WakeClicked -> handleWakeClicked()
+                ModeEvent.WakeSuccess -> handleWakeSuccess(item.extras)
+                ModeEvent.WakeFailed -> handleWakeFailed()
+                ModeEvent.ToggleManualFreeze -> handleToggleManualFreeze(item.extras)
+                ModeEvent.EnterDesk -> enterDesk(item.extras, "用户点「桌搭模式」")
+                ModeEvent.EnterDesktop -> enterDesktop(item.extras, "用户点「桌面模式」")
+                ModeEvent.BootCompleted -> handleBootCompleted(item.extras)
+                ModeEvent.OrientationChanged -> handleOrientationChanged()
+            }
+        } catch (e: CancellationException) {
+            // 应急解冻会打断正在跑的动作：这不是错误，把取消继续抛出去
+            Log.w(TAG, "事件 ${event.name} 被取消（多半是点了「全部解冻（应急）」）")
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "处理事件 ${event.name} 时出现未预期的异常", e)
+            DebugBus.emit { DebugEvent.Error(TAG, "处理事件 ${event.name} 失败：${e.message}") }
+            _state.update {
+                it.copy(message = "处理 ${event.name} 失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        } finally {
+            // 取消路径也要把 busy 清掉；这里不挂起，所以在已取消的协程里也能执行
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 第 1 行：ScreenOn
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 1 行 —— `ScreenOn`
+     *
+     * - 前置：距上次弹面板 > [Protocol.SCREEN_ON_COOLDOWN]（120 秒）**且** 电脑离线；
+     * - 动作：启动 `MainActivity`（失败 → 全屏 Intent 通知兜底，F-04 / F-20）；
+     * - 结果：[UiMode.PANEL]。
+     *
+     * 两个额外前置（都来自任务书，不属于 13 行表但会影响行为）：
+     * 1. `autoShowPanelOnScreenOn=false` 时按设置不弹（T3.4 的验收要求）；
+     * 2. 电脑「离线」的判定包括 `Error`（连不上主机 / token 错 / 配置不全）——
+     *    这些状态下用户更需要面板，所以按离线处理，日志里会写明具体是哪一种。
+     */
+    private suspend fun handleScreenOn() {
+        val cooldown = Protocol.SCREEN_ON_COOLDOWN.inWholeMilliseconds
+        val elapsed = clock() - lastPanelShownAt
+        if (lastPanelShownAt > 0L && elapsed < cooldown) {
+            Log.i(TAG, "ScreenOn：距上次弹面板 ${elapsed}ms < 冷却 ${cooldown}ms，本次不弹")
+            return
+        }
+
+        val pcState = pcStateProvider()
+        if (!isPcOffline(pcState)) {
+            Log.i(TAG, "ScreenOn：电脑状态是「${describePcState(pcState)}」，不是离线，按表不弹面板")
+            return
+        }
+
+        val settings = settingsProvider()
+        if (!settings.autoShowPanelOnScreenOn) {
+            Log.i(TAG, "ScreenOn：设置里 autoShowPanelOnScreenOn=false，按设置不启动面板")
+            return
+        }
+
+        val outcome = actions.showPanel()
+        when (outcome.method) {
+            PanelMethod.ACTIVITY -> {
+                lastPanelShownAt = clock()
+                setUiMode(UiMode.PANEL, "亮屏且电脑离线（${describePcState(pcState)}）→ 已启动主面板")
+            }
+
+            PanelMethod.FULL_SCREEN_NOTIFICATION -> {
+                lastPanelShownAt = clock()
+                Log.w(TAG, "ScreenOn：后台启动 Activity 被系统拦掉，已改发全屏 Intent 通知兜底")
+                DebugBus.emit {
+                    DebugEvent.Error(TAG, "亮屏弹面板失败，已降级为全屏通知：${outcome.detail ?: "原因未知"}")
+                }
+                setUiMode(UiMode.PANEL, "亮屏且电脑离线 → 主面板被拦，已发全屏通知（${outcome.detail}）")
+            }
+
+            PanelMethod.FAILED -> {
+                // 两条路都不通：不改模式、不更新冷却（下次亮屏还要再试），但必须留痕
+                val detail = outcome.detail ?: "原因未知"
+                Log.e(TAG, "ScreenOn：面板没弹出来，全屏通知也失败：$detail")
+                DebugBus.emit { DebugEvent.Error(TAG, "亮屏弹面板彻底失败：$detail") }
+                _state.update { it.copy(message = "亮屏要弹面板，但主界面与全屏通知都失败了：$detail") }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 第 2、3 行：PowerOff
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 2 行 —— `PowerOff` 且 `autoExitDeskOnShutdown=true`
+     *
+     * - 动作：关机动画（任务 13，本任务只记日志）→ 冻结 → 面板 → `keyevent 223` 熄屏；
+     * - 结果：[UiMode.PANEL]。
+     *
+     * 表第 3 行 —— `PowerOff` 且开关关闭：**无动作**，模式不变（靠日志与单测证明）。
+     *
+     * 说明：冻结失败也继续走「面板 + 熄屏」—— 用户能看见的最后反馈不能因为一个包失败就没了，
+     * 失败原因会逐包写进 [ModeState.steps] 与日志。
+     */
+    private suspend fun handlePowerOff(extras: List<String>) {
+        val settings = settingsProvider()
+        if (!settings.autoExitDeskOnShutdown) {
+            Log.i(
+                TAG,
+                "PowerOff：autoExitDeskOnShutdown=false → 按表不动作，模式保持 ${_state.value.uiMode.displayName}"
+            )
+            _state.update { it.copy(message = "电脑关机，但「关机自动退桌搭」已关闭，本次不动作") }
+            return
+        }
+
+        Log.i(TAG, "PowerOff：电脑已关机（1074）→ 开始收摊（过渡动画留给任务 13，本任务不播放）")
+        val pkgs = deskPackages(settings, extras)
+
+        // 表：关机动画 → 冻结。动画缺席不影响冻结与熄屏，这里直接进冻结
+        arbiter.setAuto(true)
+        val outcome = arbiter.apply(pkgs)
+        val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
+        _state.update { it.copy(steps = steps, message = outcome.message) }
+        logFailures("关机自动冻结", steps)
+
+        // 表：冻结 → 面板 → 熄屏。先切模式，再熄屏（熄屏后人就看不见了）
+        setUiMode(UiMode.PANEL, "电脑关机（power.off）→ 冻结 ${steps.size} 个应用 → 面板 → 熄屏")
+        if (!actions.sleepScreen()) {
+            Log.e(TAG, "PowerOff：熄屏命令（keyevent 223）没有执行成功，屏幕可能还亮着")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 第 4、5、6 行：PowerOn / BootCompleted
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 4 行 —— `PowerOn` 且 `autoEnterDeskOnBoot=true`
+     *
+     * - 动作：解冻 → 桌搭动作（解冻全部 → 等 1 秒 → 先启动后台、再启动前台）→ 亮屏；
+     * - 结果：[UiMode.DESK]。
+     *
+     * 表第 5 行 —— `PowerOn` 且开关关闭：只亮屏，模式不变。
+     *
+     * 两条都先做同一件事：**清掉 `autoFreeze`**。这是 `PLAN.md` §6.4 约束里
+     * 「`autoFreeze` 清除必须由 `power.on`」的唯一实现点；清完之后调一次 [FreezeArbiter.apply]，
+     * 让真实状态（有没有真的挂着）与策略保持一致 —— 否则会出现「策略说不冻、应用却还挂着」。
+     */
+    private suspend fun handlePowerOn(source: String, extras: List<String>) {
+        val settings = settingsProvider()
+
+        if (arbiter.autoFreeze.value) {
+            Log.i(TAG, "$source：按「autoFreeze 只能由 power.on 清除」的约定清掉自动冻结标记")
+        }
+        arbiter.setAuto(false)
+
+        if (!settings.autoEnterDeskOnBoot) {
+            Log.i(TAG, "$source：autoEnterDeskOnBoot=false → 只清冻结标记 + 亮屏，不启动桌搭")
+            val outcome = arbiter.apply(deskPackages(settings, extras))
+            val steps = stepsOf(outcome, ModeStepKind.UNFREEZE)
+            _state.update { it.copy(steps = steps, message = outcome.message) }
+            logFailures("开机解冻", steps)
+            wakeScreenOrLog("$source（只亮屏）")
+            return
+        }
+
+        enterDesk(extras, "$source → 自动进桌搭模式（autoEnterDeskOnBoot=true）")
+        // 表：解冻 → 桌搭动作 → 亮屏。放在最后，保证亮屏时翻页时钟已经在前台
+        wakeScreenOrLog(source)
+    }
+
+    /**
+     * 表第 6 行 —— `BootCompleted`：等价于 [ModeEvent.PowerOn]（按 `autoEnterDeskOnBoot`）。
+     */
+    private suspend fun handleBootCompleted(extras: List<String>) {
+        Log.i(TAG, "BootCompleted：手机开机完成，按表等价于 PowerOn（看 autoEnterDeskOnBoot）")
+        handlePowerOn(SOURCE_BOOT, extras)
+    }
+
+    // ------------------------------------------------------------------
+    // 第 7、8 行：WsDown / WsUp
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 7 行 —— `WsDown`（8 秒没有入站帧）
+     *
+     * - 前置：「持续 8 秒」由 `WsClient` 的 `Protocol.WS_DEAD_AFTER` 保证，事件到达时已经成立；
+     * - 动作：`autoFreeze=true` → 若当前是 [UiMode.DESK] 则冻结；
+     * - 结果：[UiMode.DESKTOP]。
+     *
+     * 不在 DESK 时只置标记、不执行冻结：表里写的是「若 DESK 则冻结」，
+     * 面板模式下（用户正在看面板）贸然冻结会让用户莫名其妙。日志会写清当前模式。
+     */
+    private suspend fun handleWsDown() {
+        arbiter.setAuto(true)
+        val mode = _state.value.uiMode
+        if (mode != UiMode.DESK) {
+            Log.i(TAG, "WsDown：已置 autoFreeze=true；当前模式 ${mode.displayName} 不是 DESK，按表不执行冻结")
+            _state.update { it.copy(message = "与电脑断开超过 8 秒，已置自动冻结标记（当前不是桌搭模式，未执行冻结）") }
+            return
+        }
+
+        val settings = settingsProvider()
+        val outcome = arbiter.apply(deskPackages(settings, emptyList()))
+        val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
+        _state.update { it.copy(steps = steps, message = outcome.message) }
+        logFailures("断链自动冻结", steps)
+        setUiMode(UiMode.DESKTOP, "8 秒没有收到电脑消息（WsDown）→ 自动冻结 ${steps.size} 个应用")
+    }
+
+    /**
+     * 表第 8 行 —— `WsUp`
+     *
+     * 表里这一行的「动作」写的是 `autoFreeze=false`，但 `PLAN.md` §6.4 的约束与
+     * `任务书.md` §7.1 都明确：**`autoFreeze` 的清除必须由 `power.on` 触发**，
+     * 不能因为「WS 连上了」就清除（电脑可能还关着，只是 Agent 重启或网络抖动）。
+     * 两者冲突时按后者实现 —— 本次任务书【已知现场】也是这么要求的。
+     *
+     * 所以这里只记日志：真正的解冻发生在紧随其后的 `power.on`
+     * （连接建立时 `WsClient` 会自动发 `requestStatus`，电脑端回一帧 `power`）。
+     */
+    private suspend fun handleWsUp() {
+        Log.i(
+            TAG,
+            "WsUp：WS 链路已恢复；按「autoFreeze 只能由 power.on 清除」的约定这里不解冻" +
+                "（autoFreeze=${arbiter.autoFreeze.value}，manualFreeze=${arbiter.manualFreeze.value}，" +
+                "模式=${_state.value.uiMode.displayName}）"
+        )
+        _state.update { it.copy(message = "与电脑的连接已恢复，等电脑回 power.on 后再自动解冻") }
+    }
+
+    // ------------------------------------------------------------------
+    // 第 9 行：WakeClicked
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 9 行 —— `WakeClicked`
+     *
+     * - 前置：已配置 PC 地址 + WOL MAC；
+     * - 动作：开机动画（任务 13）→ `WolSender.wake()` → `PortProbe`；
+     * - 结果：动画（`UiMode` 不变；成功 / 失败由 [bridgeWakeState] 转成
+     *   [ModeEvent.WakeSuccess] / [ModeEvent.WakeFailed] 再回来）。
+     */
+    private suspend fun handleWakeClicked() {
+        val settings = settingsProvider()
+        if (settings.pcHost.isBlank()) {
+            failWith("点「开机」失败：配置里还没有 PC 地址", "WakeClicked 前置不成立：pcHost 为空")
+            return
+        }
+        if (settings.wolMac.isBlank()) {
+            failWith("点「开机」失败：配置里还没有 WOL MAC", "WakeClicked 前置不成立：wolMac 为空")
+            return
+        }
+
+        startWake(settings)
+        Log.i(TAG, "WakeClicked：已交给 WakeController 发包并轮询（动画留给任务 13）；本次不改 UiMode")
+        _state.update { it.copy(message = "正在给电脑发唤醒包，等待就绪端口…") }
+    }
+
+    // ------------------------------------------------------------------
+    // 第 10、11 行：WakeSuccess / WakeFailed
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 10 行 —— `WakeSuccess`
+     *
+     * - 前置：开机动画在（任务 13 之前没有动画，这一条恒成立）；
+     * - 动作：`finish()`（动画）→ 按 `enterDeskAfterManualWake` 决定进哪个模式；
+     * - 结果：[UiMode.DESK]（开关为 true）或 [UiMode.DESKTOP]（开关为 false）。
+     */
+    private suspend fun handleWakeSuccess(extras: List<String>) {
+        val settings = settingsProvider()
+        if (settings.enterDeskAfterManualWake) {
+            enterDesk(extras, "手动唤醒成功 → 进桌搭模式（enterDeskAfterManualWake=true）")
+        } else {
+            Log.i(TAG, "WakeSuccess：enterDeskAfterManualWake=false → 只切桌面模式，不启动桌搭应用")
+            enterDesktop(extras, "手动唤醒成功 → 进桌面模式（enterDeskAfterManualWake=false）")
+        }
+    }
+
+    /**
+     * 表第 11 行 —— `WakeFailed`
+     *
+     * - 动作：动画失败态（重试 / 取消，任务 13）；本任务只把原因写进状态与日志；
+     * - 结果：**不变**。
+     */
+    private suspend fun handleWakeFailed() {
+        val reason = (wakeState.value as? WakeState.Failed)?.reason
+            ?: "唤醒超时（60 秒内就绪端口一直没通）"
+        Log.e(TAG, "WakeFailed：$reason；动画失败态留给任务 13，本次不改 UiMode")
+        DebugBus.emit { DebugEvent.Error(TAG, "唤醒失败：$reason") }
+        _state.update { it.copy(message = "唤醒失败：$reason") }
+    }
+
+    // ------------------------------------------------------------------
+    // 第 12、13 行：ToggleManualFreeze / EnterDesk / EnterDesktop
+    // ------------------------------------------------------------------
+
+    /**
+     * 表第 12 行 —— `ToggleManualFreeze`
+     *
+     * - 动作：`manualFreeze` 取反；
+     * - 结果：取反后为 true → [UiMode.DESKTOP]；为 false → [UiMode.DESK]。
+     *
+     * 判断「现在冻不冻」看的是策略目标（`shouldFreeze`），不是模式名：
+     * 模式可能停在 PANEL，而策略已经被别的路径改过。
+     */
+    private suspend fun handleToggleManualFreeze(extras: List<String>) {
+        if (arbiter.shouldFreeze.value) {
+            enterDesk(extras, "手动切换冻结开关 → 解除冻结，回桌搭模式")
+        } else {
+            enterDesktop(extras, "手动切换冻结开关 → 冻结，进桌面模式")
+        }
+    }
+
+    /**
+     * 表第 13 行 —— `EnterDesk`
+     *
+     * - 动作：`unsuspend` 全部 → `delay 1s`（[Protocol.FREEZE_CMD_DELAY]）→ **先启动后台、再启动前台**；
+     * - 结果：[UiMode.DESK]。
+     *
+     * 顺序与任务 07 的实测修正一致（`PLAN.md` §6.4 字面写的「前台→后台」是错的）：
+     * 先起前台会让 Live2D 的悬浮窗盖在翻页时钟上面。另外**已在运行的后台应用只解冻、不 `am start`**，
+     * 否则 Live2D 会弹出软件界面而不是保留桌面悬浮形态（台账第 50 条）。
+     */
+    private suspend fun enterDesk(extras: List<String>, reason: String) {
+        val settings = settingsProvider()
+        val setup = settings.deskSetup
+        val foreground = setup.foregroundApp?.trim()?.takeIf { it.isNotEmpty() }
+        val backgrounds = setup.backgroundApps
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != foreground }
+            .distinct()
+        val extra = extras.map { it.trim() }.filter { it.isNotEmpty() }
+
+        // 步骤 1：先清手动冻结标记，再无条件解冻（桌搭模式的语义是「我要用这些应用」）
+        arbiter.setManual(false)
+        val all = (listOfNotNull(foreground) + backgrounds + extra).distinct()
+        val outcome = arbiter.ensureUnsuspended(all)
+        val steps = mutableListOf<ModeStep>()
+        outcome.results.forEach { result ->
+            steps += ModeStep(
+                pkg = result.pkg,
+                kind = ModeStepKind.UNFREEZE,
+                success = result.success,
+                detail = result.reason
+            )
+        }
+        logFailures("桌搭模式解冻", steps)
+        _state.update {
+            it.copy(
+                steps = steps.toList(),
+                message = "已解冻 ${outcome.results.size} 个应用，等待 " +
+                    "${Protocol.FREEZE_CMD_DELAY.inWholeMilliseconds}ms 后启动桌搭"
+            )
+        }
+
+        // 步骤 2：等 1 秒（FREEZE_CMD_DELAY，全工程唯一来源）
+        delay(Protocol.FREEZE_CMD_DELAY)
+
+        // 步骤 3：一次 ps 查后台是否还在运行（绝不逐包起 su）
+        val running = if (backgrounds.isEmpty()) emptyMap() else packages.queryRunning(backgrounds)
+        val alreadyRunning = backgrounds.filter { running[it] == true }
+        val needLaunch = backgrounds.filter { running[it] != true }
+        alreadyRunning.forEach { pkg ->
+            steps += ModeStep(
+                pkg = pkg,
+                kind = ModeStepKind.SKIP_LAUNCH,
+                success = true,
+                detail = "解冻后进程仍在运行，未重复启动界面"
+            )
+        }
+
+        // 步骤 4：先启动没在运行的后台，再启动前台（保证时钟最终在最上层）
+        var launchFailures = 0
+        needLaunch.forEach { pkg ->
+            val launched = packages.launch(pkg)
+            if (!launched.success) launchFailures += 1
+            steps += launchToStep(launched)
+        }
+        if (foreground != null) {
+            val launched = packages.launch(foreground)
+            if (!launched.success) launchFailures += 1
+            steps += launchToStep(launched)
+        } else {
+            Log.w(TAG, "enterDesk：配置里没有前台应用，只解冻 / 启动后台")
+        }
+
+        val message = when {
+            all.isEmpty() -> "配置里没有桌搭应用，只切到了桌搭模式"
+            launchFailures > 0 -> "桌搭模式完成，但有 $launchFailures 个应用启动失败（见逐包结果）"
+            foreground == null ->
+                "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；未配置前台应用"
+
+            else -> "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台已置顶"
+        }
+        _state.update { it.copy(steps = steps.toList(), message = message) }
+        setUiMode(UiMode.DESK, reason)
+    }
+
+    /**
+     * 表第 13 行（桌面）—— `EnterDesktop`
+     *
+     * - 动作：`manualFreeze=true` → `suspend` 全部；
+     * - 结果：[UiMode.DESKTOP]。
+     */
+    private suspend fun enterDesktop(extras: List<String>, reason: String) {
+        val settings = settingsProvider()
+        arbiter.setManual(true)
+        val outcome = arbiter.apply(deskPackages(settings, extras))
+        val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
+        _state.update { it.copy(steps = steps, message = outcome.message) }
+        logFailures("桌面模式冻结", steps)
+        setUiMode(UiMode.DESKTOP, reason)
+    }
+
+    /**
+     * 表第 13 行（转屏）—— `OrientationChanged`
+     *
+     * - 动作：只触发几何重算与面板收起（悬浮窗是任务 09 / 10，本任务只记日志）；
+     * - 结果：**不改** `UiMode`（`任务书.md` §7.3）。
+     */
+    private suspend fun handleOrientationChanged() {
+        Log.i(TAG, "OrientationChanged：几何重算与面板收起留给任务 09 / 10，本次不改 UiMode")
+    }
+
+    // ------------------------------------------------------------------
+    // 状态写入（全工程唯一改 UiMode 的地方）
+    // ------------------------------------------------------------------
+
+    /**
+     * 改模式、写日志、写 `DebugEvent.StateChange(from,to,reason)`。
+     *
+     * **调用点只允许出现在本类里**（任务 08 硬性要求 1，验收时用 grep 校对）。
+     */
+    private fun setUiMode(to: UiMode, reason: String) {
+        val from = _state.value.uiMode
+        if (from == to) {
+            _state.update { it.copy(reason = reason, updatedAt = clock()) }
+            Log.i(TAG, "模式保持 ${from.displayName}：$reason")
+            return
+        }
+        _state.update { it.copy(uiMode = to, reason = reason, updatedAt = clock()) }
+        Log.i(TAG, "模式变化 ${from.displayName} → ${to.displayName}：$reason")
+        DebugBus.emit { DebugEvent.StateChange(from.displayName, to.displayName, reason) }
+    }
+
+    // ------------------------------------------------------------------
+    // 小工具
+    // ------------------------------------------------------------------
+
+    /** 桌搭应用清单 = 前台 + 后台 + 验收追加包（去重、去空、保序）。 */
+    private fun deskPackages(settings: AppSettings, extras: List<String>): List<String> {
+        val setup = settings.deskSetup
+        return (listOfNotNull(setup.foregroundApp) + setup.backgroundApps + extras)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    /** 把 `PackageResult` 列表翻成界面用的步骤列表。 */
+    private fun stepsOf(outcome: FreezeOutcome, kind: ModeStepKind): List<ModeStep> =
+        outcome.results.map { result: PackageResult ->
+            ModeStep(pkg = result.pkg, kind = kind, success = result.success, detail = result.reason)
+        }
+
+    /** 启动结果 → 步骤结果（失败原因必填，绝不留空）。 */
+    private fun launchToStep(result: LaunchResult): ModeStep = ModeStep(
+        pkg = result.pkg,
+        kind = ModeStepKind.LAUNCH,
+        success = result.success,
+        detail = result.reason ?: result.component,
+        method = result.method
+    )
+
+    /** 失败逐包写日志 + Debug 事件；全部成功时只写一行汇总。 */
+    private fun logFailures(action: String, steps: List<ModeStep>) {
+        val failures = steps.filter { !it.success }
+        if (failures.isEmpty()) {
+            Log.i(TAG, "$action：${steps.size} 个全部成功")
+            return
+        }
+        failures.forEach { step ->
+            val detail = step.detail ?: "没有给出原因"
+            Log.e(TAG, "$action ${step.pkg} 失败：$detail")
+            DebugBus.emit { DebugEvent.Error(TAG, "$action ${step.pkg} 失败：$detail") }
+        }
+        Log.e(TAG, "$action：${steps.size} 个里有 ${failures.size} 个失败（其余不受影响）")
+    }
+
+    /** 统一失败出口：日志 + Debug 事件 + 一句给界面的中文说明（模式不变）。 */
+    private fun failWith(message: String, logMessage: String) {
+        Log.e(TAG, logMessage)
+        DebugBus.emit { DebugEvent.Error(TAG, logMessage) }
+        _state.update { it.copy(message = message) }
+    }
+
+    /** 亮屏命令失败要留痕（这条不改变模式，只影响用户看到的画面）。 */
+    private suspend fun wakeScreenOrLog(source: String) {
+        if (!actions.wakeScreen()) {
+            Log.e(TAG, "$source：亮屏命令（keyevent 224）没有执行成功，屏幕可能还是灭的")
+        }
+    }
+
+    /**
+     * 把开机链路的状态翻译成状态机事件（[start] 里挂上的桥）。
+     *
+     * 只有终态才翻译：`Ready` → 成功，`Timeout` / `Failed` → 失败；
+     * `Idle / Sending / Waiting / Cancelled` 是过程态或用户主动取消，不产生事件。
+     */
+    private suspend fun bridgeWakeState() {
+        // StateFlow 自身就会去重（值没变不会重新发射），这里不需要再 distinctUntilChanged
+        wakeState.collect { wake ->
+            when (wake) {
+                is WakeState.Ready -> {
+                    Log.i(TAG, "开机链路成功（skipped=${wake.skipped}）→ WakeSuccess")
+                    dispatch(ModeEvent.WakeSuccess)
+                }
+
+                WakeState.Timeout, is WakeState.Failed -> {
+                    Log.w(TAG, "开机链路失败（$wake）→ WakeFailed")
+                    dispatch(ModeEvent.WakeFailed)
+                }
+
+                WakeState.Cancelled -> Log.i(TAG, "用户取消了开机等待，不产生状态机事件")
+
+                WakeState.Idle, WakeState.Sending, is WakeState.Waiting -> Unit
+            }
+        }
+    }
+
+    /** 「电脑离线」判定：离线、或需要用户处理的错误（token 错 / 连不上主机 / 配置不全）。 */
+    private fun isPcOffline(state: PcState): Boolean = when (state) {
+        PcState.Offline -> true
+        is PcState.Error -> true
+        PcState.Online, PcState.Connecting -> false
+    }
+
+    /** 电脑四态的中文描述（只用于日志与原因串）。 */
+    private fun describePcState(state: PcState): String = when (state) {
+        PcState.Online -> "在线"
+        PcState.Offline -> "离线"
+        PcState.Connecting -> "连接中"
+        is PcState.Error -> "错误（${state.reason}）"
+    }
+
+    /** 队列里的一条事件。 */
+    private data class QueuedEvent(
+        val event: ModeEvent,
+        val extras: List<String>
+    )
+
+    companion object {
+        /** 日志 tag：`adb logcat -s ModeController`。 */
+        const val TAG: String = "ModeController"
+
+        /** [ModeState.lastEvent] 里表示「应急解冻」的值（它不是 13 行表里的事件）。 */
+        const val EVENT_EMERGENCY: String = "EmergencyUnsuspend"
+
+        /** `power.on` 的来源标注。 */
+        private const val SOURCE_POWER_ON = "PowerOn"
+
+        /** 开机广播的来源标注。 */
+        private const val SOURCE_BOOT = "BootCompleted"
+
+        /** 进程内单例（`start()` 幂等；重复调用不会起第二套队列）。 */
+        @Volatile
+        private var instance: ModeController? = null
+
+        /**
+         * 取全进程共用的状态机。
+         *
+         * 依赖全部在这里装配，任何一处都不许再 `new` 第二个 `ModeController` ——
+         * 有两个状态机就等于有两个真相，那正是这个任务要消灭的东西。
+         *
+         * 配置读取只读 `SettingsStore.settings` 这个内存 `StateFlow`：进程刚启动时读一次盘，
+         * 之后事件处理不再碰磁盘。
+         *
+         * 装配点（`build`）是全文件唯一引用 `service` 层的地方：状态机本身不认识 Android 界面，
+         * 只认 [ModeDeviceActions] 接口；界面动作的实现和装配放在这里，`ui` 层就只剩 `get()` 一句。
+         */
+        fun get(context: Context): ModeController {
+            instance?.let { return it }
+            return synchronized(this) {
+                instance ?: build(context.applicationContext).also {
+                    instance = it
+                    Log.i(TAG, "ModeController 单例已创建")
+                }
+            }
+        }
+
+        /** 装配生产环境依赖。 */
+        private fun build(appContext: Context): ModeController {
+            val settingsStore = SettingsStore.get(appContext)
+            val loaded = AtomicBoolean(false)
+            return ModeController(
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                arbiter = FreezeArbiter.get(appContext),
+                packages = PackageRepo(appContext),
+                settingsProvider = {
+                    // 首次读一次盘；之后直接读内存里的 StateFlow（不碰磁盘，主线程也安全）
+                    if (loaded.compareAndSet(false, true)) {
+                        settingsStore.load()
+                    }
+                    settingsStore.settings.value
+                },
+                actions = AndroidModeActions(appContext),
+                pcStateProvider = { PcStateProvider.state.value },
+                wakeState = WakeController.instance.state,
+                startWake = { settings -> WakeController.instance.wake(settings) }
+            )
+        }
+    }
+}

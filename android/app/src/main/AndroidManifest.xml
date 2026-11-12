@@ -50,11 +50,28 @@
               FOREGROUND_SERVICE_DATA_SYNC 权限，否则 targetSdk 34 上启动会直接抛异常；
             - exported=false：只有本应用能拉起它，外部无法启动这个常驻服务；
             - 不许再加第二个常驻服务（任务 05 硬性要求 2）。
+
+            任务 08 起它还负责：运行时注册亮灭屏接收器（ScreenReceiver 不在本文件注册）、
+            把 power 帧与链路通断翻译成状态机事件。
         -->
         <service
             android:name=".service.CoreService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+            开机自启（任务 08）：BOOT_COMPLETED 只能静态注册，运行时注册收不到。
+            - exported=true 是系统广播的常规写法，BOOT_COMPLETED 是受保护广播，只有系统能发；
+            - 收到后做两件事：拉起 CoreService、投递 BootCompleted 事件（等价于 PowerOn）。
+        -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

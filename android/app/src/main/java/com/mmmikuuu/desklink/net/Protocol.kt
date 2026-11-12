@@ -118,6 +118,22 @@ object Protocol {
     /** Debug 状态浮层刷新间隔（任务 14 使用）。 */
     val DEBUG_OVERLAY_REFRESH: Duration = 2.seconds
 
+    /**
+     * 同类事件合并窗口（任务 08 使用）。
+     *
+     * `PLAN.md` §6.4 的约束里写的「300ms 内同类事件合并」：同一类事件在窗口内重复到达时，
+     * 状态机只处理第一条、后面的直接丢弃并记日志。数值只允许在这里出现。
+     */
+    val MODE_EVENT_MERGE: Duration = 300.milliseconds
+
+    /**
+     * 「启动 MainActivity 弹面板」之后，等多久判定「系统把后台启动拦掉了」（任务 08 使用，F-04）。
+     *
+     * 后台启动 Activity 被拦时 `startActivity` **不会抛异常**（静默失败），
+     * 只能等一小会儿再看主界面有没有真的到前台；等不到就走全屏 Intent 通知兜底。
+     */
+    val PANEL_LAUNCH_TIMEOUT: Duration = 1_200.milliseconds
+
     /** 界面「最后活跃 N 秒前」的刷新间隔；纯 UI 计时，不属于 §6.3。 */
     val UI_CLOCK_TICK: Duration = 1.seconds
 }

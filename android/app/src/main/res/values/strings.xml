@@ -169,4 +169,23 @@
     <string name="notification_channel_description">保持与电脑的连接，电脑开关机时才能第一时间收到通知</string>
     <string name="notification_running_title">DeskLink 正在运行</string>
     <string name="notification_running_text">正在后台保持与电脑的连接（手机与电脑需在同一 Wi-Fi）</string>
+
+    <!-- 状态机（任务 08）：界面只读 ModeController.state，这些是纯显示文案 -->
+    <string name="mode_title">状态机（只读）</string>
+    <string name="mode_current">当前模式：%1$s</string>
+    <string name="mode_last_event">最近事件：%1$s</string>
+    <string name="mode_no_event">还没有处理过事件</string>
+    <string name="mode_reason">原因：%1$s</string>
+    <string name="mode_panel">面板</string>
+    <string name="mode_desk">桌搭模式</string>
+    <string name="mode_desktop">桌面模式</string>
+
+    <!-- 亮屏弹面板的兜底通知（任务 08，F-04 / F-20） -->
+    <string name="panel_channel_name">面板兜底通知</string>
+    <string name="panel_channel_description">亮屏自动弹面板被系统拦截时，用通知把面板叫出来</string>
+    <string name="panel_notification_title">点这里打开 DeskLink 面板</string>
+    <string name="panel_notification_text">电脑离线，亮屏自动弹面板被系统拦住了，点一下打开面板。</string>
+    <string name="panel_notification_text_no_fullscreen">电脑离线，但「全屏通知」没有授权，只能发普通通知；点一下打开面板。</string>
+    <string name="full_screen_guide_title">全屏通知未授权</string>
+    <string name="full_screen_guide_text">点这里进入本应用的通知设置，把「全屏通知」打开，亮屏时才能自动弹出 DeskLink 面板。也可以改为授权「显示在其他应用上层」。</string>
 </resources>

@@ -301,6 +301,13 @@ class WsClient(
             pingJob?.cancel()
             webSocket?.cancel()
             if (socket === webSocket) socket = null
+            // 会话结束：电源状态属于「这一次连接」，断开之后就是「未知」。
+            //
+            // 为什么必须清掉：`_powerState` 是 StateFlow，值不变就不会再发射。
+            // 如果不清，重连成功后电脑再发一帧同样的 `power.on` 会被去重掉，
+            // `PcStateProvider` 也就不会再发 `PowerOn` 信号 —— 表现就是
+            // 「拔网线自动冻结后，插回网线永远不解冻」（任务 08 真机实测踩到过）。
+            _powerState.value = null
             events.close()
         }
     }

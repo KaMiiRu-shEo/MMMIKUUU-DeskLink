@@ -1,0 +1,84 @@
+package com.mmmikuuu.desklink.mode
+
+/**
+ * 弹面板的结果类型（任务 08 第 3 条、FEASIBILITY F-04/F-20）。
+ */
+enum class PanelMethod {
+    /** 主路径：`startActivity` 真的把 `MainActivity` 拉到了前台。 */
+    ACTIVITY,
+
+    /** 兜底路径：后台启动被系统拦掉，改发一条全屏 Intent 通知。 */
+    FULL_SCREEN_NOTIFICATION,
+
+    /** 两条路都不通（通知权限也没给），只能记错误日志。 */
+    FAILED
+}
+
+/**
+ * [ModeDeviceActions.showPanel] 的返回值。
+ *
+ * @param method 实际走通的是哪条路径
+ * @param detail 失败/降级的中文原因（会写进日志与 Debug 事件）
+ */
+data class PanelOutcome(
+    val method: PanelMethod,
+    val detail: String? = null
+) {
+    /** 用户到底有没有看到「面板入口」：主界面起来了，或者通知发出去了。 */
+    val shown: Boolean get() = method != PanelMethod.FAILED
+}
+
+/**
+ * 状态机需要的**设备动作**（亮屏 / 熄屏 / 弹面板）。
+ *
+ * 为什么抽成接口：`mode` 层不许依赖 `service`（PLAN.md §3 的分层：`service` → `mode`），
+ * 而这三个动作都要 `Context`、`startActivity`、`NotificationManager` 这些 Android 界面能力。
+ * 所以：
+ * - 接口留在 `mode` 层，[ModeController] 只认接口；
+ * - 真正的实现是 `service/AndroidModeActions`（生产）与 JVM 单测里的假实现。
+ *
+ * 这样 13 行状态表的每一条都能在 JVM 上跑一遍单测，不需要真机、不会有任何窗口弹出。
+ */
+interface ModeDeviceActions {
+
+    /**
+     * 亮屏：`input keyevent 224`（**不是** 26，26 是 toggle，F-06）。
+     *
+     * @return true 表示命令执行成功；false 时实现方必须已经写好中文错误日志
+     */
+    suspend fun wakeScreen(): Boolean
+
+    /**
+     * 熄屏：`input keyevent 223`（F-06）。
+     *
+     * @return true 表示命令执行成功
+     */
+    suspend fun sleepScreen(): Boolean
+
+    /**
+     * 弹面板：先试启动 `MainActivity`，被系统拦（静默失败 / `ActivityNotFoundException`）
+     * 就发一条全屏 Intent 通知兜底（F-04）；`canUseFullScreenIntent()` 为 false 时
+     * 给一次性中文引导（F-20）。
+     */
+    suspend fun showPanel(): PanelOutcome
+
+    /**
+     * 给用户一条「一次性中文引导」（例如全屏通知权限没开）。
+     *
+     * 只在需要用户动手的系统权限缺失时调用；实现方必须自己保证「一次性」。
+     */
+    suspend fun showFullScreenIntentGuide(): Unit
+}
+
+/**
+ * 生产环境用不到 `Context` 的场景（单测 / 预览）可以传这个空实现，
+ * 让状态机在没有 Android 环境时也能编译运行。
+ */
+object NoOpModeDeviceActions : ModeDeviceActions {
+    override suspend fun wakeScreen(): Boolean = false
+    override suspend fun sleepScreen(): Boolean = false
+    override suspend fun showPanel(): PanelOutcome =
+        PanelOutcome(PanelMethod.FAILED, "当前环境没有 Android 界面能力")
+
+    override suspend fun showFullScreenIntentGuide(): Unit = Unit
+}

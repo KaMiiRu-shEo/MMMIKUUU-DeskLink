@@ -15,7 +15,10 @@ import com.mmmikuuu.desklink.MainActivity
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.mode.ModeController
+import com.mmmikuuu.desklink.mode.ModeEvent
 import com.mmmikuuu.desklink.net.ConnectionConfig
+import com.mmmikuuu.desklink.net.PcSignal
 import com.mmmikuuu.desklink.net.PcStateProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +58,8 @@ class CoreService : Service() {
         settingsStore = SettingsStore.get(this)
         // 必须在 5 秒内进入前台，否则系统直接 ANR + 杀服务
         startForegroundCompat()
+        // 亮灭屏接收器**运行时注册**（任务 08 硬性要求 3：不许写进 Manifest）
+        ScreenReceiver.register(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -63,6 +68,8 @@ class CoreService : Service() {
 
         if (!started) {
             started = true
+            // 状态机接线：电脑的 power 帧与链路通断 → ModeEvent
+            serviceScope.launch { wirePcSignals() }
             serviceScope.launch {
                 // 先读一次盘（内部在 Dispatchers.IO），再订阅后续变更
                 settingsStore.load()
@@ -79,8 +86,30 @@ class CoreService : Service() {
         started = false
         // 先断开（内部投递到 IO 作用域执行），再取消本服务的协程
         PcStateProvider.disconnect()
+        ScreenReceiver.unregister(this)
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * 把 [PcStateProvider.signals] 翻译成状态机事件（任务 08 唯一的「接线」处）。
+     *
+     * 这里只做「信号 → 事件」的翻译，**不做任何判断**：
+     * 该不该冻结、该不该进桌搭，全部由 `ModeController` 按 13 行表决定。
+     */
+    private suspend fun wirePcSignals() {
+        Log.i(TAG, "开始监听电脑信号（power / 链路通断）→ ModeController")
+        PcStateProvider.signals.collect { signal ->
+            val controller = ModeController.get(this)
+            val event = when (signal) {
+                PcSignal.PowerOn -> ModeEvent.PowerOn
+                PcSignal.PowerOff -> ModeEvent.PowerOff
+                PcSignal.LinkUp -> ModeEvent.WsUp
+                PcSignal.LinkDown -> ModeEvent.WsDown
+            }
+            Log.i(TAG, "电脑信号 $signal → ${event.name}")
+            controller.dispatch(event)
+        }
     }
 
     /**

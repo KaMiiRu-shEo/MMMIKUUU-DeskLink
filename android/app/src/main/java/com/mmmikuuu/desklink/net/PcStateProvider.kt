@@ -7,8 +7,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -35,6 +38,31 @@ sealed interface PcState {
 }
 
 /**
+ * 电脑侧发生的**一次性信号**（任务 08 使用）。
+ *
+ * 为什么不能只看 [PcState]：`PcState.Offline` 既可能是「收到 `power.off`」，
+ * 也可能是「8 秒没收到帧」，而这两种情况要触发完全不同的动作
+ * （前者立刻冻结 + 熄屏，后者只是置自动冻结标记）。
+ * 所以这里额外把「电源帧」与「链路通断」这两类**边沿信号**单独发出来。
+ *
+ * 订阅者是 `ModeController` 的接线（`CoreService` 里），它负责翻译成
+ * `ModeEvent.PowerOn / PowerOff / WsUp / WsDown`。
+ */
+sealed interface PcSignal {
+    /** 收到 `power.on`（电脑开机 / 登录成功 / 重连后 requestStatus 的回包）。 */
+    data object PowerOn : PcSignal
+
+    /** 收到 `power.off`（电脑端 1074 关机事件；睡眠与硬断电不会发，F-07/F-08）。 */
+    data object PowerOff : PcSignal
+
+    /** WS 链路从「不在线」变成「已连接」。 */
+    data object LinkUp : PcSignal
+
+    /** WS 链路从「已连接」掉下去（8 秒无帧 / 对端关闭 / 连接失败）。 */
+    data object LinkDown : PcSignal
+}
+
+/**
  * 电脑状态的唯一来源（`任务书.md` §11.3、`PLAN.md` §6.3）。
  *
  * 它把三路信息合成一个 [state]：
@@ -53,6 +81,9 @@ sealed interface PcState {
 object PcStateProvider {
 
     private const val TAG = "PcStateProvider"
+
+    /** 信号缓冲区容量：16 条足够覆盖任何一次重连风暴，又不会无限堆积。 */
+    private const val SIGNAL_BUFFER = 16
 
     /** 全局 IO 作用域：所有连接、轮询、状态汇总都跑在这里。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -77,6 +108,25 @@ object PcStateProvider {
 
     /** 最后一次收到入站帧的时间（毫秒时间戳）；0 表示还没收到过。 */
     val lastActiveAt: StateFlow<Long> = _lastActiveAt.asStateFlow()
+
+    /**
+     * 电脑侧的一次性信号流（`power` 帧与链路通断的**边沿**）。
+     *
+     * 没有订阅者时 `tryEmit` 仍然会写进缓冲区（容量 16），所以订阅晚一点也不会丢；
+     * 缓冲区满了会记一条警告 —— 电源信号丢失必须能在日志里看见，不许静默。
+     */
+    private val _signals = MutableSharedFlow<PcSignal>(extraBufferCapacity = SIGNAL_BUFFER)
+
+    /** 状态机接线用的信号流（唯一订阅者是 `CoreService`）。 */
+    val signals: SharedFlow<PcSignal> = _signals.asSharedFlow()
+
+    /** 发一条信号；缓冲区满 / 流已关闭时写警告日志。 */
+    private fun emitSignal(signal: PcSignal) {
+        val ok = _signals.tryEmit(signal)
+        if (!ok) {
+            Log.w(TAG, "信号缓冲区已满，丢弃：$signal（状态机可能卡住了）")
+        }
+    }
 
     // ---------------- 参与状态汇总的四路输入 ----------------
     private val link = MutableStateFlow<WsLinkState>(WsLinkState.Connecting)
@@ -216,14 +266,54 @@ object PcStateProvider {
         wsClient = client
 
         // 把链路状态、电脑名、活跃时间、power 帧都转到本对象上
-        sessionScope.launch { client.link.collect { link.value = it } }
+        sessionScope.launch {
+            client.link.collect { newLink ->
+                val previous = link.value
+                link.value = newLink
+                if (previous == newLink) return@collect
+                // 只发「边沿」：进入已连接 → LinkUp；从已连接掉下去 → LinkDown
+                when (newLink) {
+                    WsLinkState.Open -> {
+                        Log.i(TAG, "链路信号：LinkUp")
+                        emitSignal(PcSignal.LinkUp)
+                    }
+
+                    WsLinkState.Offline, is WsLinkState.Error -> {
+                        if (previous == WsLinkState.Open) {
+                            Log.i(TAG, "链路信号：LinkDown（上一个状态=已连接）")
+                            emitSignal(PcSignal.LinkDown)
+                        }
+                    }
+
+                    WsLinkState.Connecting -> Unit
+                }
+            }
+        }
         sessionScope.launch {
             client.pcName.collect { name -> if (name.isNotBlank()) _pcName.value = name }
         }
         sessionScope.launch {
             client.lastActiveAt.collect { at -> if (at > 0L) _lastActiveAt.value = at }
         }
-        sessionScope.launch { client.powerState.collect { power.value = it } }
+        sessionScope.launch {
+            client.powerState.collect { state ->
+                power.value = state
+                // StateFlow 会自己去重，所以「电脑重复发同一个 power 帧」不会再触发一次信号
+                when (state) {
+                    Protocol.Value.ON -> {
+                        Log.i(TAG, "电源信号：PowerOn")
+                        emitSignal(PcSignal.PowerOn)
+                    }
+
+                    Protocol.Value.OFF -> {
+                        Log.i(TAG, "电源信号：PowerOff")
+                        emitSignal(PcSignal.PowerOff)
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
 
         val statusPoller = StatusPoller(
             scope = sessionScope,

@@ -3,6 +3,7 @@ package com.mmmikuuu.desklink
 import android.app.Application
 import android.os.StrictMode
 import com.mmmikuuu.desklink.core.RootShell
+import com.mmmikuuu.desklink.mode.ModeController
 
 /**
  * 应用入口。
@@ -37,5 +38,10 @@ class DeskLinkApplication : Application() {
         // 都放在 IO 线程上，绝不阻塞应用启动、也绝不阻塞界面。
         RootShell.init(cacheDir)
         RootShell.warmUp()
+
+        // 状态机（任务 08）：进程一起来就启动它，后面所有事件都投给它。
+        // 这里只装配 + 挂两个桥（配置预热、开机链路状态 → WakeSuccess/WakeFailed），
+        // 不主动做任何冻结/解冻动作 —— 动作只能由事件触发。
+        ModeController.get(this).start()
     }
 }
