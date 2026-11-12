@@ -50,4 +50,34 @@
     <string name="screen_value">%1$d × %2$d dp / %3$d × %4$d px</string>
     <string name="screen_note">当前窗口的 dp 尺寸与物理像素</string>
     <string name="screen_unknown">无法读取</string>
+
+    <!-- 配置区（任务 04 的临时输入界面，v0.4 换成正式设置页） -->
+    <string name="config_title">配置区</string>
+    <string name="config_subtitle">临时输入界面：填完点保存即写入本地。v0.4 会换成正式设置页。</string>
+    <string name="config_pc_host">PC 地址</string>
+    <string name="config_ws_port">WS 端口</string>
+    <string name="config_token">token</string>
+    <string name="config_ready_port">就绪端口</string>
+    <string name="config_wol_mac">WOL MAC</string>
+    <string name="config_wol_broadcast">广播地址</string>
+    <string name="config_save">保存</string>
+    <string name="config_saving">正在保存…</string>
+    <string name="config_saved">已保存到本地（杀进程重开仍在）</string>
+    <string name="config_save_failed">保存失败：原因已写入 Log.e（tag=SettingsStore），可看 logcat。</string>
+    <string name="config_loading">正在读取已保存的配置…</string>
+    <string name="config_saved_values_title">当前已保存值</string>
+    <string name="config_value_empty">（空）</string>
+    <string name="config_hint_mac">支持 AA:BB:CC:DD:EE:FF / AA-BB-CC-DD-EE-FF / AABBCCDDEEFF，保存时统一成冒号大写</string>
+
+    <!-- 配置区校验错误（红字，不弹窗） -->
+    <string name="config_error_required">必填，不能为空</string>
+    <string name="config_error_ip">格式不对：应形如 192.168.1.2（四段，每段 0–255）</string>
+    <string name="config_error_port">格式不对：必须是 1–65535 的整数</string>
+    <string name="config_error_mac">格式不对：应形如 AA:BB:CC:DD:EE:FF</string>
+
+    <!-- 桌搭应用与保护名单（本任务只回显，不做选择器） -->
+    <string name="config_desk_apps_title">桌搭应用（默认值，本任务不做选择器）</string>
+    <string name="config_desk_foreground">前台</string>
+    <string name="config_desk_background">后台</string>
+    <string name="config_protected">保护名单</string>
 </resources>

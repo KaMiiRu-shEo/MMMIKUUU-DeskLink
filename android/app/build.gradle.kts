@@ -31,6 +31,14 @@ android {
         // MainActivity 不在这个任务里使用 BuildConfig，但 Debug 判重要靠它
         buildConfig = true
     }
+
+    testOptions {
+        unitTests {
+            // android.util.Log 在 JVM 单测里没有实现，默认会抛 "not mocked"。
+            // 置为 true 后这类系统方法返回默认值，SettingsStore 的 Log.e 才不会把测试炸掉
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 kotlin {
@@ -55,4 +63,6 @@ dependencies {
 
     // JVM 单元测试
     testImplementation(libs.junit)
+    // 协程测试：runTest / 虚拟时间，用来测 SettingsStore 的读写与防抖
+    testImplementation(libs.kotlinx.coroutines.test)
 }

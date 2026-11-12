@@ -22,18 +22,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,16 +46,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.SettingsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * 唯一页面：中文环境自检页。
- * 本任务不包含任何业务功能，只展示六项环境信息与通过/失败状态。
+ * 唯一页面：中文环境自检页 + 配置区。
+ *
+ * 本任务（04）只做「数据 + 界面」：不连网络、不发 WOL、不冻结应用。
+ * 配置区是临时输入界面，v0.4 会被正式设置页替换，所以这里不做美化、不做应用选择器。
  */
 class MainActivity : ComponentActivity() {
 
@@ -66,7 +77,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 自检页主体。
+     * 自检页主体：六项环境信息 + 配置区。
      */
     @Composable
     private fun SelfCheckScreen() {
@@ -79,6 +90,41 @@ class MainActivity : ComponentActivity() {
         var rootState by remember { mutableStateOf<RootCheckState>(RootCheckState.Checking) }
         LaunchedEffect(Unit) {
             rootState = checkRoot()
+        }
+
+        // ---------------- 配置区状态 ----------------
+        // 全进程共用一个 SettingsStore，界面只订阅它的 StateFlow，绝不直接读 DataStore
+        val settingsStore = remember(context) { SettingsStore.get(context) }
+        val savedSettings by settingsStore.settings.collectAsState()
+        val coroutineScope = rememberCoroutineScope()
+
+        // form 为 null 表示还在读盘；读到之后才渲染输入框，避免用默认值覆盖已保存值
+        var form by remember { mutableStateOf<ConfigForm?>(null) }
+        var showErrors by remember { mutableStateOf(false) }
+        var saveState by remember { mutableStateOf(SaveState.Idle) }
+
+        LaunchedEffect(Unit) {
+            // load() 内部已经把磁盘读取切到 Dispatchers.IO，这里不会阻塞主线程
+            val loaded = settingsStore.load()
+            form = ConfigForm.fromAppSettings(loaded)
+        }
+
+        /** 点「保存」：先校验，全部合法才落盘；不合法只在输入框下方显示红字，不弹窗。 */
+        fun submitForm() {
+            val current = form ?: return
+            if (current.validate().isNotEmpty()) {
+                showErrors = true
+                saveState = SaveState.Idle
+                return
+            }
+            showErrors = false
+            saveState = SaveState.Saving
+            coroutineScope.launch {
+                // 用已保存的配置做底稿，只覆盖六个输入项，
+                // 这样桌搭清单、Debug、过渡动画等字段不会被这六个输入框抹掉
+                val ok = settingsStore.save(current.toAppSettings(savedSettings))
+                saveState = if (ok) SaveState.Saved else SaveState.Failed
+            }
         }
 
         val release = Build.VERSION.RELEASE.orEmpty()
@@ -188,6 +234,19 @@ class MainActivity : ComponentActivity() {
                     note = if (hasScreenInfo) stringResource(R.string.screen_note) else null
                 )
 
+                // ---------------- 配置区 ----------------
+                Spacer(modifier = Modifier.height(8.dp))
+
+                ConfigCard(
+                    form = form,
+                    showErrors = showErrors,
+                    saveState = saveState,
+                    onFormChange = { form = it },
+                    onSubmit = { submitForm() }
+                )
+
+                SavedValuesCard(saved = savedSettings)
+
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = stringResource(R.string.self_check_footer),
@@ -195,6 +254,292 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+
+    /**
+     * 配置区：六个输入框 + 保存按钮。
+     *
+     * 校验不通过时只在对应输入框下方显示红字，不弹窗、不写盘。
+     */
+    @Composable
+    private fun ConfigCard(
+        form: ConfigForm?,
+        showErrors: Boolean,
+        saveState: SaveState,
+        onFormChange: (ConfigForm) -> Unit,
+        onSubmit: () -> Unit
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.config_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.config_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val current = form
+                if (current == null) {
+                    // 还在读盘：先给一句提示，避免用户看到一屏空白输入框
+                    Text(
+                        text = stringResource(R.string.config_loading),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    return@Column
+                }
+
+                val errors = current.validate()
+                // 空字段只有在点过「保存」之后才标红，避免刚进页面就一屏红字
+                fun errorFor(field: ConfigField): ConfigError? {
+                    val error = errors[field] ?: return null
+                    val value = when (field) {
+                        ConfigField.PcHost -> current.pcHost
+                        ConfigField.WsPort -> current.wsPort
+                        ConfigField.AuthToken -> current.authToken
+                        ConfigField.ReadyPort -> current.readyPort
+                        ConfigField.WolMac -> current.wolMac
+                        ConfigField.WolBroadcast -> current.wolBroadcast
+                    }
+                    return if (showErrors || value.isNotBlank()) error else null
+                }
+
+                ConfigFieldRow(
+                    label = stringResource(R.string.config_pc_host),
+                    value = current.pcHost,
+                    error = errorFor(ConfigField.PcHost),
+                    onValueChange = { onFormChange(current.copy(pcHost = it)) }
+                )
+                ConfigFieldRow(
+                    label = stringResource(R.string.config_ws_port),
+                    value = current.wsPort,
+                    error = errorFor(ConfigField.WsPort),
+                    numeric = true,
+                    onValueChange = { onFormChange(current.copy(wsPort = it)) }
+                )
+                ConfigFieldRow(
+                    label = stringResource(R.string.config_token),
+                    value = current.authToken,
+                    error = errorFor(ConfigField.AuthToken),
+                    // token 不校验：电脑端允许留空（仅限局域网调试），填错只会在连接时 401
+                    onValueChange = { onFormChange(current.copy(authToken = it)) }
+                )
+                ConfigFieldRow(
+                    label = stringResource(R.string.config_ready_port),
+                    value = current.readyPort,
+                    error = errorFor(ConfigField.ReadyPort),
+                    numeric = true,
+                    onValueChange = { onFormChange(current.copy(readyPort = it)) }
+                )
+                ConfigFieldRow(
+                    label = stringResource(R.string.config_wol_mac),
+                    value = current.wolMac,
+                    error = errorFor(ConfigField.WolMac),
+                    hint = stringResource(R.string.config_hint_mac),
+                    onValueChange = { onFormChange(current.copy(wolMac = it)) }
+                )
+                ConfigFieldRow(
+                    label = stringResource(R.string.config_wol_broadcast),
+                    value = current.wolBroadcast,
+                    error = errorFor(ConfigField.WolBroadcast),
+                    onValueChange = { onFormChange(current.copy(wolBroadcast = it)) }
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = onSubmit,
+                        enabled = saveState != SaveState.Saving
+                    ) {
+                        Text(text = stringResource(R.string.config_save))
+                    }
+                    when (saveState) {
+                        SaveState.Idle -> Unit
+                        SaveState.Saving -> ConfigStatusText(
+                            text = stringResource(R.string.config_saving),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        SaveState.Saved -> ConfigStatusText(
+                            text = stringResource(R.string.config_saved),
+                            color = Color(0xFF166534)
+                        )
+
+                        SaveState.Failed -> ConfigStatusText(
+                            text = stringResource(R.string.config_save_failed),
+                            color = Color(0xFFB42318)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 单个配置输入框：标题、输入框、下方红字错误或灰色提示。
+     */
+    @Composable
+    private fun ConfigFieldRow(
+        label: String,
+        value: String,
+        error: ConfigError?,
+        onValueChange: (String) -> Unit,
+        numeric: Boolean = false,
+        hint: String? = null
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(text = label) },
+                singleLine = true,
+                isError = error != null,
+                keyboardOptions = if (numeric) {
+                    KeyboardOptions(keyboardType = KeyboardType.Number)
+                } else {
+                    KeyboardOptions.Default
+                },
+                supportingText = {
+                    when {
+                        error != null -> Text(
+                            text = configErrorText(error),
+                            color = Color(0xFFB42318)
+                        )
+
+                        hint != null -> Text(
+                            text = hint,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * 保存后的状态文字（绿=成功，红=失败），不是弹窗。
+     */
+    @Composable
+    private fun ConfigStatusText(text: String, color: Color) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = color
+        )
+    }
+
+    /**
+     * 「当前已保存值」回显：证明磁盘上真的存着这些值，不是输入框里的临时内容。
+     */
+    @Composable
+    private fun SavedValuesCard(saved: AppSettings) {
+        val backgroundApps = saved.deskSetup.backgroundApps.filter { it.isNotBlank() }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.config_saved_values_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_pc_host),
+                    value = saved.pcHost
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_ws_port),
+                    value = saved.pcWsPort.toString()
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_token),
+                    value = saved.authToken
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_ready_port),
+                    value = saved.readyPort.toString()
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_wol_mac),
+                    value = saved.wolMac
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_wol_broadcast),
+                    value = saved.wolBroadcast
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.config_desk_apps_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_desk_foreground),
+                    value = saved.deskSetup.foregroundApp.orEmpty()
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_desk_background),
+                    value = backgroundApps.joinToString(separator = "\n")
+                )
+                ValueRow(
+                    label = stringResource(R.string.config_protected),
+                    value = saved.protectedPackages.joinToString(separator = "\n")
+                )
+            }
+        }
+    }
+
+    /**
+     * 「标题：值」一行；值为空时显示「（空）」。
+     */
+    @Composable
+    private fun ValueRow(label: String, value: String) {
+        val shownValue = if (value.isBlank()) {
+            stringResource(R.string.config_value_empty)
+        } else {
+            value
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.width(88.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = shownValue,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
     }
 
@@ -386,6 +731,171 @@ class MainActivity : ComponentActivity() {
             heightPx = bounds.height()
         )
     }
+}
+
+/**
+ * 配置区六个输入框的临时状态（都是字符串，输入框里不合法就是不合法的文本）。
+ *
+ * 之所以不直接编辑 AppSettings：输入过程中端口可能是空串或半截数字，
+ * 直接转成 Int 会崩；等校验通过后再一次性转成 AppSettings 落盘。
+ */
+private data class ConfigForm(
+    val pcHost: String,
+    val wsPort: String,
+    val authToken: String,
+    val readyPort: String,
+    val wolMac: String,
+    val wolBroadcast: String
+) {
+
+    companion object {
+        /** 从已保存的配置生成表单初值。 */
+        fun fromAppSettings(settings: AppSettings): ConfigForm = ConfigForm(
+            pcHost = settings.pcHost,
+            wsPort = settings.pcWsPort.toString(),
+            authToken = settings.authToken,
+            readyPort = settings.readyPort.toString(),
+            wolMac = settings.wolMac,
+            wolBroadcast = settings.wolBroadcast
+        )
+    }
+
+    /**
+     * 逐项校验，返回「字段 → 错误原因」；返回空 map 表示全部合法、可以保存。
+     */
+    fun validate(): Map<ConfigField, ConfigError> {
+        val errors = linkedMapOf<ConfigField, ConfigError>()
+
+        when {
+            pcHost.isBlank() -> errors[ConfigField.PcHost] = ConfigError.Required
+            !isIpv4(pcHost.trim()) -> errors[ConfigField.PcHost] = ConfigError.IpFormat
+        }
+        if (!isValidPort(wsPort)) {
+            errors[ConfigField.WsPort] = ConfigError.PortFormat
+        }
+        if (!isValidPort(readyPort)) {
+            errors[ConfigField.ReadyPort] = ConfigError.PortFormat
+        }
+        when {
+            wolMac.isBlank() -> errors[ConfigField.WolMac] = ConfigError.Required
+            !isValidMac(wolMac.trim()) -> errors[ConfigField.WolMac] = ConfigError.MacFormat
+        }
+        when {
+            wolBroadcast.isBlank() -> errors[ConfigField.WolBroadcast] = ConfigError.Required
+            !isIpv4(wolBroadcast.trim()) -> errors[ConfigField.WolBroadcast] = ConfigError.IpFormat
+        }
+
+        return errors
+    }
+
+    /**
+     * 校验通过后转成 [AppSettings]。
+     *
+     * 以磁盘上已有的 [base] 为底稿，只覆盖这六个字段；IP/MAC/端口都先 trim 再规范化，
+     * MAC 统一成大写冒号格式（`AA-BB-CC-DD-EE-FF` 与 `AABBCCDDEEFF` 都会转过来）。
+     */
+    fun toAppSettings(base: AppSettings): AppSettings = base.copy(
+        pcHost = pcHost.trim(),
+        // 能走到这里说明 validate() 已经通过；toIntOrNull 只是兜底，避免任何情况下崩在界面上
+        pcWsPort = wsPort.trim().toIntOrNull() ?: base.pcWsPort,
+        authToken = authToken.trim(),
+        readyPort = readyPort.trim().toIntOrNull() ?: base.readyPort,
+        wolMac = normalizeMac(wolMac),
+        wolBroadcast = wolBroadcast.trim()
+    )
+}
+
+/** IPv4 校验：四段十进制、每段 0–255，不允许前导 0 之外的花样（192.168.01.2 也放行）。 */
+private val IPV4_PATTERN = Regex(
+    "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$"
+)
+
+/** MAC：标准冒号格式，任务书写的就是这种。 */
+private val MAC_COLON_PATTERN = Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+/** MAC：横杠格式，保存前会统一成冒号。 */
+private val MAC_DASH_PATTERN = Regex("^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$")
+
+/** MAC：12 位连续十六进制，保存前会统一成冒号。 */
+private val MAC_PLAIN_PATTERN = Regex("^[0-9A-Fa-f]{12}$")
+
+/** 是否是合法的 IPv4 地址字符串。 */
+private fun isIpv4(value: String): Boolean = IPV4_PATTERN.matches(value)
+
+/** 是否是合法端口：纯数字且落在 1–65535。 */
+private fun isValidPort(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || trimmed.length > 5) return false
+    if (!trimmed.all { it in '0'..'9' }) return false
+    val port = trimmed.toIntOrNull() ?: return false
+    return port in 1..65535
+}
+
+/** 是否是合法 MAC（三种写法都收，保存时统一）。 */
+private fun isValidMac(value: String): Boolean {
+    return MAC_COLON_PATTERN.matches(value) ||
+        MAC_DASH_PATTERN.matches(value) ||
+        MAC_PLAIN_PATTERN.matches(value)
+}
+
+/**
+ * 把 MAC 统一成 `AA:BB:CC:DD:EE:FF`。
+ *
+ * 传进来的已经通过 [isValidMac]，所以正常路径一定成功；万一不是，就原样返回，绝不抛异常。
+ */
+private fun normalizeMac(value: String): String {
+    val trimmed = value.trim()
+    val hex = trimmed.replace(":", "").replace("-", "").replace(" ", "")
+    val allHex = hex.all { char ->
+        char in '0'..'9' || char in 'a'..'f' || char in 'A'..'F'
+    }
+    if (hex.length != 12 || !allHex) {
+        return trimmed
+    }
+    return hex.uppercase().chunked(2).joinToString(":")
+}
+
+/**
+ * 把校验错误转成中文红字（走 strings.xml，方便以后改文案）。
+ */
+@Composable
+private fun configErrorText(error: ConfigError): String = when (error) {
+    ConfigError.Required -> stringResource(R.string.config_error_required)
+    ConfigError.IpFormat -> stringResource(R.string.config_error_ip)
+    ConfigError.PortFormat -> stringResource(R.string.config_error_port)
+    ConfigError.MacFormat -> stringResource(R.string.config_error_mac)
+}
+
+/**
+ * 配置区六个字段的标识，用于「字段 → 错误」映射。
+ */
+private enum class ConfigField {
+    PcHost,
+    WsPort,
+    AuthToken,
+    ReadyPort,
+    WolMac,
+    WolBroadcast
+}
+
+/**
+ * 输入校验的错误类型。
+ */
+private enum class ConfigError {
+    Required,
+    IpFormat,
+    PortFormat,
+    MacFormat
+}
+
+/**
+ * 保存按钮的四种状态（都不弹窗，只在按钮右侧显示一行小字）。
+ */
+private enum class SaveState {
+    Idle,
+    Saving,
+    Saved,
+    Failed
 }
 
 /**

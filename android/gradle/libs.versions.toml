@@ -11,6 +11,8 @@ okhttp = "4.12.0"
 kotlinxSerializationJson = "1.7.3"
 datastore = "1.1.1"
 junit = "4.13.2"
+# 协程测试库：版本与 DataStore/Compose 依赖的协程主线保持一致
+coroutines = "1.8.1"
 
 [libraries]
 # Compose 与 Activity
@@ -27,6 +29,7 @@ androidx-datastore-preferences = { module = "androidx.datastore:datastore-prefer
 
 # 测试
 junit = { module = "junit:junit", version.ref = "junit" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
