@@ -37,7 +37,7 @@ if (-not (Test-Path $sdk)) {
 }
 
 # ---------------------------------------------------------------- E1 真机（adb 授权 + root）
-Head "E1 adb + 已授权真机（USB 调试 + root）"
+Head "E1 adb + 已授权真机（USB 调试 / 无线调试 + root）"
 $adb = $null
 $sdkAdb = $null
 if (Test-Path $sdk) { $sdkAdb = Join-Path $sdk 'platform-tools\adb.exe' }
@@ -49,23 +49,53 @@ if (-not $adb) {
     Bad 'adb.exe 找不到（SDK、<PLATFORM_TOOLS>、PATH 都没有）'
 } else {
     Info "adb：$adb"
-    # 只统计状态列正好是 device 的行，unauthorized / offline 不算通过
-    $devices = & $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice\s*$' }
-    $count = @($devices).Count
-    if ($count -eq 0) {
-        Bad '没有处于 device 状态的设备（未授权时是 unauthorized）—— E1 未闭环'
-        Info '手机打开 USB 调试，插线后在弹窗里允许 RSA 指纹'
+    # 解析 adb devices：序列号 + 状态列。无线设备的序列号形如 IPv4:端口，同样算 device。
+    $rows = @()
+    $raw = @(& $adb devices 2>$null)
+    foreach ($line in $raw) {
+        $t = "$line".Trim()
+        if (-not $t -or $t -match '^List of devices') { continue }
+        $parts = $t -split '\s+'
+        if ($parts.Count -lt 2) { continue }
+        $rows += [pscustomobject]@{ Serial = $parts[0]; State = $parts[1] }
+    }
+    $deviceRows = @($rows | Where-Object { $_.State -eq 'device' })
+    $wifiRows = @($deviceRows | Where-Object { $_.Serial -match '^\d{1,3}(\.\d{1,3}){3}:\d+$' })
+    # unauthorized / offline 仍然阻塞：它们既不算设备，也不许把 E1 放行。
+    $badRows = @($rows | Where-Object { $_.State -eq 'offline' -or $_.State -eq 'unauthorized' -or $_.State -eq 'authorizing' })
+    if ($deviceRows.Count -eq 0) {
+        if ($badRows.Count -gt 0) {
+            $badText = ($badRows | ForEach-Object { "$($_.Serial)=$($_.State)" }) -join '、'
+            Bad "有设备但状态不是 device：$badText —— E1 未闭环（unauthorized/offline 仍算阻塞）"
+            Info 'unauthorized：在手机上允许 RSA 指纹，或跑 scripts\adb-connect.ps1 -Pair 重新配对'
+        } else {
+            Bad '没有处于 device 状态的设备（USB / 无线都没有）—— E1 未闭环'
+        }
+        Info '无线调试：先点亮手机屏幕，再跑 scripts\adb-connect.ps1（端口变了也用它）'
+        Info 'USB 调试：插线后在手机弹窗里允许 RSA 指纹'
     } else {
-        Ok "$count 台设备处于 device 状态"
-        $devices | ForEach-Object { Info $_.Trim() }
+        if ($wifiRows.Count -gt 0) {
+            Ok "$($deviceRows.Count) 台设备处于 device 状态（其中无线 $($wifiRows.Count) 台）"
+        } else {
+            Ok "$($deviceRows.Count) 台设备处于 device 状态"
+        }
+        $deviceRows | ForEach-Object { Info "$($_.Serial)`t$($_.State)" }
+        # 无线设备也算通过，但端口会漂移：给出重跑入口。
+        if ($wifiRows.Count -gt 0) {
+            Info '无线设备已通过；无线端口变了就跑 scripts\adb-connect.ps1（自动发现新端口）'
+        } else {
+            Info '想改用无线：手机开无线调试后跑 scripts\adb-connect.ps1'
+        }
+        # 多设备时用 -s 指定，避免 getprop/su 报 "more than one device/emulator"（不改变判定语义）
+        $serial = $deviceRows[0].Serial
         # 顺手记录机型与系统版本，方便核对 docs/优化提示词/01-通用规范.md §七
-        $model = (& $adb shell getprop ro.product.model 2>$null | Out-String).Trim()
-        $sdkVer = (& $adb shell getprop ro.build.version.sdk 2>$null | Out-String).Trim()
+        $model = (& $adb -s $serial shell getprop ro.product.model 2>$null | Out-String).Trim()
+        $sdkVer = (& $adb -s $serial shell getprop ro.build.version.sdk 2>$null | Out-String).Trim()
         if ($model) { Info "机型：$model    SDK：$sdkVer" }
         # root 检测：su -c id 需要在 8 秒内返回 uid=0，超时视为未授权（Magisk 弹窗没勾"记住选择"时的典型表现）
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $adb
-        $psi.Arguments = 'shell su -c id'
+        $psi.Arguments = "-s $serial shell su -c id"
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
