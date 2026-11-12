@@ -168,6 +168,43 @@ class PackageRepo(
         return null
     }
 
+    /**
+     * 查询多个包当前有没有**可见的悬浮窗**（`TYPE_APPLICATION_OVERLAY`）。
+     *
+     * 为什么需要它：`pm suspend` 只暂停应用，不一定会杀掉进程/服务。
+     * Live2D 的 `Live2DWindowService` 在 suspend 期间仍然活着，`pm unsuspend` 后
+     * 它会自己把悬浮窗加回来；这时如果再执行 `am start`，就会把它的软件界面顶到前台。
+     *
+     * 所以「桌搭模式」的逻辑是：
+     * - 解冻后已经能查到可见悬浮窗 → 后台应用已恢复，**不启动界面**；
+     * - 查不到（进程被系统杀了 / 手机重启后的冷启动 / dumpsys 失败）→ 返回 `false` 或 `null`，
+     *   界面会走 `am start` 兜底。
+     *
+     * 一次查询只开 **一个** su 会话（`dumpsys window windows`），不会逐包起 su。
+     *
+     * @return 包名 → 是否有可见悬浮窗；`null` 表示查不出来，调用方应按冷启动处理
+     */
+    suspend fun queryOverlayVisible(pkgs: List<String>): Map<String, Boolean?> {
+        val distinct = pkgs.distinct()
+        if (distinct.isEmpty()) return emptyMap()
+
+        val valid = distinct.filter(::isValidPackageName)
+        if (valid.isEmpty()) return distinct.associateWith { false }
+
+        val dumpResult = runner(listOf("dumpsys window windows")).firstOrNull()
+        val dumpText = dumpResult?.takeIf { it.success }?.stdout
+        if (dumpText == null) {
+            Log.w(TAG, "查询悬浮窗失败（dumpsys window windows 没有成功返回），后台按冷启动处理")
+            return distinct.associateWith { null }
+        }
+
+        val visiblePackages = WindowDumpParser.visibleOverlayPackages(dumpText)
+        val result = distinct.associateWith { pkg -> pkg in visiblePackages }
+        val summary = result.entries.joinToString { "${it.key}=${if (it.value) "可见" else "不可见"}" }
+        Log.i(TAG, "悬浮窗检查：$summary")
+        return result
+    }
+
     // ------------------------------------------------------------------
     // 冻结 / 解冻
     // ------------------------------------------------------------------
@@ -474,3 +511,47 @@ class PackageRepo(
         private val PACKAGE_NAME_PATTERN = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
     }
 }
+
+/**
+ * `dumpsys window windows` 的最小解析器。
+ *
+ * 只做一件事：从窗口 dump 里找出「当前可见的 `TYPE_APPLICATION_OVERLAY` 窗口」属于哪些包。
+ * 单独抽出来是为了能在 JVM 单测里用真实 dump 的片段验证，不需要真机。
+ *
+ * 判断「可见」的双保险（不同 Android 版本字段略有差异）：
+ * - 有 `isVisible=true`；或
+ * - `mViewVisibility=0x0` 且 `isOnScreen=true`。
+ */
+internal object WindowDumpParser {
+
+    /** 顶层窗口块的分界：形如 `  Window #14 Window{...`。 */
+    private val WINDOW_BLOCK_START = Regex("(?m)^\\s*Window #\\d+ ")
+
+    /** 从 `mAttrs` 里取包名：`package=com.xxx` 或 `pkg = com.xxx`。 */
+    private val PACKAGE_IN_ATTRS = Regex(
+        "(?:package=|pkg = )([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+)"
+    )
+
+    /**
+     * 返回 dump 里所有「可见悬浮窗」所属的包名集合。
+     *
+     * 同一应用可能同时有 Activity 窗口和悬浮窗；只有悬浮窗那一块会被算进来。
+     */
+    fun visibleOverlayPackages(dump: String): Set<String> {
+        val result = linkedSetOf<String>()
+        for (block in dump.split(WINDOW_BLOCK_START)) {
+            if (!block.contains("ty=APPLICATION_OVERLAY")) continue
+            if (!isWindowVisible(block)) continue
+            val pkg = PACKAGE_IN_ATTRS.find(block)?.groupValues?.get(1) ?: continue
+            result += pkg
+        }
+        return result
+    }
+
+    /** 窗口是否真的显示在屏幕上，而不是「存在但隐藏」。 */
+    private fun isWindowVisible(block: String): Boolean {
+        if (block.contains("isVisible=true")) return true
+        return block.contains("mViewVisibility=0x0") && block.contains("isOnScreen=true")
+    }
+}
+
