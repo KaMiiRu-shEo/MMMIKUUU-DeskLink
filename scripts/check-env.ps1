@@ -1,7 +1,8 @@
-# check-env.ps1 - DeskLink prerequisite self-check (T0.1)
-# Checks PLAN.md section 2 items E1-E8 plus the build toolchain.
-# Usage:  powershell -ExecutionPolicy Bypass -File scripts\check-env.ps1
-# Exit code 0 = all blocking items OK, 1 = at least one FAIL.
+﻿# check-env.ps1 —— DeskLink 开工前置条件自检（任务 01 修订版，2026-11-12）
+# 对应 docs/SETUP.md 与 PLAN.md §2 的 E1–E8；本脚本按本机真实情况判定，不是通用模板。
+# 用法：powershell -ExecutionPolicy Bypass -File scripts\check-env.ps1
+# 退出码：0 = 无阻塞项（输出 RESULT: PASS）；1 = 至少一项 FAIL
+# 本脚本只读：不安装任何东西、不改任何环境变量、不动 JAVA_HOME。
 
 $ErrorActionPreference = 'Continue'
 $script:fail = 0
@@ -16,46 +17,52 @@ function Head([string]$m) { Write-Host ""; Write-Host "-- $m" -ForegroundColor C
 $root = Split-Path -Parent $PSScriptRoot
 
 # ---------------------------------------------------------------- E2 Android SDK
-Head "E2 Android SDK (platform 34 + build-tools 34.0.0 + platform-tools)"
-$sdk = $null
-$sdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, '<ANDROID_SDK>\Sdk', (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) |
-    Where-Object { $_ -and (Test-Path $_) }
-foreach ($c in $sdkCandidates) {
-    if ((Test-Path (Join-Path $c 'platforms\android-34\android.jar')) -or (Test-Path (Join-Path $c 'build-tools'))) { $sdk = $c; break }
-}
-if (-not $sdk -and $sdkCandidates.Count -gt 0) { $sdk = $sdkCandidates[0] }
-
-if (-not $sdk) {
-    Bad "Android SDK not found (ANDROID_HOME / <ANDROID_SDK>\Sdk / %LOCALAPPDATA%\Android\Sdk)"
-    Info 'Install Android Studio, or cmdline-tools then: sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"'
+Head "E2 Android SDK（platforms;android-34 + build-tools;34.0.0 + platform-tools）"
+$sdk = '<ANDROID_SDK>\Sdk'
+if (-not (Test-Path $sdk)) {
+    Bad "Android SDK 目录不存在：$sdk"
+    Info '安装方法见 docs/SETUP.md：cmdline-tools 解压到 <ANDROID_SDK>\Sdk\cmdline-tools\latest，再跑 sdkmanager'
 } else {
-    Info "SDK root: $sdk"
-    if (Test-Path (Join-Path $sdk 'platforms\android-34\android.jar')) { Ok 'platforms;android-34' } else { Bad 'platforms;android-34 missing' }
-    if (Test-Path (Join-Path $sdk 'build-tools\34.0.0\aapt2.exe'))     { Ok 'build-tools;34.0.0' } else { Bad 'build-tools;34.0.0 missing' }
-    if (Test-Path (Join-Path $sdk 'platform-tools\adb.exe'))          { Ok 'platform-tools' }     else { Bad 'platform-tools missing' }
+    Info "SDK 根目录：$sdk"
+    if (Test-Path (Join-Path $sdk 'platforms\android-34\android.jar')) { Ok 'platforms;android-34 已安装（android.jar 存在）' }
+    else { Bad 'platforms;android-34 缺失（platforms\android-34\android.jar 不存在）' }
+    if (Test-Path (Join-Path $sdk 'build-tools\34.0.0\aapt2.exe')) { Ok 'build-tools;34.0.0 已安装（aapt2.exe 存在）' }
+    else { Bad 'build-tools;34.0.0 缺失（build-tools\34.0.0\aapt2.exe 不存在）' }
+    if (Test-Path (Join-Path $sdk 'platform-tools\adb.exe')) { Ok 'platform-tools 已安装（adb.exe 存在）' }
+    else { Bad 'platform-tools 缺失（platform-tools\adb.exe 不存在）' }
+    # ANDROID_HOME 为空不算阻塞项，但工程 local.properties 会写死 sdk.dir，提前提示
+    if ($env:ANDROID_HOME -and ($env:ANDROID_HOME.TrimEnd('\') -ne $sdk)) {
+        Warn "ANDROID_HOME 指向 $env:ANDROID_HOME，与约定路径 $sdk 不一致（工程以 local.properties 为准）"
+    }
 }
 
-# ---------------------------------------------------------------- adb / E1 device
-Head "E1 adb + rooted device"
+# ---------------------------------------------------------------- E1 真机（adb 授权 + root）
+Head "E1 adb + 已授权真机（USB 调试 + root）"
 $adb = $null
 $sdkAdb = $null
-if ($sdk) { $sdkAdb = Join-Path $sdk 'platform-tools\adb.exe' }
+if (Test-Path $sdk) { $sdkAdb = Join-Path $sdk 'platform-tools\adb.exe' }
 $pathAdb = (Get-Command adb -ErrorAction SilentlyContinue).Source
 foreach ($p in @($sdkAdb, '<PLATFORM_TOOLS>\adb.exe', $pathAdb)) {
     if ($p -and (Test-Path $p)) { $adb = $p; break }
 }
 if (-not $adb) {
-    Bad 'adb.exe not found'
+    Bad 'adb.exe 找不到（SDK、<PLATFORM_TOOLS>、PATH 都没有）'
 } else {
-    Info "adb: $adb"
-    $devices = & $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' }
+    Info "adb：$adb"
+    # 只统计状态列正好是 device 的行，unauthorized / offline 不算通过
+    $devices = & $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice\s*$' }
     $count = @($devices).Count
     if ($count -eq 0) {
-        Bad 'no device connected (adb devices is empty) - E1 not closed'
-        Info 'Enable USB debugging, plug the rooted phone in, accept the RSA prompt'
+        Bad '没有处于 device 状态的设备（未授权时是 unauthorized）—— E1 未闭环'
+        Info '手机打开 USB 调试，插线后在弹窗里允许 RSA 指纹'
     } else {
-        Ok "$count device(s) connected"
-        $devices | ForEach-Object { Info $_ }
+        Ok "$count 台设备处于 device 状态"
+        $devices | ForEach-Object { Info $_.Trim() }
+        # 顺手记录机型与系统版本，方便核对 docs/优化提示词/01-通用规范.md §七
+        $model = (& $adb shell getprop ro.product.model 2>$null | Out-String).Trim()
+        $sdkVer = (& $adb shell getprop ro.build.version.sdk 2>$null | Out-String).Trim()
+        if ($model) { Info "机型：$model    SDK：$sdkVer" }
+        # root 检测：su -c id 需要在 8 秒内返回 uid=0，超时视为未授权（Magisk 弹窗没勾"记住选择"时的典型表现）
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $adb
         $psi.Arguments = 'shell su -c id'
@@ -66,109 +73,112 @@ if (-not $adb) {
         $proc = [System.Diagnostics.Process]::Start($psi)
         if ($proc.WaitForExit(8000)) {
             $out = ($proc.StandardOutput.ReadToEnd() + $proc.StandardError.ReadToEnd()).Trim()
-            if ($out -match 'uid=0') { Ok "root ok: $out" } else { Bad "su -c id did not return uid=0: $out" }
+            if ($out -match 'uid=0') { Ok "root 可用：$out" }
+            else { Bad "su -c id 没有返回 uid=0：$out" }
         } else {
             try { $proc.Kill() } catch { }
-            Bad 'su -c id timed out (8s) - check root prompt on the phone'
+            Bad 'su -c id 超时（8s）—— 检查手机上的 Magisk 授权弹窗'
         }
     }
 }
 
 # ---------------------------------------------------------------- E3 JDK 17
-Head "E3 JDK 17"
-$jdk = $null
-$jdkCandidates = @($env:JAVA_HOME, '<JDK_HOME>\17') | Where-Object { $_ -and (Test-Path (Join-Path $_ 'bin\java.exe')) }
-foreach ($c in $jdkCandidates) {
-    $v = (& (Join-Path $c 'bin\java.exe') -version 2>&1 | Out-String)
-    if ($v -match 'version "17\.') { $jdk = $c; Info "JDK 17: $c"; break }
-}
-if ($jdk) {
-    Ok 'JDK 17 found - set org.gradle.java.home to it in android\gradle.properties'
+Head "E3 JDK 17（<JDK_HOME>\17）"
+$jdk = '<JDK_HOME>\17'
+if (Test-Path (Join-Path $jdk 'bin\java.exe')) {
+    Ok "JDK 17 已存在：$jdk"
+    Info '构建时由 android\gradle.properties 的 org.gradle.java.home 指定，本脚本不改系统 JAVA_HOME'
+    if ($env:JAVA_HOME -and ($env:JAVA_HOME.TrimEnd('\') -ne $jdk.TrimEnd('\'))) {
+        Info "提示：当前 JAVA_HOME=$env:JAVA_HOME（任务 02 会在工程内覆盖，不在这里改）"
+    }
 } else {
-    Bad 'JDK 17 not found (AGP 8.x needs it; JAVA_HOME currently points elsewhere)'
-    Info 'Install JDK 17 and point org.gradle.java.home at it'
+    Bad "JDK 17 不存在：$jdk\bin\java.exe"
+    Info '放在 <JDK_HOME>\17 即可，不需要改 JAVA_HOME'
 }
 
-# ---------------------------------------------------------------- E4 Python 3.11
-Head "E4 Python 3.11 + packages"
-$pyCmd = $null
-$pyArgs = @()
-foreach ($cand in @(@('py', @('-3.11')), @('python', @()), @('python3', @()))) {
-    $exe = Get-Command $cand[0] -ErrorAction SilentlyContinue
-    if (-not $exe) { continue }
-    if ($exe.Source -like '*WindowsApps*') { continue }
-    $probe = & $exe.Source @($cand[1]) -c "import sys;print('%d.%d' % sys.version_info[:2])" 2>$null
-    if ($probe -match '^3\.11') { $pyCmd = $exe.Source; $pyArgs = $cand[1]; break }
-}
-if (-not $pyCmd) {
-    Bad 'Python 3.11 not found (only the Microsoft Store alias stub is on PATH)'
-    Info 'Install from python.org, tick "Add python.exe to PATH"'
+# ---------------------------------------------------------------- E4 Python 3.12 + venv
+Head "E4 Python 3.12 + 项目内 .venv 依赖"
+$venvPy = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path $venvPy)) {
+    Bad ".venv 不存在：$venvPy"
+    Info '创建：py -3.12 -m venv .venv'
 } else {
-    Ok "Python 3.11: $pyCmd"
+    $ver = (& $venvPy -c "import sys;print('%d.%d.%d' % sys.version_info[:3])" 2>$null | Out-String).Trim()
+    if ($ver -match '^3\.12\.') { Ok "venv Python 版本：$ver" }
+    else { Bad "venv 里的 Python 不是 3.12.x：$ver" }
+    # 只要求这三个能被导入（win32api 来自 pywin32），缺一即阻塞
     $missing = @()
-    foreach ($mod in @('aiohttp', 'pystray', 'win32api', 'pytest')) {
-        & $pyCmd @pyArgs -c "import $mod" 2>$null
+    foreach ($mod in @('aiohttp', 'pystray', 'win32api')) {
+        & $venvPy -c "import $mod" 2>$null
         if ($LASTEXITCODE -ne 0) { $missing += $mod }
     }
     if ($missing.Count -eq 0) {
-        Ok 'packages: aiohttp, pystray, win32api, pytest'
+        Ok '依赖可导入：aiohttp、pystray、win32api'
     } else {
-        Bad ("missing packages: " + ($missing -join ', '))
-        Info ("$pyCmd " + ($pyArgs -join ' ') + ' -m pip install aiohttp pystray pywin32 pillow pytest')
+        Bad ('缺少依赖：' + ($missing -join '、'))
+        Info "$venvPy -m pip install aiohttp pystray pywin32 pillow pytest"
     }
+    # pytest 是 pc_agent 测试用的，缺了只告警（不影响开工判定，但任务 01 验收会跑它）
+    & $venvPy -c "import pytest" 2>$null
+    if ($LASTEXITCODE -eq 0) { Info '（附加）pytest 可导入' } else { Warn '（附加）pytest 不可导入，pc_agent 的 14 个测试跑不了' }
 }
 
-# ---------------------------------------------------------------- E8 port 8765
-Head "E8 port 8765 free"
+# ---------------------------------------------------------------- E8 端口 8765
+Head "E8 端口 8765 空闲"
 $listen = $null
 try { $listen = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction Stop } catch { }
-if ($listen) { Bad "8765 already listening (pid $($listen[0].OwningProcess)) - change pcWsPort" } else { Ok '8765/TCP free' }
+if ($listen) { Bad "8765 已被监听（pid $($listen[0].OwningProcess)），改 pcWsPort 或先停掉占用进程" }
+else { Ok '8765/TCP 空闲' }
 
-# ---------------------------------------------------------------- E5 firewall
-Head "E5 firewall rule for 8765"
+# ---------------------------------------------------------------- E5 防火墙
+Head "E5 8765 防火墙放行规则"
 try {
     $rule = netsh advfirewall firewall show rule name="DeskLink 8765" 2>&1 | Out-String
-    if ($rule -match 'DeskLink 8765') { Ok 'rule "DeskLink 8765" present' }
+    if ($rule -match 'DeskLink 8765') { Ok '规则 "DeskLink 8765" 已存在' }
     else {
-        Warn 'rule "DeskLink 8765" not found'
-        Info 'Run in an elevated shell: netsh advfirewall firewall add rule name="DeskLink 8765" dir=in action=allow protocol=TCP localport=8765'
+        Warn '未找到规则 "DeskLink 8765"'
+        Info '管理员 shell 里执行：netsh advfirewall firewall add rule name="DeskLink 8765" dir=in action=allow protocol=TCP localport=8765'
     }
-} catch { Warn "could not query firewall rules: $($_.Exception.Message)" }
+} catch { Warn "查询防火墙规则失败：$($_.Exception.Message)" }
 
 # ---------------------------------------------------------------- E6 WOL
-Head "E6 WOL / NIC info"
+Head "E6 WOL / 网卡信息"
 try {
     $macs = (getmac /v /fo csv 2>&1 | ConvertFrom-Csv) | Where-Object { $_.'Physical Address' -match '^([0-9A-Fa-f]{2}-){5}' }
     if ($macs) {
-        Warn 'adapter list below is informational - confirm the wired NIC is the one used for WOL'
+        Warn '下面只是网卡清单，需要人工确认哪块是有线网卡（WOL 必须有线）'
         $macs | ForEach-Object { Info ("{0}  {1}  {2}" -f $_.'Connection Name', $_.'Physical Address', $_.'Transport Name') }
-    } else { Warn 'no physical adapter MAC read (needs elevated shell)' }
-} catch { Warn "getmac failed: $($_.Exception.Message)" }
+    } else { Warn '读不到物理网卡 MAC（需要管理员权限）' }
+} catch { Warn "getmac 失败：$($_.Exception.Message)" }
 try {
     $pm = Get-NetAdapterPowerManagement -ErrorAction Stop | Select-Object Name, WakeOnMagicPacket
-    $pm | ForEach-Object { Info ("PowerManagement {0}: WakeOnMagicPacket={1}" -f $_.Name, $_.WakeOnMagicPacket) }
-} catch { Warn 'cannot read NIC power management (needs admin) - verify "Wake on Magic Packet" by hand' }
-Info 'Also required: BIOS Wake-on-LAN on, ErP off, wired link, and one successful wake with a third-party WOL tool'
+    $pm | ForEach-Object { Info ("电源管理 {0}：WakeOnMagicPacket={1}" -f $_.Name, $_.WakeOnMagicPacket) }
+} catch { Warn '读不到网卡电源管理（需要管理员），请人工确认"允许此设备唤醒计算机"' }
+Info '另外还需要：BIOS 开 Wake-on-LAN、关 ErP、有线连接，并用第三方 WOL 工具成功唤醒过一次'
 
-# ---------------------------------------------------------------- Gradle cache
-Head "Gradle distributions cached"
+# ---------------------------------------------------------------- Gradle 缓存
+Head "Gradle 发行版缓存"
 $dists = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\wrapper\dists') -ErrorAction SilentlyContinue
-if ($dists) { $dists | ForEach-Object { Info $_.Name } ; Ok 'Gradle wrapper can resolve offline; AGP/Kotlin/Compose still need one online build' }
-else { Warn 'no cached Gradle distribution - first build downloads ~130MB' }
+if ($dists) { $dists | ForEach-Object { Info $_.Name }; Ok 'wrapper 可离线解析；AGP/Kotlin/Compose 依赖仍需一次联网构建' }
+else { Warn '没有缓存的 Gradle 发行版，首次构建要多下约 130MB' }
 
-# ---------------------------------------------------------------- repo docs
-Head "Repo documents"
+# ---------------------------------------------------------------- 仓库文档
+Head "仓库文档"
 $md = Get-ChildItem $root -Filter '*.md' -ErrorAction SilentlyContinue
-if ($md) { $md | ForEach-Object { Info ("{0}  {1} bytes" -f $_.Name, $_.Length) } }
+if ($md) { $md | ForEach-Object { Info ("{0}  {1} 字节" -f $_.Name, $_.Length) } }
 $hasPlan = @($md | Where-Object { $_.Name -eq 'PLAN.md' }).Count -gt 0
-if ($hasPlan) { Ok 'PLAN.md present' } else { Bad 'PLAN.md missing' }
+if ($hasPlan) { Ok 'PLAN.md 存在' } else { Bad 'PLAN.md 缺失' }
 
-# ---------------------------------------------------------------- shell rights
-Head "Shell"
+# ---------------------------------------------------------------- 权限
+Head "当前 shell 权限"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if ($isAdmin) { Ok 'running elevated' } else { Warn 'not elevated - firewall rule and NIC queries need admin' }
+if ($isAdmin) { Ok '当前是管理员' } else { Warn '非管理员：防火墙规则与网卡查询需要管理员' }
 
+# ---------------------------------------------------------------- 汇总
 Write-Host ""
-if ($script:fail -eq 0) { Write-Host "RESULT: PASS ($($script:warn) warning(s))" -ForegroundColor Green; exit 0 }
+if ($script:fail -eq 0) {
+    Write-Host "RESULT: PASS ($($script:warn) warning(s))" -ForegroundColor Green
+    exit 0
+}
 Write-Host "RESULT: $($script:fail) blocking item(s), $($script:warn) warning(s)" -ForegroundColor Red
 exit 1
