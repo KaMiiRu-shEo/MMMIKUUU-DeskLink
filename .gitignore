@@ -17,6 +17,7 @@ __pycache__/
 venv/
 .pytest_cache/
 pc_agent/config.json
+logs/
 
 # 本机环境备份与测试脚手架（不属于交付物）
 *-acl-recovery/

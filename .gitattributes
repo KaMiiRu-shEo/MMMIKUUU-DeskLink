@@ -1,0 +1,2 @@
+# Windows 批处理必须用 CRLF 换行；否则 cmd 解析中文行会错乱（UTF-8 文件也一样）。
+*.bat text eol=crlf

@@ -34,6 +34,10 @@ scripts/     check-env.ps1 等开发脚本
 - [ ] T0.1 工具链就绪（待 Android SDK、Python 3.11、真机）
 - [ ] T0.2 Android 空壳工程
 
+## 待办
+
+- [ ] 一键启动：双击根目录 `启动DeskLink.bat`（首次使用先把 `pc_agent/config.example.json` 复制为 `pc_agent/config.json` 并填入 token；字段含义见 [`pc_agent/config.example.说明.md`](pc_agent/config.example.说明.md)）。README 的「首次配置 / 故障排查」正式章节在任务 91 补齐。
+
 开工自检：
 
 ```powershell

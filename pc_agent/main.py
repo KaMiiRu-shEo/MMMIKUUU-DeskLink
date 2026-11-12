@@ -19,6 +19,8 @@ import signal
 import socket
 import sys
 from functools import partial
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any, Sequence
 
 from aiohttp import web
@@ -34,6 +36,11 @@ log = logging.getLogger("desklink")
 
 MUTEX_NAME = r"Local\DeskLinkAgent"
 LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+# 日志落盘位置固定为项目根目录的 logs\agent.log，与启动时的当前目录无关。
+LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
+LOG_FILE = LOG_DIR / "agent.log"
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志文件 5MB 后轮转
+LOG_BACKUP_COUNT = 3  # 最多保留 3 个历史日志（agent.log.1 ~ agent.log.3）
 
 
 def build_app(config: AgentConfig, hub: ConnectionHub, debug_channel: DebugChannel) -> web.Application:
@@ -236,7 +243,45 @@ async def run_agent(config: AgentConfig, *, use_tray: bool = True) -> int:
 
 
 def _setup_logging(level: str) -> None:
-    logging.basicConfig(level=getattr(logging, level, logging.INFO), format=LOG_FORMAT)
+    """同时输出到控制台与 logs/agent.log；文件按 5MB 轮转、保留 3 个。"""
+    numeric_level = getattr(logging, level, logging.INFO)
+    root = logging.getLogger()
+    root.setLevel(numeric_level)
+
+    # 控制台：main() 开头的 basicConfig 已经挂过 StreamHandler，这里只补缺，避免重复打印。
+    has_console = any(
+        isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+        for handler in root.handlers
+    )
+    if not has_console:
+        console = logging.StreamHandler()
+        console.setFormatter(logging.Formatter(LOG_FORMAT))
+        root.addHandler(console)
+
+    # 文件：目录不存在就先创建；创建失败时只告警，保证服务仍能以控制台模式启动。
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        target = str(LOG_FILE)
+        file_handler = next(
+            (
+                handler
+                for handler in root.handlers
+                if isinstance(handler, RotatingFileHandler) and handler.baseFilename == target
+            ),
+            None,
+        )
+        if file_handler is None:
+            file_handler = RotatingFileHandler(
+                LOG_FILE,
+                maxBytes=LOG_MAX_BYTES,
+                backupCount=LOG_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+            root.addHandler(file_handler)
+        file_handler.setLevel(numeric_level)
+    except OSError as exc:
+        logging.getLogger("desklink").warning("日志文件不可用，仅保留控制台输出：%s", exc)
 
 
 def _ensure_utf8_stdio() -> None:
