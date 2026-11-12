@@ -135,7 +135,7 @@
     <string name="freeze_desktop_mode">桌面模式</string>
     <string name="freeze_desk_mode">桌搭模式</string>
     <string name="freeze_desktop_note">桌面模式 = 冻结勾选的应用 + manual=true。</string>
-    <string name="freeze_desk_note">桌搭模式 = 解冻全部 + 等 1 秒 + 悬浮窗已恢复的后台不再启动 + 冷启动未运行的后台才启动 + 前台最后置顶 + manual=false。</string>
+    <string name="freeze_desk_note">桌搭模式 = 解冻全部 + 等 1 秒 + 后台已在运行就跳过、未运行才启动 + 先启动后台、再启动前台 + manual=false。</string>
     <string name="freeze_list_title">冻结名单（只冻结勾选项）</string>
     <string name="freeze_list_empty">配置里还没有桌搭应用。</string>
     <string name="freeze_protected_title">保护名单（灰色不可选）</string>
@@ -158,8 +158,8 @@
     <string name="freeze_status_no_selection">没有勾选任何可冻结的应用；保护名单里的应用不会被冻结。</string>
     <string name="freeze_status_unfreezing">正在解冻并复核真实状态…</string>
     <string name="freeze_status_waiting_launch">已解冻，等待 1 秒后启动桌搭应用…</string>
-    <string name="freeze_status_desk_summary">桌搭模式完成：后台悬浮窗已恢复 %1$d 个，新启动后台 %2$d 个；前台已置顶。</string>
-    <string name="freeze_status_desk_no_foreground">后台悬浮窗已恢复 %1$d 个，新启动后台 %2$d 个；未配置前台应用。</string>
+    <string name="freeze_status_desk_summary">桌搭模式完成：后台已在运行 %1$d 个，新启动后台 %2$d 个；前台已置顶。</string>
+    <string name="freeze_status_desk_no_foreground">后台已在运行 %1$d 个，新启动后台 %2$d 个；未配置前台应用。</string>
     <string name="freeze_status_desk_partial">桌搭模式完成，但有 %1$d 个应用启动失败，详情见下方逐包结果。</string>
     <string name="freeze_status_desk_empty">配置里没有前台/后台应用，已只做解冻。</string>
     <string name="freeze_status_unexpected">操作失败：%1$s</string>

@@ -582,8 +582,7 @@ class MainActivity : ComponentActivity() {
                                 val unfreezePkgs = (deskPkgs + listOfNotNull(extra)).distinct()
 
                                 statusLine = context.getString(R.string.freeze_status_unfreezing)
-                                // 先只解冻。仍然活着的悬浮窗服务（例如 Live2DWindowService）
-                                // 会在解冻后自己把窗口加回来，不需要也不应该再打开它的软件界面。
+                                // 只解冻，不启动任何界面；先解冻再用进程列表判断后台是否还在运行。
                                 val outcome = arbiter.ensureUnsuspended(unfreezePkgs)
                                 results = outcome.results.map(::freezeUi)
 
@@ -597,28 +596,23 @@ class MainActivity : ComponentActivity() {
                                     .filter { it.isNotEmpty() && it != foreground }
                                     .distinct()
 
-                                // 关键：解冻后先查后台应用有没有「已经可见的悬浮窗」。
-                                // 有 → 只解冻，不再 am start，避免软件界面顶到前台；
-                                // 没有（手机重启后的冷启动 / 进程被杀）→ 才启动兜底。
-                                val overlayVisible = if (backgrounds.isEmpty()) {
+                                // 解冻后查后台应用「是否还在运行」（一次 ps，不逐包起 su）。
+                                // 还在运行 → 只解冻，不再 am start，避免把它的界面顶到前台；
+                                // 没在运行（手机重启后的冷启动 / 被系统杀进程）→ 才启动兜底。
+                                val runningState = if (backgrounds.isEmpty()) {
                                     emptyMap()
                                 } else {
-                                    repo.queryOverlayVisible(backgrounds)
+                                    repo.queryRunning(backgrounds)
                                 }
-                                val restored = backgrounds.filter { overlayVisible[it] == true }
-                                val needLaunch = backgrounds.filter { overlayVisible[it] != true }
+                                val alreadyRunning = backgrounds.filter { runningState[it] == true }
+                                val notRunning = backgrounds.filter { runningState[it] != true }
 
                                 val launchResults = mutableListOf<LaunchResult>()
-                                // 冷启动的后台先启动（这时它的软件界面可能会短暂出现）
-                                needLaunch.forEach { pkg ->
+                                // 顺序：先启动没在运行的后台，再启动前台。
+                                // 这样即使后台是冷启动、软件界面短暂出现，前台最后启动也会把它压到后面。
+                                notRunning.forEach { pkg ->
                                     launchResults += repo.launch(pkg)
                                 }
-                                // 给冷启动的后台服务 1 秒把悬浮窗挂上，再启动前台
-                                if (needLaunch.isNotEmpty()) {
-                                    delay(Protocol.FREEZE_CMD_DELAY)
-                                }
-                                // 前台最后启动：无论后台是「已恢复」还是「刚启动」，
-                                // 最终任务栈顶都是翻页时钟，Live2D 只以悬浮窗形式留在上层。
                                 if (foreground.isNotEmpty()) {
                                     launchResults += repo.launch(foreground)
                                 }
@@ -628,7 +622,7 @@ class MainActivity : ComponentActivity() {
 
                                 val rows = mutableListOf<FreezeUiResult>()
                                 rows += outcome.results.map(::freezeUi)
-                                // 后台逐包结果：已恢复的明确写「跳过启动」；冷启动的写真实启动结果
+                                // 后台逐包结果：还在运行的写「跳过启动」，没运行的写真实启动结果
                                 backgrounds.forEach { pkg ->
                                     val launched = launchResults.firstOrNull { it.pkg == pkg }
                                     if (launched != null) {
@@ -637,7 +631,7 @@ class MainActivity : ComponentActivity() {
                                         rows += FreezeUiResult(
                                             label = labelOf(pkg),
                                             success = true,
-                                            detail = "解冻后悬浮窗已自动恢复，未重复打开软件界面",
+                                            detail = "解冻后进程仍在运行，未重复启动界面",
                                             isLaunch = true,
                                             launchMethod = null
                                         )
@@ -663,14 +657,14 @@ class MainActivity : ComponentActivity() {
 
                                     foreground.isEmpty() -> context.getString(
                                         R.string.freeze_status_desk_no_foreground,
-                                        restored.size,
-                                        needLaunch.size
+                                        alreadyRunning.size,
+                                        notRunning.size
                                     )
 
                                     else -> context.getString(
                                         R.string.freeze_status_desk_summary,
-                                        restored.size,
-                                        needLaunch.size
+                                        alreadyRunning.size,
+                                        notRunning.size
                                     )
                                 }
                             }
@@ -849,17 +843,17 @@ class MainActivity : ComponentActivity() {
      * 一行逐包结果：`<应用名>：成功 / 失败（原因）`。
      *
      * 启动结果也用同一套格式：`<应用名>：启动成功（第一级 …）/ 启动失败（原因）`；
-     * 后台悬浮窗已自动恢复时显示 `<应用名>：跳过启动（…）`，不再打开软件界面。
+     * 后台应用解冻后仍在运行时显示 `<应用名>：跳过启动（…）`，不再打开软件界面。
      */
     @Composable
     private fun FreezeResultRow(result: FreezeUiResult) {
         val text = when {
-            // 后台应用解冻后悬浮窗已经回来了：没有启动界面，属于成功的一种
+            // 后台应用解冻后进程还在：没有启动界面，属于成功的一种
             result.isLaunch && result.success && result.launchMethod == null ->
                 stringResource(
                     R.string.freeze_launch_skipped,
                     result.label,
-                    result.detail ?: "悬浮窗已恢复"
+                    result.detail ?: "进程仍在运行"
                 )
 
             result.isLaunch && result.success -> {
