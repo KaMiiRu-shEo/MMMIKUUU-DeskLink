@@ -1,0 +1,210 @@
+package com.mmmikuuu.desklink.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import com.mmmikuuu.desklink.MainActivity
+import com.mmmikuuu.desklink.R
+import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.net.ConnectionConfig
+import com.mmmikuuu.desklink.net.PcStateProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * 全应用**唯一**的常驻前台服务（`MANIFEST` 里 `foregroundServiceType="dataSync"`）。
+ *
+ * 它的职责很窄：
+ * 1. 把通知栏那条「DeskLink 正在运行」撑起来，让系统别在后台把进程回收掉；
+ * 2. 从 [SettingsStore] 读 host / port / token，交给 [PcStateProvider] 去连；
+ * 3. 配置一改（用户在配置区点保存）就自动按新配置重连，不需要手动重启 App。
+ *
+ * 两条硬要求：
+ * - `POST_NOTIFICATIONS` 被拒时**服务照常启动**，通知静默降级，不许因此崩或退出；
+ * - 任何异常都不许从 [onStartCommand] / [onCreate] 抛出去（那会直接崩 App）。
+ *
+ * 之所以用 `START_STICKY`：万一被系统杀掉，系统会尝试重建服务并回调 [onStartCommand]，
+ * 连接就能自己恢复。真正的「杀不死」是任务 15 的事，本任务只保证被杀后能自愈。
+ */
+class CoreService : Service() {
+
+    /** 服务自己的协程作用域；`onDestroy` 时整体取消。 */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var settingsStore: SettingsStore
+
+    /** 防止 `START_STICKY` 重复回调时起两套订阅。 */
+    private var started = false
+
+    override fun onCreate() {
+        super.onCreate()
+        // 先建渠道再 startForeground，顺序反了在 Android 8 上会没有通知
+        createNotificationChannel()
+        settingsStore = SettingsStore.get(this)
+        // 必须在 5 秒内进入前台，否则系统直接 ANR + 杀服务
+        startForegroundCompat()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // START_STICKY 重建时 intent 为 null，这里每次都要确保仍在前台
+        startForegroundCompat()
+
+        if (!started) {
+            started = true
+            serviceScope.launch {
+                // 先读一次盘（内部在 Dispatchers.IO），再订阅后续变更
+                settingsStore.load()
+                settingsStore.settings.collect { settings -> applySettings(settings) }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        Log.i(TAG, "CoreService 销毁：断开连接并取消协程")
+        started = false
+        // 先断开（内部投递到 IO 作用域执行），再取消本服务的协程
+        PcStateProvider.disconnect()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    /**
+     * 把最新配置同步给连接层。
+     *
+     * 配置不全（PC 地址为空 / 端口非法）时**不抛异常**，只把状态置成中文可解释的 `Error`。
+     */
+    private suspend fun applySettings(settings: AppSettings) {
+        val debug = settings.debug
+        // Debug 的覆盖判断只在 PcStateProvider 里做，这里只负责把值递过去
+        PcStateProvider.applyMockState(if (debug.enabled) debug.mockPcState else null)
+
+        val config = ConnectionConfig(
+            host = settings.pcHost.trim(),
+            port = settings.pcWsPort,
+            token = settings.authToken.trim(),
+            // 总开关关掉时，子开关一律失效（任务书 §17.5）
+            logWsMessages = debug.enabled && debug.logWsMessages
+        )
+
+        if (!config.isComplete) {
+            PcStateProvider.reportConfigMissing()
+            return
+        }
+        PcStateProvider.connect(config)
+    }
+
+    // ------------------------------------------------------------------
+    // 通知
+    // ------------------------------------------------------------------
+
+    /**
+     * 建通知渠道。渠道已存在时重复创建不会报错，也不会重置用户改过的设置。
+     */
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.notification_channel_description)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    /**
+     * 进入前台。
+     *
+     * `POST_NOTIFICATIONS` 被拒时 `startForeground` 本身不会抛异常，只是通知不显示；
+     * 但厂商 ROM / 后台限制有可能抛别的异常，这里全部兜住 —— 服务必须活着。
+     */
+    private fun startForegroundCompat() {
+        val notification = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground 失败，通知降级为静默（服务继续运行）", e)
+        }
+    }
+
+    /**
+     * 组装通知：文案全中文、来自 `strings.xml`，点一下回到主界面。
+     */
+    private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            // 从通知进来复用已有页面，不叠新的 Activity
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.notification_running_title))
+            .setContentText(getString(R.string.notification_running_text))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setShowWhen(false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12+ 默认会为了省电延后显示前台通知，这里要求立刻显示
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
+    }
+
+    companion object {
+        /** 日志 tag，排查时 `adb logcat -s CoreService WsClient`。 */
+        const val TAG: String = "CoreService"
+
+        /** 通知渠道 id，任务要求固定为 `desklink_core`。 */
+        const val CHANNEL_ID: String = "desklink_core"
+
+        /** 通知 id：只有一个常驻通知，固定值即可。 */
+        const val NOTIFICATION_ID: Int = 1001
+
+        /**
+         * 启动服务（幂等）。从 Activity 里调用即可，不需要 `bindService`。
+         *
+         * 用 `startForegroundService` 是因为 Android 8 以后后台服务必须在 5 秒内转前台；
+         * minSdk 是 26，所以不需要再判断版本。
+         */
+        fun start(context: Context) {
+            val intent = Intent(context, CoreService::class.java)
+            try {
+                context.startForegroundService(intent)
+            } catch (e: Exception) {
+                // 极少数 ROM 会在后台禁止启动前台服务；不让它把 App 带崩
+                Log.e(TAG, "启动 CoreService 失败", e)
+            }
+        }
+    }
+}

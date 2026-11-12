@@ -1,5 +1,6 @@
 package com.mmmikuuu.desklink
 
+import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Rect
@@ -7,11 +8,15 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,8 +24,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -50,7 +57,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.net.LinkError
+import com.mmmikuuu.desklink.net.PcState
+import com.mmmikuuu.desklink.net.PcStateProvider
+import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.service.CoreService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -65,8 +78,23 @@ import kotlin.math.roundToInt
  */
 class MainActivity : ComponentActivity() {
 
+    /**
+     * Android 13+ 的通知权限申请器。
+     *
+     * 结果只写日志：**拒绝也不影响任何功能** —— 前台服务照常运行，通知静默不显示。
+     */
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        Log.i(TAG, "POST_NOTIFICATIONS 授权结果=$granted（拒绝也不影响服务运行）")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 全应用唯一的前台服务：连接从这里开始，通知权限没给也照常跑
+        CoreService.start(this)
+        requestNotificationPermissionIfNeeded()
 
         setContent {
             // 固定使用浅色配色，不跟随系统深色主题
@@ -74,6 +102,41 @@ class MainActivity : ComponentActivity() {
                 SelfCheckScreen()
             }
         }
+    }
+
+    /**
+     * 面板可见 → 允许 `/status` 轮询（任务 05：只在面板可见或 WOL 等待时轮询）。
+     *
+     * [PcStateProvider.setPanelVisible] 只是往指令队列里丢一条消息，
+     * 真正的网络请求在 IO 线程上，主线程不会碰网络。
+     */
+    override fun onStart() {
+        super.onStart()
+        Log.i(TAG, "面板可见 → 开启 /status 轮询")
+        PcStateProvider.setPanelVisible(true)
+    }
+
+    /**
+     * 面板不可见 → 轮询立刻停（内部 `cancelAndJoin` + 取消 HTTP 调用，1 秒内停住）。
+     */
+    override fun onStop() {
+        Log.i(TAG, "面板不可见 → 停止 /status 轮询")
+        PcStateProvider.setPanelVisible(false)
+        super.onStop()
+    }
+
+    /**
+     * 申请 POST_NOTIFICATIONS（仅 Android 13+ 有）。
+     *
+     * 不判断结果、不看返回值：拒绝了也只是通知栏看不到那条常驻通知，
+     * 服务与连接都不受影响（任务 05 硬性要求）。
+     */
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     /**
@@ -166,6 +229,11 @@ class MainActivity : ComponentActivity() {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
+                // ---------------- 连接状态（任务 05） ----------------
+                // 放在最上面：打开 App 第一眼就能看到「在线 · 电脑名」
+                ConnectionStatusCard()
+                Spacer(modifier = Modifier.height(4.dp))
+
                 SelfCheckRow(
                     title = stringResource(R.string.item_android_version),
                     value = androidVersion,
@@ -255,6 +323,167 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * 「连接状态」卡片（任务 05 第 6、8 条）。
+     *
+     * 显示四态之一 + 电脑名 + 最后活跃时间；状态为「错误」时多显示一行中文排错提示。
+     * 断线**不弹 Toast 轰炸**：只有「在线过又断开」才弹一次，且整页生命周期最多一次。
+     *
+     * 这里只读 [PcStateProvider] 暴露的 StateFlow，不直接碰网络或 DataStore。
+     */
+    @Composable
+    private fun ConnectionStatusCard() {
+        val context = LocalContext.current
+        val state by PcStateProvider.state.collectAsState()
+        val pcName by PcStateProvider.pcName.collectAsState()
+        val lastActiveAt by PcStateProvider.lastActiveAt.collectAsState()
+
+        // 让「最后活跃 N 秒前」每秒跳一次；只是协程等待，不阻塞主线程
+        var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(Protocol.UI_CLOCK_TICK)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+
+        // 断线只提示一次：真正「在线过又断」才弹
+        var everOnline by remember { mutableStateOf(false) }
+        var lostToastShown by remember { mutableStateOf(false) }
+        LaunchedEffect(state) {
+            when (state) {
+                PcState.Online -> everOnline = true
+                PcState.Offline, is PcState.Error -> {
+                    if (everOnline && !lostToastShown) {
+                        lostToastShown = true
+                        Toast.makeText(
+                            context,
+                            R.string.connection_toast_lost,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                PcState.Connecting -> Unit
+            }
+        }
+
+        val elapsedMs = (nowMs - lastActiveAt).coerceAtLeast(0L)
+        val lastActiveText = when {
+            lastActiveAt <= 0L -> stringResource(R.string.connection_last_active_never)
+            elapsedMs < ONE_MINUTE_MS -> stringResource(
+                R.string.connection_last_active_seconds,
+                (elapsedMs / ONE_SECOND_MS).toInt()
+            )
+
+            else -> stringResource(
+                R.string.connection_last_active_minutes,
+                (elapsedMs / ONE_MINUTE_MS).coerceAtLeast(1L).toInt()
+            )
+        }
+
+        val stateColor = connectionStateColor(state)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.connection_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(stateColor, CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = connectionHeadline(state, pcName),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = stateColor
+                    )
+                }
+
+                ValueRow(
+                    label = stringResource(R.string.connection_pc_name),
+                    value = pcName.ifBlank { stringResource(R.string.connection_value_unknown) }
+                )
+                ValueRow(
+                    label = stringResource(R.string.connection_last_active),
+                    value = lastActiveText
+                )
+
+                // 连不上时的一行中文排错提示：token 错 / 连不上主机 / 电脑端没启动 / 配置不全
+                val errorState = state as? PcState.Error
+                if (errorState != null) {
+                    Text(
+                        text = linkErrorHint(errorState.reason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB42318)
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.connection_footer),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    /**
+     * 主行文案：电脑名未知时只显示状态，已知时显示「在线 · 电脑名」。
+     */
+    @Composable
+    private fun connectionHeadline(state: PcState, pcName: String): String {
+        val stateText = when (state) {
+            PcState.Online -> stringResource(R.string.connection_state_online)
+            PcState.Offline -> stringResource(R.string.connection_state_offline)
+            PcState.Connecting -> stringResource(R.string.connection_state_connecting)
+            is PcState.Error -> stringResource(R.string.connection_state_error)
+        }
+        return if (pcName.isBlank()) {
+            stateText
+        } else {
+            stringResource(R.string.connection_status_line, stateText, pcName)
+        }
+    }
+
+    /**
+     * 四态对应的颜色：在线绿、离线灰、连接中橙、错误红。
+     */
+    private fun connectionStateColor(state: PcState): Color = when (state) {
+        PcState.Online -> Color(0xFF166534)
+        PcState.Offline -> Color(0xFF475467)
+        PcState.Connecting -> Color(0xFFB54708)
+        is PcState.Error -> Color(0xFFB42318)
+    }
+
+    /**
+     * 把链路错误原因翻成一句中文；文案全部在 `strings.xml` 里。
+     */
+    @Composable
+    private fun linkErrorHint(reason: LinkError): String = when (reason) {
+        LinkError.ConfigMissing -> stringResource(R.string.connection_hint_config)
+        LinkError.TokenInvalid -> stringResource(R.string.connection_hint_token)
+        LinkError.HostUnreachable -> stringResource(R.string.connection_hint_host)
+        LinkError.AgentDown -> stringResource(R.string.connection_hint_agent)
+        LinkError.Unknown -> stringResource(R.string.connection_hint_unknown)
     }
 
     /**
@@ -730,6 +959,17 @@ class MainActivity : ComponentActivity() {
             widthPx = bounds.width(),
             heightPx = bounds.height()
         )
+    }
+
+    companion object {
+        /** 日志 tag，排查通知权限时 `adb logcat -s MainActivity`。 */
+        private const val TAG = "MainActivity"
+
+        /** 一秒钟的毫秒数，只用于把「最后活跃」换算成秒。 */
+        private const val ONE_SECOND_MS = 1_000L
+
+        /** 一分钟的毫秒数，超过一分钟后改用「N 分钟前」。 */
+        private const val ONE_MINUTE_MS = 60_000L
     }
 }
 

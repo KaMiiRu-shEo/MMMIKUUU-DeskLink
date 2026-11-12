@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.mmmikuuu.desklink.net.Protocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -312,8 +313,13 @@ class SettingsStore(
         /** 读失败时备份原始内容的 key。 */
         const val KEY_SETTINGS_JSON_BAK: String = "settings_json_bak"
 
-        /** 设置保存的防抖窗口（毫秒），与任务书 §16.5 一致。 */
-        const val SAVE_DEBOUNCE_MS: Long = 500L
+        /**
+         * 设置保存的防抖窗口（毫秒）。
+         *
+         * 数值等于 `PLAN.md` §6.3 的 `OVERLAY_DEBOUNCE`（500ms），这里直接引用 [Protocol]，
+         * 保证「500」这个数字全工程只出现在 `net/Protocol.kt` 一处（任务 05 硬性要求）。
+         */
+        val SAVE_DEBOUNCE_MS: Long = Protocol.OVERLAY_DEBOUNCE.inWholeMilliseconds
 
         /** DataStore 文件名（最终文件是 datastore/<这个名字>.preferences_pb）。 */
         const val DATA_STORE_FILE: String = "desklink_settings"

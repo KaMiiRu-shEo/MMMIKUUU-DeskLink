@@ -80,4 +80,36 @@
     <string name="config_desk_foreground">前台</string>
     <string name="config_desk_background">后台</string>
     <string name="config_protected">保护名单</string>
+
+    <!-- 连接状态（任务 05）：四态 + 电脑名 + 最后活跃时间 -->
+    <string name="connection_title">连接状态</string>
+    <string name="connection_state_online">在线</string>
+    <string name="connection_state_offline">离线</string>
+    <string name="connection_state_connecting">连接中</string>
+    <string name="connection_state_error">错误</string>
+    <!-- 主行文案，例如「在线 · DESKTOP-ABC」 -->
+    <string name="connection_status_line">%1$s · %2$s</string>
+    <string name="connection_pc_name">电脑名</string>
+    <string name="connection_last_active">最后活跃</string>
+    <string name="connection_last_active_seconds">%1$d 秒前</string>
+    <string name="connection_last_active_minutes">%1$d 分钟前</string>
+    <string name="connection_last_active_never">还没收到任何消息</string>
+    <string name="connection_value_unknown">—</string>
+    <string name="connection_footer">每秒刷新一次；断线不弹窗，只自动重连（1/2/5/10 秒退避）。</string>
+
+    <!-- 连不上时的四种中文排错提示（任务 05 第 8 条） -->
+    <string name="connection_hint_config">配置不完整：请先在下方「配置区」填写 PC 地址并点保存。</string>
+    <string name="connection_hint_token">token 不对：电脑端握手返回 401，请核对配置里的 token 后重新保存。</string>
+    <string name="connection_hint_host">连不上主机：确认手机与电脑在同一个 Wi-Fi、PC 地址没填错、Windows 防火墙放行了 8765 端口。</string>
+    <string name="connection_hint_agent">电脑端没启动：请在电脑上双击「启动DeskLink.bat」，手机这边会自动重连。</string>
+    <string name="connection_hint_unknown">连接出错，正在自动重试；详情可看 logcat（tag=WsClient）。</string>
+
+    <!-- 断线提示：整页生命周期最多弹一次，不轰炸 -->
+    <string name="connection_toast_lost">与电脑的连接断开了，正在自动重连</string>
+
+    <!-- 前台服务通知（任务 05） -->
+    <string name="notification_channel_name">连接服务</string>
+    <string name="notification_channel_description">保持与电脑的连接，电脑开关机时才能第一时间收到通知</string>
+    <string name="notification_running_title">DeskLink 正在运行</string>
+    <string name="notification_running_text">正在后台保持与电脑的连接（手机与电脑需在同一 Wi-Fi）</string>
 </resources>

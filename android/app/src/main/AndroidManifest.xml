@@ -21,10 +21,18 @@
     <!-- 应用清单查询：后续设置页选择应用使用，本任务不查询任何应用 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!--
+        android:usesCleartextTraffic="true" 是**必须**的：
+        协议的 WS 是 ws://、HTTP 是 http://（局域网内没有 TLS，任务书 §5 就是这么定的），
+        而 targetSdk 28+ 默认禁止明文流量。不加这一行，真机上会直接报
+        「CLEARTEXT communication to 192.168.1.2 not permitted by network security policy」，
+        连接永远停在「错误」，且看不出和权限有关。
+    -->
     <application
         android:name=".DeskLinkApplication"
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -34,6 +42,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            全应用唯一的前台服务：维持与电脑的 WS 连接（任务 05）。
+
+            - foregroundServiceType 必须是 dataSync，并配合上面的
+              FOREGROUND_SERVICE_DATA_SYNC 权限，否则 targetSdk 34 上启动会直接抛异常；
+            - exported=false：只有本应用能拉起它，外部无法启动这个常驻服务；
+            - 不许再加第二个常驻服务（任务 05 硬性要求 2）。
+        -->
+        <service
+            android:name=".service.CoreService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>
