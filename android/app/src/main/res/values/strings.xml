@@ -124,6 +124,44 @@
     <string name="wake_status_failed">唤醒包没有发出去：%1$s</string>
     <string name="wake_footer">等待期间「开机」按钮是禁用的，不会连点发一堆包；60 秒不通就停，不会一直轮询。</string>
 
+    <!-- 冻结 / 解冻（任务 07） -->
+    <string name="freeze_title">桌面 / 桌搭模式</string>
+    <string name="freeze_subtitle">冻结用 pm suspend，解冻用 pm unsuspend；全部命令走同一个 su 会话。冻结/解冻后等 1 秒再启动应用。</string>
+    <string name="freeze_emergency">全部解冻（应急）</string>
+    <string name="freeze_emergency_note">安全绳：任何时候都能点。会清除自动/手动冻结标记，并立即解冻下面所有应用（包括保护名单）。</string>
+    <string name="freeze_target_freezed">当前目标：冻结（auto=%1$s / manual=%2$s）</string>
+    <string name="freeze_target_unfrozen">当前目标：不冻结（auto=%1$s / manual=%2$s）</string>
+    <string name="freeze_busy">正在执行 root 命令，请稍候…</string>
+    <string name="freeze_desktop_mode">桌面模式</string>
+    <string name="freeze_desk_mode">桌搭模式</string>
+    <string name="freeze_desktop_note">桌面模式 = 冻结勾选的应用 + manual=true。</string>
+    <string name="freeze_desk_note">桌搭模式 = 解冻全部 + 等 1 秒 + 启动前台 + 依次启动后台 + manual=false。</string>
+    <string name="freeze_list_title">冻结名单（只冻结勾选项）</string>
+    <string name="freeze_list_empty">配置里还没有桌搭应用。</string>
+    <string name="freeze_protected_title">保护名单（灰色不可选）</string>
+    <string name="freeze_protected_tag">受保护</string>
+    <string name="freeze_protected_note">桌面、系统 UI、本 App 自身永远不允许冻结；勾选也不会生效。</string>
+    <string name="freeze_extra_label">追加测试包名（选填）</string>
+    <string name="freeze_extra_hint">验收用：填一个不存在的包名，点「桌面模式」，应只显示这一个失败、其余仍然成功。</string>
+    <string name="freeze_extra_invalid">包名格式不对：应形如 com.example.app</string>
+    <string name="freeze_result_title">最近一次操作结果</string>
+    <string name="freeze_result_empty">还没有操作过。</string>
+    <string name="freeze_result_success">%1$s：成功</string>
+    <string name="freeze_result_success_reason">%1$s：成功（%2$s）</string>
+    <string name="freeze_result_failed">%1$s：失败</string>
+    <string name="freeze_result_failed_reason">%1$s：失败（%2$s）</string>
+    <string name="freeze_launch_success">%1$s：启动成功（%2$s）</string>
+    <string name="freeze_launch_failed">%1$s：启动失败（%2$s）</string>
+    <string name="freeze_launch_method_resolve">第一级 resolve-activity</string>
+    <string name="freeze_launch_method_monkey">第二级 monkey 回退</string>
+    <string name="freeze_status_no_selection">没有勾选任何可冻结的应用；保护名单里的应用不会被冻结。</string>
+    <string name="freeze_status_unfreezing">正在解冻并复核真实状态…</string>
+    <string name="freeze_status_waiting_launch">已解冻，等待 1 秒后启动桌搭应用…</string>
+    <string name="freeze_status_desk_done">桌搭模式完成：前台已启动，后台依次启动。</string>
+    <string name="freeze_status_desk_partial">桌搭模式完成，但有 %1$d 个应用启动失败，详情见下方逐包结果。</string>
+    <string name="freeze_status_desk_empty">配置里没有前台/后台应用，已只做解冻。</string>
+    <string name="freeze_status_unexpected">操作失败：%1$s</string>
+
     <!-- 前台服务通知（任务 05） -->
     <string name="notification_channel_name">连接服务</string>
     <string name="notification_channel_description">保持与电脑的连接，电脑开关机时才能第一时间收到通知</string>

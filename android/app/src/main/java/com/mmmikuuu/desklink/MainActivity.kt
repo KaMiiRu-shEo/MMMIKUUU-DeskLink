@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,8 +33,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -56,21 +60,33 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.core.LaunchMethod
+import com.mmmikuuu.desklink.core.LaunchResult
+import com.mmmikuuu.desklink.core.PackageRepo
+import com.mmmikuuu.desklink.core.PackageResult
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
 import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.mode.FreezeArbiter
+import com.mmmikuuu.desklink.mode.FreezeOutcome
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.service.CoreService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 /**
@@ -164,6 +180,11 @@ class MainActivity : ComponentActivity() {
         val savedSettings by settingsStore.settings.collectAsState()
         val coroutineScope = rememberCoroutineScope()
 
+        // 冻结链路：PackageRepo 负责真实命令，FreezeArbiter 负责策略与幂等。
+        // 两者都只被界面读取状态 / 调用方法，界面本身不拼 root 命令。
+        val freezeRepo = remember(context) { PackageRepo(context) }
+        val freezeArbiter = remember(context) { FreezeArbiter.get(context) }
+
         // form 为 null 表示还在读盘；读到之后才渲染输入框，避免用默认值覆盖已保存值
         var form by remember { mutableStateOf<ConfigForm?>(null) }
         var showErrors by remember { mutableStateOf(false) }
@@ -231,6 +252,15 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+
+                // ---------------- 桌面 / 桌搭模式（任务 07） ----------------
+                // 放在连接状态上面：打开 App 第一眼就能看到「全部解冻（应急）」这条安全绳
+                FreezeCard(
+                    saved = savedSettings,
+                    repo = freezeRepo,
+                    arbiter = freezeArbiter
+                )
+                Spacer(modifier = Modifier.height(4.dp))
 
                 // ---------------- 连接状态（任务 05） ----------------
                 // 放在最上面：打开 App 第一眼就能看到「在线 · 电脑名」
@@ -331,6 +361,486 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * 「桌面 / 桌搭模式」卡片（任务 07）。
+     *
+     * 界面只做四件事：
+     * 1. 读 `FreezeArbiter` 的三个 StateFlow（auto / manual / shouldFreeze）并显示；
+     * 2. 把按钮点击翻译成「改策略 + 调仲裁器」；
+     * 3. 把逐包结果原样列出来（成功/失败 + 原因），失败绝不静默；
+     * 4. 把保护名单画成灰色、Checkbox 禁用，从交互上就选不中。
+     *
+     * 所有 root 命令都在 `PackageRepo` → `RootShell` 里，界面不拼任何命令字符串。
+     * 「全部解冻（应急）」按钮永远 `enabled=true`：即使别的动作正在跑，点它也会取消当前任务、
+     * 立刻执行无条件解冻。
+     */
+    @Composable
+    private fun FreezeCard(
+        saved: AppSettings,
+        repo: PackageRepo,
+        arbiter: FreezeArbiter
+    ) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+
+        val auto by arbiter.autoFreeze.collectAsState()
+        val manual by arbiter.manualFreeze.collectAsState()
+        val shouldFreeze by arbiter.shouldFreeze.collectAsState()
+
+        // 桌搭应用 = 前台 + 后台（去重、去空）
+        val deskPkgs = remember(saved.deskSetup) {
+            (listOfNotNull(saved.deskSetup.foregroundApp) + saved.deskSetup.backgroundApps)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }
+
+        // 保护名单 = 写死的 DEFAULT_PROTECTED + 用户配置；DEFAULT 永远叠加，删不掉
+        val protectedPkgs = remember(saved.protectedPackages) {
+            (DEFAULT_PROTECTED + saved.protectedPackages)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }
+
+        // 应用名要在 IO 线程查（PackageManager 会读系统状态），查不到就退回包名
+        var labels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+        LaunchedEffect(deskPkgs, protectedPkgs) {
+            labels = withContext(Dispatchers.IO) {
+                (deskPkgs + protectedPkgs).distinct().associateWith { repo.appLabel(it) }
+            }
+        }
+
+        var selected by remember(deskPkgs) { mutableStateOf(deskPkgs.toSet()) }
+        var extraPkg by remember { mutableStateOf("") }
+        var results by remember { mutableStateOf<List<FreezeUiResult>>(emptyList()) }
+        var statusLine by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        var actionJob by remember { mutableStateOf<Job?>(null) }
+
+        // 同一时刻只允许一个冻结/解冻动作；应急按钮会取消旧动作后重新排队
+        val actionMutex = remember { Mutex() }
+        val actionGeneration = remember { AtomicInteger(0) }
+
+        val extraValid = extraPkg.trim().let { it.isNotEmpty() && repo.isValidPackageName(it) }
+        fun labelOf(pkg: String): String = labels[pkg] ?: pkg
+
+        /**
+         * 启动一个动作。
+         *
+         * @param cancelCurrent true 时先取消正在跑的动作（只给「全部解冻（应急）」用）
+         */
+        fun startAction(cancelCurrent: Boolean, block: suspend () -> Unit) {
+            if (busy && !cancelCurrent) return
+            if (cancelCurrent) actionJob?.cancel()
+
+            val generation = actionGeneration.incrementAndGet()
+            busy = true
+            val newJob = scope.launch {
+                try {
+                    // 串行化：旧动作清理 su 会话时，新动作在这里等，不会两条链路同时发命令
+                    actionMutex.withLock { block() }
+                } catch (e: CancellationException) {
+                    // 被应急按钮取消：把取消继续抛给协程框架，不显示成失败
+                    throw e
+                } catch (e: Exception) {
+                    statusLine = context.getString(
+                        R.string.freeze_status_unexpected,
+                        e.message ?: e.javaClass.simpleName
+                    )
+                } finally {
+                    // 只有「当前这一代」动作能清掉 busy；旧动作晚到的 finally 不能覆盖新动作
+                    if (actionGeneration.get() == generation) busy = false
+                }
+            }
+            actionJob = newJob
+        }
+
+        fun freezeUi(result: PackageResult): FreezeUiResult = FreezeUiResult(
+            label = labelOf(result.pkg),
+            success = result.success,
+            detail = result.reason,
+            isLaunch = false,
+            launchMethod = null
+        )
+
+        fun launchUi(result: LaunchResult): FreezeUiResult = FreezeUiResult(
+            label = labelOf(result.pkg),
+            success = result.success,
+            detail = result.reason,
+            isLaunch = true,
+            launchMethod = result.method
+        )
+
+        fun extraIfValid(): String? = extraPkg.trim().takeIf { extraValid }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.freeze_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.freeze_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // ── 安全绳：永远在最上面、永远可点 ─────────────────────────
+                Button(
+                    onClick = {
+                        startAction(cancelCurrent = true) {
+                            val extra = extraIfValid()
+                            val all = (deskPkgs + protectedPkgs + listOfNotNull(extra)).distinct()
+                            statusLine = null
+                            // 应急解冻不经过「目标是否变化」的幂等判断，只要真实挂着就解
+                            val outcome: FreezeOutcome = arbiter.emergencyUnsuspend(all)
+                            results = outcome.results.map(::freezeUi)
+                            statusLine = outcome.message
+                        }
+                    },
+                    // 任何时候都可点：不随 busy 变灰
+                    enabled = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))
+                ) {
+                    Text(text = stringResource(R.string.freeze_emergency))
+                }
+                Text(
+                    text = stringResource(R.string.freeze_emergency_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB42318)
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                // ── 目标状态 ─────────────────────────────────────────────
+                Text(
+                    text = stringResource(
+                        if (shouldFreeze) R.string.freeze_target_freezed
+                        else R.string.freeze_target_unfrozen,
+                        auto.toString(),
+                        manual.toString()
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (shouldFreeze) Color(0xFFB54708) else Color(0xFF166534)
+                )
+                if (busy) {
+                    Text(
+                        text = stringResource(R.string.freeze_busy),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB54708)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            startAction(cancelCurrent = false) {
+                                val extra = extraIfValid()
+                                val pkgs = (
+                                    selected.filterNot { it in protectedPkgs } +
+                                        listOfNotNull(extra)
+                                    ).distinct()
+
+                                if (pkgs.isEmpty()) {
+                                    statusLine = context.getString(R.string.freeze_status_no_selection)
+                                } else {
+                                    statusLine = null
+                                    // 顺序按任务书：先 manual=true，再 suspend 全部
+                                    arbiter.setManual(true)
+                                    val outcome = arbiter.apply(pkgs)
+                                    results = outcome.results.map(::freezeUi)
+                                    statusLine = outcome.message
+                                }
+                            }
+                        },
+                        enabled = !busy
+                    ) {
+                        Text(text = stringResource(R.string.freeze_desktop_mode))
+                    }
+
+                    Button(
+                        onClick = {
+                            startAction(cancelCurrent = false) {
+                                val extra = extraIfValid()
+                                val unfreezePkgs = (deskPkgs + listOfNotNull(extra)).distinct()
+
+                                statusLine = context.getString(R.string.freeze_status_unfreezing)
+                                // 顺序按任务书：unsuspend 全部 → delay(1000) → 启动前台 → 依次启动后台 → manual=false
+                                val outcome = arbiter.ensureUnsuspended(unfreezePkgs)
+                                results = outcome.results.map(::freezeUi)
+
+                                statusLine = context.getString(R.string.freeze_status_waiting_launch)
+                                // 延迟常量全工程唯一来源：Protocol.FREEZE_CMD_DELAY（PLAN.md §6.3）
+                                delay(Protocol.FREEZE_CMD_DELAY)
+
+                                val foreground = saved.deskSetup.foregroundApp?.trim().orEmpty()
+                                val backgrounds = saved.deskSetup.backgroundApps
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+
+                                val launchResults = mutableListOf<LaunchResult>()
+                                if (foreground.isNotEmpty()) {
+                                    launchResults += repo.launch(foreground)
+                                }
+                                // 依次启动，不并发：前台先回来，后台再一个个起
+                                backgrounds.forEach { pkg ->
+                                    launchResults += repo.launch(pkg)
+                                }
+
+                                // 最后才把 manual 清零（与任务书的事件顺序一致）
+                                arbiter.setManual(false)
+
+                                results = outcome.results.map(::freezeUi) +
+                                    launchResults.map(::launchUi)
+
+                                val launchFailures = launchResults.count { !it.success }
+                                statusLine = when {
+                                    foreground.isEmpty() && backgrounds.isEmpty() ->
+                                        context.getString(R.string.freeze_status_desk_empty)
+
+                                    launchFailures > 0 -> context.getString(
+                                        R.string.freeze_status_desk_partial,
+                                        launchFailures
+                                    )
+
+                                    else -> context.getString(R.string.freeze_status_desk_done)
+                                }
+                            }
+                        },
+                        enabled = !busy
+                    ) {
+                        Text(text = stringResource(R.string.freeze_desk_mode))
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.freeze_desktop_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.freeze_desk_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                // ── 冻结名单（勾选）─────────────────────────────────────
+                Text(
+                    text = stringResource(R.string.freeze_list_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                if (deskPkgs.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.freeze_list_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                deskPkgs.forEach { pkg ->
+                    val isProtected = pkg in protectedPkgs
+                    val checked = !isProtected && pkg in selected
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            // 保护名单里的应用：灰色、不可勾选
+                            enabled = !isProtected,
+                            onCheckedChange = { value ->
+                                if (!isProtected) {
+                                    selected = if (value) selected + pkg else selected - pkg
+                                }
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = labelOf(pkg),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isProtected) {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = pkg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isProtected) {
+                            Text(
+                                text = stringResource(R.string.freeze_protected_tag),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // ── 保护名单（只读灰显）────────────────────────────────
+                Text(
+                    text = stringResource(R.string.freeze_protected_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = stringResource(R.string.freeze_protected_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                protectedPkgs.filterNot { it in deskPkgs }.forEach { pkg ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // checked 固定 false + enabled 固定 false：交互上完全不可选
+                        Checkbox(
+                            checked = false,
+                            enabled = false,
+                            onCheckedChange = null
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = labelOf(pkg),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            )
+                            Text(
+                                text = pkg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.freeze_protected_tag),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // ── 验收辅助：追加一个包名，专门用来验证「单包失败不影响其余」──
+                OutlinedTextField(
+                    value = extraPkg,
+                    onValueChange = { extraPkg = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(text = stringResource(R.string.freeze_extra_label)) },
+                    singleLine = true,
+                    isError = extraPkg.isNotBlank() && !extraValid,
+                    supportingText = {
+                        Text(
+                            text = if (extraPkg.isNotBlank() && !extraValid) {
+                                stringResource(R.string.freeze_extra_invalid)
+                            } else {
+                                stringResource(R.string.freeze_extra_hint)
+                            },
+                            color = if (extraPkg.isNotBlank() && !extraValid) {
+                                Color(0xFFB42318)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                // ── 逐包结果（失败必须看得见）────────────────────────────
+                Text(
+                    text = stringResource(R.string.freeze_result_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                statusLine?.let { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF475467)
+                    )
+                }
+                if (results.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.freeze_result_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                results.forEach { result ->
+                    FreezeResultRow(result)
+                }
+            }
+        }
+    }
+
+    /**
+     * 一行逐包结果：`<应用名>：成功 / 失败（原因）`。
+     *
+     * 启动结果也用同一套格式：`<应用名>：启动成功（第一级 …）/ 启动失败（原因）`。
+     */
+    @Composable
+    private fun FreezeResultRow(result: FreezeUiResult) {
+        val text = when {
+            result.isLaunch && result.success -> {
+                val method = when (result.launchMethod) {
+                    LaunchMethod.RESOLVE_ACTIVITY ->
+                        stringResource(R.string.freeze_launch_method_resolve)
+
+                    LaunchMethod.MONKEY ->
+                        stringResource(R.string.freeze_launch_method_monkey)
+
+                    null -> ""
+                }
+                stringResource(R.string.freeze_launch_success, result.label, method)
+            }
+
+            result.isLaunch -> stringResource(
+                R.string.freeze_launch_failed,
+                result.label,
+                result.detail ?: "未知原因"
+            )
+
+            result.success && !result.detail.isNullOrBlank() -> stringResource(
+                R.string.freeze_result_success_reason,
+                result.label,
+                result.detail
+            )
+
+            result.success -> stringResource(R.string.freeze_result_success, result.label)
+
+            else -> stringResource(
+                R.string.freeze_result_failed_reason,
+                result.label,
+                result.detail ?: "未知原因"
+            )
+        }
+
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (result.success) Color(0xFF166534) else Color(0xFFB42318)
+        )
     }
 
     /**
@@ -1283,4 +1793,18 @@ private data class ScreenInfo(
     val heightDp: Int,
     val widthPx: Int,
     val heightPx: Int
+)
+
+/**
+ * 界面上的一行逐包结果。
+ *
+ * `isLaunch=true` 时 `launchMethod` 表示走通的 F-02 级别；启动失败时它为 null，
+ * 原因在 [detail] 里。冻结/解冻结果则看 [detail]（例如「已是挂起状态」）。
+ */
+private data class FreezeUiResult(
+    val label: String,
+    val success: Boolean,
+    val detail: String?,
+    val isLaunch: Boolean,
+    val launchMethod: LaunchMethod?
 )

@@ -2,6 +2,7 @@ package com.mmmikuuu.desklink
 
 import android.app.Application
 import android.os.StrictMode
+import com.mmmikuuu.desklink.core.RootShell
 
 /**
  * 应用入口。
@@ -31,5 +32,10 @@ class DeskLinkApplication : Application() {
                     .build()
             )
         }
+
+        // root 命令的唯一入口：先告诉它临时文件放哪，再在后台自检三种 su 调用形式。
+        // 都放在 IO 线程上，绝不阻塞应用启动、也绝不阻塞界面。
+        RootShell.init(cacheDir)
+        RootShell.warmUp()
     }
 }
