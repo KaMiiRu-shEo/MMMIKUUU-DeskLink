@@ -107,6 +107,23 @@
     <!-- 断线提示：整页生命周期最多弹一次，不轰炸 -->
     <string name="connection_toast_lost">与电脑的连接断开了，正在自动重连</string>
 
+    <!-- 开机与唤醒（任务 06）：一个「开机」按钮 + 一行状态文字 + 超时后的「重试」 -->
+    <string name="wake_title">开机</string>
+    <string name="wake_subtitle">只发一次唤醒包（102 字节，UDP 广播到端口 9），然后最多等 60 秒；用的是「当前已保存值」里的 MAC、广播地址与就绪端口。</string>
+    <string name="wake_button">开机</string>
+    <string name="wake_retry">重试</string>
+    <string name="wake_cancel">取消等待</string>
+    <string name="wake_status_idle">点「开机」给电脑发一次唤醒包。</string>
+    <string name="wake_status_sending">正在发送唤醒包…</string>
+    <!-- 等待中的那行字：括号里是第几次探测 -->
+    <string name="wake_status_waiting">已发送唤醒包，等待电脑就绪…（第 %1$d 次探测）</string>
+    <string name="wake_status_ready">电脑已就绪</string>
+    <string name="wake_status_ready_skipped">电脑已就绪（Debug：skipWolProbe 已跳过发送与探测）</string>
+    <string name="wake_status_timeout">唤醒超时，请检查 WOL 设置</string>
+    <string name="wake_status_cancelled">已取消等待；电脑可能还在启动，可以再点「开机」重试。</string>
+    <string name="wake_status_failed">唤醒包没有发出去：%1$s</string>
+    <string name="wake_footer">等待期间「开机」按钮是禁用的，不会连点发一堆包；60 秒不通就停，不会一直轮询。</string>
+
     <!-- 前台服务通知（任务 05） -->
     <string name="notification_channel_name">连接服务</string>
     <string name="notification_channel_description">保持与电脑的连接，电脑开关机时才能第一时间收到通知</string>

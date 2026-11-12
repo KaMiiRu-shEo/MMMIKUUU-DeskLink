@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +56,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.core.WakeController
+import com.mmmikuuu.desklink.core.WakeState
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.net.LinkError
@@ -232,6 +235,11 @@ class MainActivity : ComponentActivity() {
                 // ---------------- 连接状态（任务 05） ----------------
                 // 放在最上面：打开 App 第一眼就能看到「在线 · 电脑名」
                 ConnectionStatusCard()
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // ---------------- 开机（任务 06） ----------------
+                // 紧跟在连接状态下面：出门前先看一眼电脑在不在线，再点「开机」
+                WakeCard(saved = savedSettings)
                 Spacer(modifier = Modifier.height(4.dp))
 
                 SelfCheckRow(
@@ -484,6 +492,113 @@ class MainActivity : ComponentActivity() {
         LinkError.HostUnreachable -> stringResource(R.string.connection_hint_host)
         LinkError.AgentDown -> stringResource(R.string.connection_hint_agent)
         LinkError.Unknown -> stringResource(R.string.connection_hint_unknown)
+    }
+
+    /**
+     * 「开机」卡片（任务 06 第 4 条）：一个按钮 + 一段状态文字 + 超时后的「重试」。
+     *
+     * 界面这边什么都不做，只做两件事：
+     * 1. 订阅 [WakeController.instance] 的状态流，按状态决定按钮能不能点、文字写什么；
+     * 2. 点击时把「当前已保存的配置」交给 controller，由它在 IO 线程里发包、轮询。
+     *
+     * 所以这里**没有**任何 socket、协程计时或重试逻辑 —— 60 秒的上限、2 秒的间隔都在
+     * `PortProbe` 里，界面刷新不会影响它们。
+     */
+    @Composable
+    private fun WakeCard(saved: AppSettings) {
+        val controller = WakeController.instance
+        val state by controller.state.collectAsState()
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.wake_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.wake_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = { controller.wake(saved) },
+                        // 等待期间禁用：连点也只会被 controller 再挡一次，不会发出一堆包
+                        enabled = state.canClickWake
+                    ) {
+                        Text(text = stringResource(R.string.wake_button))
+                    }
+
+                    // 60 秒不通才出现「重试」；其他时候不占位置
+                    if (state is WakeState.Timeout) {
+                        TextButton(onClick = { controller.wake(saved) }) {
+                            Text(text = stringResource(R.string.wake_retry))
+                        }
+                    }
+
+                    // 等累了可以取消：立刻停止探测，不用等满 60 秒
+                    if (state is WakeState.Waiting) {
+                        TextButton(onClick = { controller.cancel() }) {
+                            Text(text = stringResource(R.string.wake_cancel))
+                        }
+                    }
+                }
+
+                Text(
+                    text = wakeStatusText(state),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = wakeStateColor(state)
+                )
+                Text(
+                    text = stringResource(R.string.wake_footer),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    /**
+     * 把 [WakeState] 翻成一句中文；文案全部在 `strings.xml` 里。
+     */
+    @Composable
+    private fun wakeStatusText(state: WakeState): String = when (state) {
+        WakeState.Idle -> stringResource(R.string.wake_status_idle)
+        WakeState.Sending -> stringResource(R.string.wake_status_sending)
+        is WakeState.Waiting -> stringResource(R.string.wake_status_waiting, state.attempt)
+        is WakeState.Ready -> stringResource(
+            if (state.skipped) R.string.wake_status_ready_skipped else R.string.wake_status_ready
+        )
+
+        WakeState.Timeout -> stringResource(R.string.wake_status_timeout)
+        WakeState.Cancelled -> stringResource(R.string.wake_status_cancelled)
+        is WakeState.Failed -> stringResource(R.string.wake_status_failed, state.reason)
+    }
+
+    /**
+     * 状态文字的颜色：成功绿、超时/失败红、等待中橙、未开始灰。
+     */
+    private fun wakeStateColor(state: WakeState): Color = when (state) {
+        is WakeState.Ready -> Color(0xFF166534)
+        is WakeState.Timeout, is WakeState.Failed -> Color(0xFFB42318)
+        is WakeState.Waiting, WakeState.Sending -> Color(0xFFB54708)
+        WakeState.Idle, WakeState.Cancelled -> Color(0xFF475467)
     }
 
     /**
