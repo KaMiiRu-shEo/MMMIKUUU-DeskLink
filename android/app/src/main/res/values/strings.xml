@@ -1,0 +1,53 @@
+<resources>
+    <!-- 应用名称 -->
+    <string name="app_name">MMMIKUUU</string>
+
+    <!-- 自检页标题与说明 -->
+    <string name="self_check_title">环境自检</string>
+    <string name="self_check_subtitle">MMMIKUUU · Android 端最小空壳</string>
+    <string name="self_check_footer">本页只验证环境，不含任何业务功能。</string>
+
+    <!-- 自检状态 -->
+    <string name="check_pass">通过</string>
+    <string name="check_fail">失败</string>
+    <string name="check_checking">检测中…</string>
+
+    <!-- 六项自检的标题 -->
+    <string name="item_android_version">Android 版本</string>
+    <string name="item_sdk">SDK 号</string>
+    <string name="item_root">root 权限</string>
+    <string name="item_overlay">悬浮窗权限</string>
+    <string name="item_app_version">应用版本号</string>
+    <string name="item_screen">屏幕分辨率</string>
+
+    <!-- Android 版本与 SDK -->
+    <string name="android_version_note">来自 Build.VERSION.RELEASE</string>
+    <string name="sdk_value">%1$d（最低要求 %2$d）</string>
+    <string name="sdk_note">来自 Build.VERSION.SDK_INT</string>
+
+    <!-- root 检测结果 -->
+    <string name="root_pass_value">uid=0(root)</string>
+    <string name="root_pass_note">su -c id 执行成功（工作线程 Dispatchers.IO）</string>
+    <string name="root_fail_value">未获取 root</string>
+    <string name="root_fail_no_su">失败原因：设备上找不到 su 命令。</string>
+    <string name="root_fail_timeout">失败原因：su -c id 超过 15 秒未返回；首次运行请在 Magisk 弹窗里允许 root。</string>
+    <string name="root_fail_exit">失败原因：su -c id 返回非零退出码，输出为「%1$s」。</string>
+    <string name="root_fail_empty">失败原因：su -c id 没有返回任何内容。</string>
+    <string name="root_fail_io">失败原因：启动 su 时发生异常。</string>
+    <string name="root_fail_not_root">失败原因：命令输出里没有 uid=0。</string>
+    <string name="root_checking_value">正在执行 su -c id…</string>
+
+    <!-- 悬浮窗权限 -->
+    <string name="overlay_granted">已授权</string>
+    <string name="overlay_denied">未授权</string>
+    <string name="overlay_denied_note">未授权；本任务不主动申请，悬浮窗任务中再处理。</string>
+
+    <!-- 应用版本号 -->
+    <string name="version_unknown">未知</string>
+    <string name="app_version_note">来自 PackageInfo.versionName</string>
+
+    <!-- 屏幕分辨率 -->
+    <string name="screen_value">%1$d × %2$d dp / %3$d × %4$d px</string>
+    <string name="screen_note">当前窗口的 dp 尺寸与物理像素</string>
+    <string name="screen_unknown">无法读取</string>
+</resources>

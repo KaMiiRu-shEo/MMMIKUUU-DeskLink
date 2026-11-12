@@ -1,0 +1,35 @@
+# 版本目录：所有插件与依赖版本集中在这里管理
+[versions]
+# Android Gradle Plugin，使用兼容 JDK 17 与 Gradle 8.14.3 的稳定版本
+agp = "8.7.3"
+# Kotlin 与 Compose 编译器插件版本必须一致
+kotlin = "2.0.21"
+# Compose BOM 统一管理 Compose 各库版本
+composeBom = "2024.09.03"
+activityCompose = "1.9.2"
+okhttp = "4.12.0"
+kotlinxSerializationJson = "1.7.3"
+datastore = "1.1.1"
+junit = "4.13.2"
+
+[libraries]
+# Compose 与 Activity
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { module = "androidx.compose.ui:ui" }
+androidx-compose-foundation = { module = "androidx.compose.foundation:foundation" }
+androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
+
+# 网络、序列化、持久化
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+
+# 测试
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
