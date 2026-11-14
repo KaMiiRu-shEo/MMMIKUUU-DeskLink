@@ -76,6 +76,9 @@ class LogActivity : ComponentActivity() {
     /** 点「导出」那一刻的筛选结果；用户选完保存位置后按这份写盘。 */
     private var pendingExport: List<LogEntry> = emptyList()
 
+    /** 这次导出建议的文件名；状态提示里用它，别拿 SAF 返回的文档 id（会显示成一串数字）。 */
+    private var pendingExportName: String = ""
+
     /**
      * SAF 建文档选择器：type 必须是 text/plain，文件名在 launch 时带 .txt。
      *
@@ -282,9 +285,10 @@ class LogActivity : ComponentActivity() {
     /** 点「导出」：先记住当前筛选结果，再拉起系统保存对话框。 */
     private fun startExport(entries: List<LogEntry>) {
         pendingExport = entries
+        pendingExportName = defaultLogFileName()
         statusText = null
         try {
-            createDocumentLauncher.launch(defaultLogFileName())
+            createDocumentLauncher.launch(pendingExportName)
         } catch (e: Exception) {
             // 极少数机型没有 DocumentsUI：明确告诉用户，不静默失败
             statusIsError = true
@@ -325,8 +329,9 @@ class LogActivity : ComponentActivity() {
                 error = e.message ?: "未知原因"
             }
 
+            val displayName = pendingExportName.ifBlank { "日志文件" }
             if (error == null) {
-                RingLog.info(TAG, "已导出 " + entries.size + " 条日志到 " + uri.lastPathSegment)
+                RingLog.info(TAG, "已导出 " + entries.size + " 条日志到 " + displayName)
             } else {
                 RingLog.error(TAG, "导出日志失败：" + error)
             }
@@ -334,7 +339,7 @@ class LogActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 statusIsError = error != null
                 statusText = if (error == null) {
-                    getString(R.string.log_export_success, entries.size, uri.lastPathSegment ?: "文件")
+                    getString(R.string.log_export_success, entries.size, displayName)
                 } else {
                     getString(R.string.log_export_failed, error)
                 }

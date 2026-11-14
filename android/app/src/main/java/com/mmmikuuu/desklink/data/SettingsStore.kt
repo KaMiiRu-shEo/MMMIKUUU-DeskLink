@@ -307,11 +307,14 @@ class SettingsStore(
             return false
         }
 
+        // 先算出「这次改了什么」再更新内存：describeChange 是拿新值和当前值比，
+        // 顺序反了就会永远得到「内容无变化」（任务 12 真机日志里踩过）
+        val changes = describeChange(prepared)
         // 落盘成功后才更新内存里的值，保证 StateFlow 与磁盘一致
         _settings.value = prepared
         applyRingLogConfig(prepared)
         // 日志页要能看到「本次操作记录」：每次真正落盘留一条，含改了什么
-        RingLog.info(TAG, "配置已保存：" + describeChange(prepared))
+        RingLog.info(TAG, "配置已保存：" + changes)
         return true
     }
 
@@ -354,7 +357,7 @@ class SettingsStore(
         }
         if (before.transition != updated.transition) changes += "过渡动画已更新"
         if (before.debug != updated.debug) changes += "Debug 设置已更新（总开关=" + updated.debug.enabled + "）"
-        if (changes.isEmpty()) return "配置已保存（内容无变化）"
+        if (changes.isEmpty()) return "内容无变化"
         return changes.joinToString("；")
     }
 
