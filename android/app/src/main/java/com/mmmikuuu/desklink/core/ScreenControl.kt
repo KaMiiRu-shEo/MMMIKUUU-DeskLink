@@ -28,11 +28,23 @@ object ScreenControl {
     /** `KEYCODE_WAKEUP`：亮屏（不是 toggle）。 */
     const val KEYCODE_WAKEUP: Int = 224
 
+    /**
+     * `KEYCODE_HOME`：回到系统桌面。
+     *
+     * 进入「桌面模式」后要把系统的桌面露出来（冻结完的应用都消失了，用户应该看到空桌面，
+     * 而不是停在 DeskLink 的控制台）。用 HOME 键而不是 `am start` 桌面 Intent：
+     * 后者在装了多个桌面时会弹选择框，HOME 键的行为与用户按 Home 完全一致。
+     */
+    const val KEYCODE_HOME: Int = 3
+
     /** 熄屏；返回命令是否执行成功（失败一定有中文日志，绝不静默）。 */
     suspend fun sleep(): Boolean = keyEvent(KEYCODE_SLEEP)
 
     /** 亮屏；返回命令是否执行成功。 */
     suspend fun wake(): Boolean = keyEvent(KEYCODE_WAKEUP)
+
+    /** 回到系统桌面（桌面模式冻结完成后调用）；返回命令是否执行成功。 */
+    suspend fun home(): Boolean = keyEvent(KEYCODE_HOME)
 
     /**
      * 执行一次 `input keyevent <code>`。

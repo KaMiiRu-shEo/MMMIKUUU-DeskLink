@@ -36,38 +36,51 @@ import com.mmmikuuu.desklink.net.PcState
 /**
  * 控制面板的**唯一一份**内容（任务书 §11.1 / §11.2）。
  *
- * 为什么只有这一份：悬浮面板（任务 10，[compact] = true）与主界面主面板（任务 11，[compact] = false）
+ * 为什么只有这一份：悬浮面板（[compact] = true）与主面板（[compact] = false）
  * 必须显示同一套东西。只要出现第二份布局，以后改一处忘一处，两边就一定会不一致。
- * **本文件归任务 10 所有，任务 11 只调用、不改内部。**
  *
- * 内容固定四项（多一项都不加）：
+ * ### 两种形态的差别（2026-11-14 按用户反馈调整）
+ * - 主面板（compact = false）：这是「控制台」，三种状态里的起点。
+ *   提供**两个明确的按钮**：「进入桌面模式」「进入桌搭模式」，不再用一个含糊的切换键 ——
+ *   原来那个键在控制台里点一下只会进桌搭，想直接冻结得点两次，容易绕回面板。
+ * - 悬浮面板（compact = true）：保留**一个**「桌面 / 桌搭切换」键（用电脑时手边就只有这一块），
+ *   右上角的小按钮从「设置」改成「回到主面板」—— 设置、日志这些低频功能只留在主面板。
+ *
+ * ### 内容
  * 1. 连接状态四态文字 + 电脑名；
  * 2. 「开机」按钮；
- * 3. 「桌面 / 桌搭切换」按钮；
- * 4. 「设置」入口。
+ * 3. 主面板：两个模式按钮；悬浮面板：一个切换按钮 + 「回到主面板」；
+ * 4. 悬浮面板底部的「10 秒自动收起」提示。
  *
  * 明确**不做**的两件事（防误触 / 防越权）：
- * - 不放「全部解冻（应急）」：那根安全绳只留在主页面（任务 11）；
- * - 不放日志入口：日志是任务 12 / 14 的事。
+ * - 不放「全部解冻（应急）」：那根安全绳只留在主页面；
+ * - 不放设置 / 日志入口：那是主面板底部的事，悬浮面板保持整洁。
  *
  * 本 Composable 自己画背景（悬浮面板的窗口是透明的，内容不画背景就是一片全透明），
  * 颜色全部写死在这里，不依赖外层有没有套 MaterialTheme —— 悬浮窗里没有 Activity 那套主题。
  *
+ * 未用到的回调留了默认空实现：主面板不传 [onToggleMode] / [onOpenMainPanel]，
+ * 悬浮面板不传 [onEnterDesktop] / [onEnterDesk]，这样调用点不用写一堆空 lambda。
+ *
  * @param state 电脑四态（唯一来源：[com.mmmikuuu.desklink.net.PcStateProvider.state]）
  * @param pcName 电脑名（唯一来源：PcStateProvider.pcName）；空串时显示占位符
  * @param onWake 点「开机」；调用方负责翻译成 ModeEvent.WakeClicked
- * @param onToggleDesk 点「桌面 / 桌搭切换」；调用方负责翻译成 ModeEvent.ToggleManualFreeze
- * @param onOpenSettings 点「设置」；任务 12 之前只弹一句中文提示
  * @param compact true = 紧凑版（悬浮面板）；false = 完整版（主面板）
+ * @param onToggleMode 悬浮面板：「桌面 / 桌搭切换」→ ModeEvent.ToggleManualFreeze
+ * @param onEnterDesktop 主面板：「进入桌面模式」→ ModeEvent.EnterDesktop
+ * @param onEnterDesk 主面板：「进入桌搭模式」→ ModeEvent.EnterDesk
+ * @param onOpenMainPanel 悬浮面板：「回到主面板」→ 拉起 MainActivity
  */
 @Composable
 fun ControlContent(
     state: PcState,
     pcName: String,
     onWake: () -> Unit,
-    onToggleDesk: () -> Unit,
-    onOpenSettings: () -> Unit,
-    compact: Boolean
+    compact: Boolean,
+    onToggleMode: () -> Unit = {},
+    onEnterDesktop: () -> Unit = {},
+    onEnterDesk: () -> Unit = {},
+    onOpenMainPanel: () -> Unit = {}
 ) {
     // 「没配置 PC 地址」在全工程只有这一个出口：PcStateProvider 在 host 为空或端口非法时
     // 把四态置成 Error(ConfigMissing)。这里据此禁用「开机」，不自己去读 SettingsStore
@@ -108,7 +121,8 @@ fun ControlContent(
                     fontWeight = FontWeight.Bold,
                     color = TEXT_PRIMARY
                 )
-                SettingsEntry(compact = true, onClick = onOpenSettings)
+                // 悬浮面板右上角：回到主面板（设置、日志都只放在主面板）
+                ReturnMainEntry(onClick = onOpenMainPanel)
             }
         } else {
             Text(
@@ -157,7 +171,7 @@ fun ControlContent(
                     .height(buttonHeight)
             )
         } else {
-            // 完整版：「开机」与「切换」并排，与主面板的阅读顺序一致
+            // 完整版：「开机」与「进入桌面模式」并排（都是常用操作）
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 WakeButton(
                     enabled = !wakeDisabled,
@@ -167,9 +181,10 @@ fun ControlContent(
                         .weight(1f)
                         .height(buttonHeight)
                 )
-                ToggleDeskButton(
+                ModeButton(
+                    text = stringResource(R.string.control_enter_desktop),
                     compact = false,
-                    onClick = onToggleDesk,
+                    onClick = onEnterDesktop,
                     modifier = Modifier
                         .weight(1f)
                         .height(buttonHeight)
@@ -184,26 +199,33 @@ fun ControlContent(
             )
         }
 
-        // ── 第 3 项：桌面 / 桌搭切换 ───────────────────────────────────────
+        // ── 第 3 项：模式 ────────────────────────────────────────────────
         if (compact) {
-            ToggleDeskButton(
+            // 悬浮面板：一个键在两个模式之间切换（用电脑时手边只有这一块）
+            ModeButton(
+                text = stringResource(R.string.control_toggle_desk),
                 compact = true,
-                onClick = onToggleDesk,
+                onClick = onToggleMode,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(buttonHeight)
             )
         } else {
+            // 主面板（控制台）：再给一个「进入桌搭模式」的明确入口 + 一句说明，
+            // 这样从控制台出发，桌面模式、桌搭模式都能一步到位。
+            ModeButton(
+                text = stringResource(R.string.control_enter_desk),
+                compact = false,
+                onClick = onEnterDesk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(buttonHeight)
+            )
             Text(
-                text = stringResource(R.string.control_toggle_desk_hint),
+                text = stringResource(R.string.control_mode_hint),
                 fontSize = bodySize,
                 color = TEXT_SECONDARY
             )
-        }
-
-        // ── 第 4 项：设置入口（完整版；紧凑版放在标题右边）─────────────────
-        if (!compact) {
-            SettingsEntry(compact = false, onClick = onOpenSettings)
         }
 
         // 只有悬浮面板会自动收起，所以只有紧凑版需要这句提示
@@ -244,9 +266,14 @@ private fun WakeButton(
     }
 }
 
-/** 「桌面 / 桌搭切换」按钮：紧凑版与完整版共用同一个实现。 */
+/**
+ * 模式按钮：「进入桌面模式」「进入桌搭模式」（主面板）与「桌面 / 桌搭切换」（悬浮面板）共用。
+ *
+ * 文案由调用方给（三个 key 都在 strings.xml），这里只负责样式，避免出现三套长得不一样的按钮。
+ */
 @Composable
-private fun ToggleDeskButton(
+private fun ModeButton(
+    text: String,
     compact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier
@@ -260,7 +287,7 @@ private fun ToggleDeskButton(
         )
     ) {
         Text(
-            text = stringResource(R.string.control_toggle_desk),
+            text = text,
             fontSize = if (compact) 14.sp else 16.sp,
             fontWeight = FontWeight.Medium
         )
@@ -268,25 +295,22 @@ private fun ToggleDeskButton(
 }
 
 /**
- * 「设置」入口：文字按钮，不是主操作，避免和上面两个动作抢注意力。
+ * 悬浮面板右上角的「回到主面板」：文字按钮，不是主操作。
  *
- * 紧凑版把它压在标题行右侧（高度压到 28dp，否则 220dp 的横屏窗口装不下）。
+ * 高度压到 28dp，否则 220dp 的横屏窗口装不下；设置 / 日志都只在主面板里，
+ * 悬浮面板保持「开机 + 模式切换」两件事。
  */
 @Composable
-private fun SettingsEntry(compact: Boolean, onClick: () -> Unit) {
+private fun ReturnMainEntry(onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
-        modifier = if (compact) Modifier.height(28.dp) else Modifier.fillMaxWidth(),
-        contentPadding = if (compact) {
-            PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-        } else {
-            PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-        },
+        modifier = Modifier.height(28.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = TEXT_SECONDARY)
     ) {
         Text(
-            text = stringResource(R.string.control_settings),
-            fontSize = if (compact) 12.sp else 14.sp
+            text = stringResource(R.string.control_return_main),
+            fontSize = 12.sp
         )
     }
 }

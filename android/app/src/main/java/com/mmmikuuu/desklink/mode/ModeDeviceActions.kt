@@ -56,6 +56,17 @@ interface ModeDeviceActions {
     suspend fun sleepScreen(): Boolean
 
     /**
+     * 回到系统桌面：`input keyevent 3`。
+     *
+     * 桌面模式冻结完应用之后调用，让用户立刻看到「桌面」而不是停在控制台。
+     * 默认实现返回 false（JVM 单测里的假实现不必为它写代码）；生产实现见
+     * `service/AndroidModeActions`。
+     *
+     * @return true 表示命令执行成功
+     */
+    suspend fun goHome(): Boolean = false
+
+    /**
      * 弹面板：先试启动 `MainActivity`，被系统拦（静默失败 / `ActivityNotFoundException`）
      * 就发一条全屏 Intent 通知兜底（F-04）；`canUseFullScreenIntent()` 为 false 时
      * 给一次性中文引导（F-20）。

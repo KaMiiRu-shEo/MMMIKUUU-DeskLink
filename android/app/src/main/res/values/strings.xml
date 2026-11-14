@@ -199,8 +199,14 @@
     <string name="control_pc_name">电脑：%1$s</string>
     <string name="control_wake">开机</string>
     <string name="control_wake_disabled_hint">请先在设置里填写电脑地址</string>
+    <!-- 悬浮面板（compact）：一个键切换两个模式 -->
     <string name="control_toggle_desk">桌面 / 桌搭切换</string>
-    <string name="control_toggle_desk_hint">点一下在「桌面模式（冻结桌搭应用）」与「桌搭模式（解冻并按顺序启动）」之间切换。</string>
+    <!-- 主面板（控制台）：两个明确的模式按钮 -->
+    <string name="control_enter_desktop">进入桌面模式</string>
+    <string name="control_enter_desk">进入桌搭模式</string>
+    <string name="control_mode_hint">桌面模式 = 冻结桌搭应用并回到系统桌面；桌搭模式 = 解冻并按顺序启动桌搭应用。</string>
+    <string name="control_return_main">回到主面板</string>
+    <string name="control_return_main_failed">拉起主面板失败：可能被系统的「后台弹出界面」限制拦住了</string>
     <string name="control_settings">设置</string>
     <string name="control_compact_hint">点面板外或 10 秒没有操作，面板会自动收起。</string>
 
@@ -374,6 +380,4 @@
     <string name="log_export_failed">导出失败：%1$s</string>
     <string name="log_export_cancelled">已取消导出</string>
 
-    <!-- 悬浮面板里的设置入口：真页面已在主面板可用，这里改成实话 -->
-    <string name="control_settings_panel_hint">请回主面板点「设置」</string>
 </resources>

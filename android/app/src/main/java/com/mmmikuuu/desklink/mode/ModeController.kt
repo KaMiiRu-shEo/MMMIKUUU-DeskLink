@@ -675,6 +675,17 @@ class ModeController(
         _state.update { it.copy(steps = steps, message = outcome.message) }
         logFailures("桌面模式冻结", steps)
         setUiMode(UiMode.DESKTOP, reason)
+
+        // 桌面模式的最后一步：回到系统桌面。
+        // 冻结之后桌搭应用都从屏幕上消失了，如果还停在 DeskLink 的控制台，
+        // 用户会以为「点了没反应」；按一下 HOME 才是真正的「打开桌面」。
+        if (actions.goHome()) {
+            Log.i(TAG, "桌面模式：已回到系统桌面")
+        } else {
+            // 不是致命错误：命令失败时界面已经显示冻结结果，用户也可以自己按 Home
+            Log.w(TAG, "桌面模式：回到桌面失败（input keyevent 3 没有成功），界面可能仍停在控制台")
+            DebugBus.emit { DebugEvent.Error(TAG, "桌面模式：回到桌面失败（input keyevent 3）") }
+        }
     }
 
     /**

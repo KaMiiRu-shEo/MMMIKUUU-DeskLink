@@ -29,6 +29,11 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
         ScreenControl.sleep()
     }
 
+    /** 回到系统桌面：`input keyevent 3`（进入桌面模式、冻结完成后调用）。 */
+    override suspend fun goHome(): Boolean = withContext(Dispatchers.IO) {
+        ScreenControl.home()
+    }
+
     /** 弹面板：主路径 `startActivity`，被拦就发全屏 Intent 通知（F-04 / F-20）。 */
     override suspend fun showPanel(): PanelOutcome = PanelLauncher.showPanel(appContext)
 

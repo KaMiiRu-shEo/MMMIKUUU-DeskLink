@@ -161,6 +161,23 @@ class MainActivity : ComponentActivity() {
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    /**
+     * 从控制台进入某个模式：先投事件，再把本任务从「最近任务」里移除。
+     *
+     * 为什么移除：控制台只是起点，进入桌面/桌搭之后用户不该再把它当成一个还可以「返回」的页面；
+     * 留在最近任务里既容易误触（一划又回到面板），也会和桌搭模式抢前台。
+     * 前台服务、悬浮小条、状态机都不依赖这个 Activity，`finishAndRemoveTask()` 不会影响它们。
+     */
+    private fun leaveConsole(
+        modeController: ModeController,
+        event: ModeEvent,
+        why: String
+    ) {
+        modeController.dispatch(event)
+        Log.i(TAG, "$why → 已投递 ${event.name}，控制台退出并从最近任务移除")
+        finishAndRemoveTask()
+    }
+
     // ------------------------------------------------------------------
     // 页面骨架
     // ------------------------------------------------------------------
@@ -217,7 +234,13 @@ class MainActivity : ComponentActivity() {
         val actions = MainPanelActions(
             // 按钮只把「用户点了什么」翻译成事件，真正的动作用状态机串行执行
             onWake = { modeController.dispatch(ModeEvent.WakeClicked) },
-            onToggleDesk = { modeController.dispatch(ModeEvent.ToggleManualFreeze) },
+            // 控制台是三种状态的起点：两个模式各给一个明确的按钮，不再用含糊的切换键
+            onEnterDesktop = {
+                leaveConsole(modeController, ModeEvent.EnterDesktop, "点「进入桌面模式」")
+            },
+            onEnterDesk = {
+                leaveConsole(modeController, ModeEvent.EnterDesk, "点「进入桌搭模式」")
+            },
             // 任务 12：设置页 / 日志页已经是真页面，这里直接跳转（占位提示已删除）
             onOpenSettings = {
                 startActivity(Intent(context, SettingsActivity::class.java))
@@ -359,9 +382,9 @@ class MainActivity : ComponentActivity() {
                 state = pcState,
                 pcName = pcName,
                 onWake = actions.onWake,
-                onToggleDesk = actions.onToggleDesk,
-                onOpenSettings = actions.onOpenSettings,
-                compact = false
+                compact = false,
+                onEnterDesktop = actions.onEnterDesktop,
+                onEnterDesk = actions.onEnterDesk
             )
         }
     }
@@ -667,7 +690,8 @@ class MainActivity : ComponentActivity() {
  */
 private data class MainPanelActions(
     val onWake: () -> Unit,
-    val onToggleDesk: () -> Unit,
+    val onEnterDesktop: () -> Unit,
+    val onEnterDesk: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onOpenLogs: () -> Unit,
     val onEmergency: () -> Unit,

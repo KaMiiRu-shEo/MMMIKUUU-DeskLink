@@ -133,6 +133,9 @@ class ModeControllerTest {
         /** 亮的亮屏 / 熄屏命令是否成功。 */
         var screenOk: Boolean = true
 
+        /** 回到桌面的命令是否成功（桌面模式冻结完成后会调它）。 */
+        var homeOk: Boolean = true
+
         var guideShown: Int = 0
 
         override suspend fun wakeScreen(): Boolean {
@@ -143,6 +146,11 @@ class ModeControllerTest {
         override suspend fun sleepScreen(): Boolean {
             calls += "sleep"
             return screenOk
+        }
+
+        override suspend fun goHome(): Boolean {
+            calls += "home"
+            return homeOk
         }
 
         override suspend fun showPanel(): PanelOutcome {
@@ -530,6 +538,8 @@ class ModeControllerTest {
             "界面必须能看到「跳过启动」这一行",
             steps.any { it.pkg == LIVE2D && it.kind == ModeStepKind.SKIP_LAUNCH }
         )
+        // 桌搭模式由桌搭应用自己到前台，不需要按 Home
+        assertTrue("桌搭模式不该回桌面", h.actions.calls.none { it == "home" })
     }
 
     /** 桌面模式：manual=true + suspend 全部。 */
@@ -542,6 +552,8 @@ class ModeControllerTest {
         assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
         assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
         assertTrue(h.arbiter.manualFreeze.value)
+        // 桌面模式的最后一步是「打开桌面」：冻结完必须回到系统桌面，否则用户会以为点了没反应
+        assertEquals(listOf("home"), h.actions.calls.filter { it == "home" })
     }
 
     /** 单包失败不影响其余包：故意让一个包失败，其余仍然成功。 */

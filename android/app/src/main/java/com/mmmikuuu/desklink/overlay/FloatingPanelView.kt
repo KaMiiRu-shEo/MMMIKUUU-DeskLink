@@ -2,6 +2,7 @@ package com.mmmikuuu.desklink.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
@@ -27,6 +28,7 @@ import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.ui.MainActivity
 import com.mmmikuuu.desklink.ui.panel.ControlContent
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
@@ -182,19 +184,29 @@ class FloatingPanelView(
                         ModeController.get(ctx).dispatch(ModeEvent.WakeClicked)
                         requestClose("点「开机」")
                     },
-                    onToggleDesk = {
-                        // 任务 07 / 08 的仲裁与状态机：一次点击 = 冻结 / 解冻来回切换
+                    onToggleMode = {
+                        // 悬浮面板保留「一个键切换两个模式」：用电脑时手边只有这一块
                         ModeController.get(ctx).dispatch(ModeEvent.ToggleManualFreeze)
                         requestClose("点「桌面 / 桌搭切换」")
                     },
-                    onOpenSettings = {
-                        // 任务 12 起设置页已经存在，但真页面从主面板进（悬浮面板不抢焦点、不弹 Activity）
-                        Toast.makeText(
-                            ctx,
-                            ctx.getString(R.string.control_settings_panel_hint),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        requestClose("点「设置」")
+                    onOpenMainPanel = {
+                        // 设置 / 日志都在主面板：这里只负责把主面板拉回来（拉起失败给一句中文提示）
+                        val started = runCatching {
+                            ctx.startActivity(
+                                Intent(ctx, MainActivity::class.java).addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                )
+                            )
+                        }.isSuccess
+                        if (started) {
+                            Log.i(TAG, "回到主面板：已发出启动 MainActivity 的请求")
+                        } else {
+                            Log.e(TAG, "回到主面板失败：startActivity 抛异常（可能被后台启动限制拦截）")
+                            Toast.makeText(ctx, R.string.control_return_main_failed, Toast.LENGTH_SHORT).show()
+                        }
+                        requestClose("点「回到主面板」")
                     },
                     compact = true
                 )
