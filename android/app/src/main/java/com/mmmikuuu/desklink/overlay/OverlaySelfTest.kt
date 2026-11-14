@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 /**
  * 悬浮窗泄漏自检（只在 debug 构建可用）。
  *
- * 入口：自检页的「应用版本号」连续点 5 次（[com.mmmikuuu.desklink.MainActivity] 里实现）。
+ * 入口：主面板底部的版本号连续点 5 次（[com.mmmikuuu.desklink.ui.MainActivity] 里实现）。
  * 做的事：把侧边小条 **show/hide 50 次**，前后各读一次本进程 PSS 并打日志，
  * 方便人工用 `adb shell dumpsys meminfo com.mmmikuuu.desklink` 对比前后是否抖动 < 5MB。
  *

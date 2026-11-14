@@ -16,6 +16,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.Writer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -85,6 +86,14 @@ object RootShell {
     /** 日志 tag：`adb logcat -s RootShell`。 */
     private const val TAG: String = "RootShell"
 
+    /**
+     * root 命令等 RootShell 初始化完成的最长时间（秒）。
+     *
+     * 初始化（算 cacheDir + 建 rootshell 子目录）现在由 Application 放到后台线程做，
+     * 目的就是不让主线程碰磁盘；真正执行命令时在 IO 线程上等它，通常 10ms 内就绪。
+     */
+    private const val INIT_WAIT_SECONDS: Long = 3L
+
     /** 三种 su 调用形式，按任务书要求的顺序尝试。 */
     private enum class SuForm(val displayName: String, private val prefix: List<String>) {
         /** 最常见：`su -c <cmd>`。 */
@@ -128,12 +137,38 @@ object RootShell {
     private val warmUpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
-     * 由 [com.mmmikuuu.desklink.DeskLinkApplication] 在进程启动时调用。
+     * 初始化完成信号。
+     *
+     * 任务 11 的 StrictMode 验收发现：算 cacheDir 与建 rootshell 子目录都会碰磁盘，
+     * 放在 Application.onCreate（主线程）会报 DiskReadViolation。现在这两步挪到后台线程，
+     * 真正执行 root 命令前在这里等它最多 3 秒；等不到就退回默认临时目录继续，不阻塞业务。
+     */
+    private val initLatch = CountDownLatch(1)
+
+    /**
+     * 由 [com.mmmikuuu.desklink.DeskLinkApplication] 在后台线程调用。
      *
      * 传应用缓存目录而不是外部存储：root shell 能写、App 也能读，不需要申请任何存储权限。
      */
     fun init(cacheDir: File) {
-        workDir = File(cacheDir, "rootshell").apply { mkdirs() }
+        try {
+            workDir = File(cacheDir, "rootshell").apply { mkdirs() }
+        } finally {
+            initLatch.countDown()
+        }
+    }
+
+    /** 等初始化完成；已经完成就立刻返回。只会在 IO 线程上阻塞，最多 3 秒。 */
+    private fun awaitInit() {
+        if (initLatch.count == 0L) return
+        try {
+            if (!initLatch.await(INIT_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                Log.w(TAG, "RootShell 初始化还没完成，先用默认临时目录继续（最多等 ${INIT_WAIT_SECONDS} 秒）")
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.w(TAG, "等待 RootShell 初始化被中断，先用默认临时目录继续")
+        }
     }
 
     /**
@@ -167,6 +202,9 @@ object RootShell {
      */
     suspend fun execBatch(cmds: List<String>): List<ShellResult> = withContext(Dispatchers.IO) {
         if (cmds.isEmpty()) return@withContext emptyList()
+
+        // 初始化在后台线程做（Application 里），这里等它就绪再建 su 会话
+        awaitInit()
 
         val form = ensureForm()
         if (form == null) {

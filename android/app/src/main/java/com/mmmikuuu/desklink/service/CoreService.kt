@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import com.mmmikuuu.desklink.MainActivity
+import com.mmmikuuu.desklink.ui.MainActivity
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore

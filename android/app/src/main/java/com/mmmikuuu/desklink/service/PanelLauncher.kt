@@ -10,7 +10,7 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import com.mmmikuuu.desklink.MainActivity
+import com.mmmikuuu.desklink.ui.MainActivity
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent

@@ -35,9 +35,14 @@ class DeskLinkApplication : Application() {
         }
 
         // root 命令的唯一入口：先告诉它临时文件放哪，再在后台自检三种 su 调用形式。
-        // 都放在 IO 线程上，绝不阻塞应用启动、也绝不阻塞界面。
-        RootShell.init(cacheDir)
-        RootShell.warmUp()
+        //
+        // 注意：算 cacheDir 与建 rootshell 子目录都会碰磁盘。任务 11 的 StrictMode 验收在
+        // Application.onCreate（主线程）看到过 DiskReadViolation，所以这里连 init 一起挪到后台线程；
+        // RootShell 内部有初始化闩锁，真正执行 root 命令前最多等 3 秒，不会因为这次改动卡住业务。
+        Thread({
+            RootShell.init(cacheDir)
+            RootShell.warmUp()
+        }, "RootShell-init").start()
 
         // 状态机（任务 08）：进程一起来就启动它，后面所有事件都投给它。
         // 这里只装配 + 挂两个桥（配置预热、开机链路状态 → WakeSuccess/WakeFailed），
