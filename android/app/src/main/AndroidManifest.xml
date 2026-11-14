@@ -65,6 +65,24 @@
             android:windowSoftInputMode="adjustResize" />
 
         <!--
+            任务 13：过渡页（开机等待 / 关机动画）。
+
+            - 主题固定 Theme.Translucent.NoTitleBar：窗口透明，只画我们自己的背景；
+            - 不设全屏 flag（代码里也不加），通知横幅与来电要能自然压在它上面；
+            - taskAffinity="" + excludeFromRecents：独立任务，不把后台的主面板/桌搭一起拉到前台，
+              也不出现在最近任务里；
+            - configChanges：转屏不重建 Activity，避免关机倒计时被重置、唤醒监听被重挂。
+        -->
+        <activity
+            android:name=".ui.TransitionOverlay"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+
+        <!--
             任务 12：桌搭应用选择器。前台单选 / 后台多选，返回即存。
         -->
         <activity

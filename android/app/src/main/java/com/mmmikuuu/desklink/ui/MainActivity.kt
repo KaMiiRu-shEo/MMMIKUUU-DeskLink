@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.LaunchMethod
+import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
 import com.mmmikuuu.desklink.mode.ModeState
@@ -67,6 +68,7 @@ import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import kotlinx.coroutines.launch
 
 /**
  * 主界面（任务书 §11.1，任务 11）。
@@ -232,8 +234,21 @@ class MainActivity : ComponentActivity() {
         }
 
         val actions = MainPanelActions(
-            // 按钮只把「用户点了什么」翻译成事件，真正的动作用状态机串行执行
-            onWake = { modeController.dispatch(ModeEvent.WakeClicked) },
+            // 按钮只把「用户点了什么」翻译成事件，真正的动作用状态机串行执行。
+            // 顺序固定：先弹过渡页（它要记下「点击前」的唤醒会话号），再投 WakeClicked。
+            // 反过来的话，唤醒可能在过渡页订阅之前就跑完，页面会停在等待态。
+            onWake = {
+                coroutineScope.launch {
+                    // 冷启动时配置可能还在从磁盘读：先等它加载完，否则 showForWake 读到的
+                    // 还是全默认值（没地址 / 没图），过渡页会被误判成「配置不全」而不显示。
+                    val store = SettingsStore.get(context)
+                    if (!store.hasLoadedFromDisk) {
+                        store.load()
+                    }
+                    TransitionOverlay.showForWake(context)
+                    modeController.dispatch(ModeEvent.WakeClicked)
+                }
+            },
             // 控制台是三种状态的起点：两个模式各给一个明确的按钮，不再用含糊的切换键
             onEnterDesktop = {
                 leaveConsole(modeController, ModeEvent.EnterDesktop, "点「进入桌面模式」")

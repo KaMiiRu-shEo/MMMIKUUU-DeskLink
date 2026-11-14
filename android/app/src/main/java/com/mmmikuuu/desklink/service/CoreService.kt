@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.mmmikuuu.desklink.ui.MainActivity
+import com.mmmikuuu.desklink.ui.TransitionOverlay
+import com.mmmikuuu.desklink.ui.TransitionRules
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
@@ -113,6 +115,17 @@ class CoreService : Service() {
         Log.i(TAG, "开始监听电脑信号（power / 链路通断）→ ModeController")
         PcStateProvider.signals.collect { signal ->
             val controller = ModeController.get(this)
+
+            // 任务 13：收到 power.off 且「关机自动退桌搭」打开时，先显示关机过渡页，
+            // 等动画放完再投递 PowerOff，保证用户真的看得到这 3 秒（顺序：动画 → 冻结 → 熄屏）。
+            //
+            // 注意：这里会挂起最多 shutdownDurationMs（默认 3000ms）。这是有意的 ——
+            // 如果立刻投递 PowerOff，冻结约 1.6 秒后就会熄屏，用户根本看不到完整的过渡页。
+            // 动画期间到达的 LinkDown 等信号会排在缓冲区里（容量 16），动画结束后按顺序处理。
+            if (signal == PcSignal.PowerOff) {
+                playShutdownTransitionIfNeeded()
+            }
+
             val event = when (signal) {
                 PcSignal.PowerOn -> ModeEvent.PowerOn
                 PcSignal.PowerOff -> ModeEvent.PowerOff
@@ -122,6 +135,44 @@ class CoreService : Service() {
             Log.i(TAG, "电脑信号 $signal → ${event.name}")
             controller.dispatch(event)
         }
+    }
+
+    /**
+     * 关机过渡页（任务 13）。
+     *
+     * 只在「收到 `power.off`」这条路径上调用；电脑自行开机走 [PcSignal.PowerOn]，
+     * 永远不会问到这里（任务 13 第 4 条）。
+     *
+     * 动画时长取设置里的 `TransitionConfig.shutdownDurationMs`（默认 3000ms，设置页允许 0–60000）。
+     * 时长小于等于 0 等于不播放，不弹一个立刻消失的页面。
+     */
+    private suspend fun playShutdownTransitionIfNeeded() {
+        val settings = settingsStore.settings.value
+        val duration = TransitionRules.resolveShutdownDuration(settings.transition.shutdownDurationMs)
+        if (!TransitionRules.shouldShowOnPowerOff(settings.autoExitDeskOnShutdown, duration)) {
+            Log.i(
+                TAG,
+                "PowerOff：不显示关机过渡页（autoExitDeskOnShutdown=${settings.autoExitDeskOnShutdown}，" +
+                    "时长=${duration}ms）"
+            )
+            return
+        }
+
+        val shown = try {
+            TransitionOverlay.showForShutdown(this, settings.autoExitDeskOnShutdown, duration)
+        } catch (e: Exception) {
+            // 后台启动 Activity 可能被系统拦掉；拦掉就退回「立即冻结 + 熄屏」，不许把服务卡死
+            Log.e(TAG, "显示关机过渡页失败，PowerOff 立即交给状态机", e)
+            false
+        }
+        if (!shown) {
+            Log.w(TAG, "关机过渡页没有启动成功，PowerOff 立即交给状态机")
+            return
+        }
+
+        val waitMs = duration + TransitionRules.EXIT_FADE_MS + SHUTDOWN_TRANSITION_MARGIN_MS
+        Log.i(TAG, "关机过渡页已显示，${waitMs}ms 后再投递 PowerOff（先动画、再冻结、最后熄屏）")
+        delay(waitMs)
     }
 
     /**
@@ -280,6 +331,9 @@ class CoreService : Service() {
 
         /** 通知 id：只有一个常驻通知，固定值即可。 */
         const val NOTIFICATION_ID: Int = 1001
+
+        /** 关机过渡页淡出结束后再多等的余量（毫秒），确保窗口真的消失再开始冻结。 */
+        private const val SHUTDOWN_TRANSITION_MARGIN_MS: Long = 80L
 
         /**
          * 进桌搭模式后等多久再重排小条（毫秒）。

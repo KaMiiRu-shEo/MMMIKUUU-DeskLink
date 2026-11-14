@@ -1,4 +1,4 @@
-﻿package com.mmmikuuu.desklink.core
+package com.mmmikuuu.desklink.core
 
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.DebugConfig
@@ -139,6 +139,35 @@ class WakeControllerTest {
             WakeState.Timeout,
             controller.state.value
         )
+    }
+
+    /**
+     * 任务 13 附加用例：每一轮唤醒都有独立会话号，终态记录自己属于哪一轮。
+     *
+     * 过渡页靠这两个值判断「收到的是不是这次点击的结果」：
+     * 点开机前先记下 lastSessionId，只接受 lastResultSessionId 比它大的终态。
+     * 如果这里失效，过渡页会把上一轮的成功 / 超时当成这一次的结论（闪一下就消失或直接报错）。
+     */
+    @Test
+    fun eachWakeStartsANewSessionAndPublishesItsResult() = runTest {
+        val controller = WakeController(
+            scope = this,
+            sendPacket = { _, _, _ -> },
+            createProbe = { PortProbe(connect = { _, _, _ -> true }) }
+        )
+
+        assertEquals("还没点过时没有会话", 0L, controller.lastSessionId)
+        assertEquals("还没点过时没有结果", 0L, controller.lastResultSessionId)
+
+        controller.wake(settings())
+        advanceUntilIdle()
+        assertEquals("第一轮唤醒的会话号是 1", 1L, controller.lastSessionId)
+        assertEquals("终态要记录自己属于第一轮", 1L, controller.lastResultSessionId)
+
+        controller.wake(settings())
+        advanceUntilIdle()
+        assertEquals("第二次点击必须开新会话", 2L, controller.lastSessionId)
+        assertEquals("终态要记录自己属于第二轮", 2L, controller.lastResultSessionId)
     }
 
     /** 附加用例：等待中途取消 → Cancelled（不是超时，也不是失败）。 */

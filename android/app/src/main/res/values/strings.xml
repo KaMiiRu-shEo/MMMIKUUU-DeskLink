@@ -275,7 +275,10 @@
     <string name="settings_label_transition_duration">关机动画时长（毫秒）</string>
     <string name="settings_label_transition_image">背景图</string>
     <string name="settings_transition_image_none">未设置</string>
-    <string name="settings_transition_image_note">图片导入在任务 13 提供；本页只显示当前值。</string>
+    <string name="settings_transition_image_selected">已选择（点一下可更换）</string>
+    <string name="settings_transition_image_note">点一下从系统相册选图；授权会长期保留，重启手机后仍然有效。</string>
+    <string name="settings_transition_image_failed">请重新选择图片</string>
+    <string name="settings_transition_image_pick_failed">打不开相册选择器：%1$s</string>
 
     <!-- 联动 -->
     <string name="settings_switch_auto_enter">开机自动进入桌搭</string>
@@ -379,5 +382,16 @@
     <string name="log_export_success">已导出 %1$d 条到 %2$s</string>
     <string name="log_export_failed">导出失败：%1$s</string>
     <string name="log_export_cancelled">已取消导出</string>
+
+    <!-- 任务 13：过渡页（透明 Activity） -->
+    <string name="transition_wake_title_default">正在唤醒电脑…</string>
+    <string name="transition_shutdown_title">电脑正在关机…</string>
+    <string name="transition_shutdown_subtitle">正在收摊，马上进入待机</string>
+    <string name="transition_failed_title">唤醒失败</string>
+    <string name="transition_failed_timeout">等了 60 秒，电脑的就绪端口仍然没有连通。请检查 WOL 设置、广播地址和网络。</string>
+    <string name="transition_failed_no_result">唤醒没有给出结果。请检查配置后再试一次，或点「重试」。</string>
+    <string name="transition_retry">重试</string>
+    <string name="transition_cancel">取消</string>
+    <string name="transition_image_load_failed">背景图读不到，已改用纯色背景。</string>
 
 </resources>

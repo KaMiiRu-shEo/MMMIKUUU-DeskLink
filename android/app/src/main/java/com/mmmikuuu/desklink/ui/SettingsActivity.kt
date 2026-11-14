@@ -1,5 +1,6 @@
 package com.mmmikuuu.desklink.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -174,6 +176,19 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
+        // 任务 13：过渡背景图选择器。
+        // 用 StartActivityForResult 而不是 GetContent —— 只有 ACTION_OPEN_DOCUMENT 能长期授权，
+        // GET_CONTENT 返回的 URI 重启后就失效（FEASIBILITY.md C-9 / F-21）。
+        val imagePickerLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                onTransitionImagePicked(result.data, form)
+            } else {
+                Log.i(TAG, "用户取消了过渡背景图选择，配置不变")
+            }
+        }
+
         // 大屏/横屏上限宽 760dp 并居中：否则一行说明会被拉到 3000px，读起来很累，
         // 小屏（360dp）不受影响，仍然铺满可用宽度。
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -199,6 +214,22 @@ class SettingsActivity : ComponentActivity() {
                     pickerLauncher.launch(
                         AppPickerActivity.intent(context, AppPickerActivity.MODE_BACKGROUND)
                     )
+                },
+                onPickTransitionImage = {
+                    try {
+                        imagePickerLauncher.launch(buildTransitionImagePickerIntent())
+                    } catch (e: Exception) {
+                        // 极少数机型没有 DocumentsUI：明确告诉用户，不静默失败
+                        Log.e(TAG, "打不开图片选择器：${e.message}", e)
+                        Toast.makeText(
+                            context,
+                            context.getString(
+                                R.string.settings_transition_image_pick_failed,
+                                e.message ?: "无法打开系统相册"
+                            ),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             )
             LinkSection(form)
@@ -343,7 +374,8 @@ class SettingsActivity : ComponentActivity() {
         form: SettingsForm,
         labels: Map<String, String>,
         onPickForeground: () -> Unit,
-        onPickBackground: () -> Unit
+        onPickBackground: () -> Unit,
+        onPickTransitionImage: () -> Unit
     ) {
         val setup = form.settings.deskSetup
         val foregroundValue = setup.foregroundApp?.let { pkg ->
@@ -420,12 +452,17 @@ class SettingsActivity : ComponentActivity() {
                 keyboardType = KeyboardType.Number
             )
             RowDivider()
-            // 图片导入属于任务 13，这里只显示当前值，不给入口（本任务边界）
-            SettingReadOnlyRow(
+            // 任务 13：点击整行打开系统相册（ACTION_OPEN_DOCUMENT），选完先持久化授权再落盘。
+            // 只显示「未设置 / 已选择」，不把一长串 content:// 暴露在界面上。
+            SettingNavRow(
                 title = stringResource(R.string.settings_label_transition_image),
-                value = form.settings.transition.imageUri
-                    ?: stringResource(R.string.settings_transition_image_none),
-                subtitle = stringResource(R.string.settings_transition_image_note)
+                value = if (form.settings.transition.imageUri.isNullOrBlank()) {
+                    stringResource(R.string.settings_transition_image_none)
+                } else {
+                    stringResource(R.string.settings_transition_image_selected)
+                },
+                subtitle = stringResource(R.string.settings_transition_image_note),
+                onClick = onPickTransitionImage
             )
         }
     }
@@ -714,6 +751,101 @@ class SettingsActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 13：过渡背景图导入（SAF）
+    // ------------------------------------------------------------------
+
+    /**
+     * 组装「选背景图」的 Intent。
+     *
+     * 三条硬约束（FEASIBILITY.md C-9 / F-21）：
+     * 1. 必须用 [Intent.ACTION_OPEN_DOCUMENT]，**不许**用 `ACTION_GET_CONTENT` —— 后者拿到的授权
+     *    不能持久化，重启手机后图片就没了；
+     * 2. 请求 Intent 上就要显式带 READ + PERSISTABLE 两个 flag；
+     * 3. 回调里还要再检查返回 Intent 的两个 flag，缺一个就**放弃持久化**并提示重新选择
+     *    （见 [onTransitionImagePicked]）。
+     */
+    private fun buildTransitionImagePickerIntent(): Intent =
+        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            // 部分相册/文件提供方只认 EXTRA_MIME_TYPES，这里两个一起给
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*"))
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+
+    /**
+     * 用户从系统相册选完图（或取消）之后的回调。
+     *
+     * 顺序**不能变**：
+     * 1. 拿到 URI；
+     * 2. 检查返回 Intent 是否同时带 READ 与 PERSISTABLE 两个 flag；
+     * 3. 通过了才调 `takePersistableUriPermission`；
+     * 4. 授权成功后才写进 `TransitionConfig.imageUri`（经 SettingsStore 的 500ms 防抖落盘）。
+     *
+     * 任何一步失败都只给中文提示「请重新选择图片」，绝不把没授权成功的 URI 存下来 ——
+     * 否则重启后过渡页会白屏，而且现场看不出原因。
+     */
+    private fun onTransitionImagePicked(data: Intent?, form: SettingsForm) {
+        val uri = data?.data
+        if (uri == null) {
+            Log.e(TAG, "图片选择器返回 OK，但 Intent 里没有 URI")
+            RingLog.error(TAG, "图片选择失败：选择器没有返回 URI")
+            showReselectImageToast()
+            return
+        }
+
+        val flags = data.flags
+        if (!TransitionRules.hasPersistableReadGrant(flags)) {
+            // F-21：这时调 takePersistableUriPermission 会直接抛 SecurityException
+            Log.e(
+                TAG,
+                "图片选择结果缺少持久化授权：flags=0x${flags.toString(16)}，" +
+                    "需要同时带 FLAG_GRANT_READ_URI_PERMISSION 与 FLAG_GRANT_PERSISTABLE_URI_PERMISSION"
+            )
+            RingLog.error(TAG, "图片选择结果缺少持久化授权 flag，已放弃保存")
+            showReselectImageToast()
+            return
+        }
+
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (e: SecurityException) {
+            // 极少数提供方声称支持持久化、实际又拒绝：按失败处理，不写配置
+            Log.e(TAG, "takePersistableUriPermission 被拒绝：${e.message}", e)
+            RingLog.error(TAG, "背景图持久化授权被拒绝，请重新选择图片")
+            showReselectImageToast()
+            return
+        } catch (e: Exception) {
+            Log.e(TAG, "takePersistableUriPermission 失败：${e.message}", e)
+            RingLog.error(TAG, "背景图持久化授权失败，请重新选择图片")
+            showReselectImageToast()
+            return
+        }
+
+        val updated = form.settings.copy(
+            transition = form.settings.transition.copy(imageUri = uri.toString())
+        )
+        form.commit(updated)
+        Log.i(TAG, "过渡背景图已取得长期读取授权并提交保存：$uri")
+        RingLog.info(TAG, "已选择过渡背景图，并取得重启后仍然有效的读取授权")
+    }
+
+    /** 统一的失败提示：任务要求原话「请重新选择图片」。 */
+    private fun showReselectImageToast() {
+        Toast.makeText(
+            this,
+            getString(R.string.settings_transition_image_failed),
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     companion object {

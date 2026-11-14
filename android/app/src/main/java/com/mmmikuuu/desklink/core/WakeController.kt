@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 「开机」按钮背后的一整条链路：发一包 → 等端口通 → 给结论（任务 06）。
@@ -52,6 +53,29 @@ class WakeController(
     /** 界面订阅的唯一状态。 */
     val state: StateFlow<WakeState> = _state.asStateFlow()
 
+    /** 会话号自增器：每真正开始一轮唤醒就 +1（任务 13 的过渡页靠它区分「这一轮」的结果）。 */
+    private val sessionSeq = AtomicLong(0L)
+
+    /**
+     * 最近一次**真正开始**的唤醒会话号。
+     *
+     * 只在一轮唤醒启动时更新；过渡页弹出来之前先记下它，之后只接受
+     * [lastResultSessionId] 比它大的终态，避免把上一轮留下的「成功 / 超时」当成这一次的结论。
+     */
+    @Volatile
+    var lastSessionId: Long = 0L
+        private set
+
+    /**
+     * 最近一次**终态**（Ready / Timeout / Failed / Cancelled）所属的会话号。
+     *
+     * 写入顺序固定为「先写会话号、再改 [state]」；读方以 [state] 的发射为准，
+     * 就能读到这一条终态对应的会话号（两个字段都是 volatile）。
+     */
+    @Volatile
+    var lastResultSessionId: Long = 0L
+        private set
+
     /** 当前这一次点击对应的协程；用来挡住「连点」（界面按钮也会禁用，这是第二道保险）。 */
     private var job: Job? = null
 
@@ -73,15 +97,21 @@ class WakeController(
             Log.i(TAG, "上一次唤醒还没结束，忽略这次点击")
             return
         }
+        val session = sessionSeq.incrementAndGet()
+        lastSessionId = session
+        // 新一轮开始：先把状态收回 Idle。
+        // 这样重试时即使「失败原因和上一次完全相同」，StateFlow 也会重新发射终态，
+        // 过渡页（任务 13）才能收到本次结果，而不是停在等待态。
+        _state.value = WakeState.Idle
         job = scope.launch {
             try {
-                runWake(settings)
+                runWake(settings, session)
             } catch (e: CancellationException) {
                 // 作用域被整体取消（服务/测试结束）：把状态留在 Waiting 没有意义，回到 Idle
                 throw e
             } catch (e: Exception) {
                 // 兜底：不让任何异常把界面留在「发送中」这种状态上
-                fail("唤醒过程中出现未预期的错误：${e.message}", e)
+                fail("唤醒过程中出现未预期的错误：${e.message}", e, session)
             }
         }
     }
@@ -98,7 +128,7 @@ class WakeController(
     /**
      * 一次唤醒的完整流程（跑在 IO 作用域里）。
      */
-    private suspend fun runWake(settings: AppSettings) {
+    private suspend fun runWake(settings: AppSettings, session: Long) {
         val debug = settings.debug
 
         // ── 第 1 步：Debug 的 skipWolProbe（全工程唯一一处判断，F-14）──────────────
@@ -110,19 +140,19 @@ class WakeController(
             DebugBus.emit {
                 DebugEvent.StateChange("Idle", "Ready", "skipWolProbe=true，跳过发送与轮询")
             }
-            _state.value = WakeState.Ready(skipped = true)
+            publishTerminal(session, WakeState.Ready(skipped = true))
             return
         }
 
         // ── 第 2 步：先看配置够不够，不够就立刻给结论（不白等 60 秒）──────────────
         val host = settings.pcHost.trim()
         if (host.isEmpty()) {
-            fail("还没填 PC 地址：请先在下面「配置区」填写电脑的 IPv4 地址并点保存")
+            fail("还没填 PC 地址：请先在下面「配置区」填写电脑的 IPv4 地址并点保存", null, session)
             return
         }
         val readyPort = settings.readyPort
         if (readyPort !in 1..65535) {
-            fail("就绪端口「$readyPort」不合法：必须是 1–65535（默认 3389）")
+            fail("就绪端口「$readyPort」不合法：必须是 1–65535（默认 3389）", null, session)
             return
         }
 
@@ -137,7 +167,7 @@ class WakeController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail(e.message ?: "发送唤醒包时发生未知错误", e)
+            fail(e.message ?: "发送唤醒包时发生未知错误", e, session)
             return
         }
 
@@ -157,7 +187,7 @@ class WakeController(
         // ── 第 5 步：给结论 ───────────────────────────────────────────────────
         when {
             ready -> {
-                _state.value = WakeState.Ready(skipped = false)
+                publishTerminal(session, WakeState.Ready(skipped = false))
                 Log.i(TAG, "电脑已就绪：$host:$readyPort 在 ${probe.attempts} 次探测内连上了")
                 DebugBus.emit {
                     DebugEvent.StateChange("Waiting", "Ready", "第 ${probe.attempts} 次探测连上 $host:$readyPort")
@@ -165,12 +195,12 @@ class WakeController(
             }
 
             probe.isCancelled -> {
-                _state.value = WakeState.Cancelled
+                publishTerminal(session, WakeState.Cancelled)
                 Log.i(TAG, "用户取消等待，已停止探测（共探测 ${probe.attempts} 次）")
             }
 
             else -> {
-                _state.value = WakeState.Timeout
+                publishTerminal(session, WakeState.Timeout)
                 Log.w(TAG, "60 秒内 $host:$readyPort 一直没通，判定唤醒超时（共探测 ${probe.attempts} 次）")
                 DebugBus.emit {
                     DebugEvent.Error(
@@ -183,12 +213,23 @@ class WakeController(
     }
 
     /**
+     * 发布终态：先记会话号，再改 StateFlow。
+     *
+     * 顺序不能反：过渡页收到 StateFlow 后要读 [lastResultSessionId] 判断
+     * 「这是不是这次点击的结果」；先写会话号能保证它读到的是这一条终态对应的值。
+     */
+    private fun publishTerminal(session: Long, state: WakeState) {
+        lastResultSessionId = session
+        _state.value = state
+    }
+
+    /**
      * 统一的失败出口：写日志、进 DebugBus、把中文原因交给界面（不抛异常、不弹窗）。
      */
-    private fun fail(reason: String, error: Throwable? = null) {
+    private fun fail(reason: String, error: Throwable?, session: Long) {
         Log.e(TAG, "唤醒失败：$reason", error)
         DebugBus.emit { DebugEvent.Error(TAG, reason) }
-        _state.value = WakeState.Failed(reason)
+        publishTerminal(session, WakeState.Failed(reason))
     }
 
     companion object {

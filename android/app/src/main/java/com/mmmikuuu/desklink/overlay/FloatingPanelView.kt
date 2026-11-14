@@ -29,6 +29,7 @@ import com.mmmikuuu.desklink.mode.ModeEvent
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.ui.MainActivity
+import com.mmmikuuu.desklink.ui.TransitionOverlay
 import com.mmmikuuu.desklink.ui.panel.ControlContent
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
@@ -180,7 +181,9 @@ class FloatingPanelView(
                     state = state,
                     pcName = pcName,
                     onWake = {
-                        // 任务 06 的唤醒链路：界面只投事件，发包 / 轮询 / 成功后进哪个模式全在状态机里
+                        // 任务 06 的唤醒链路：界面只投事件，发包 / 轮询 / 成功后进哪个模式全在状态机里。
+                        // 任务 13：先弹过渡页（记下点击前的会话号），再投事件；最后收起悬浮面板。
+                        TransitionOverlay.showForWake(ctx)
                         ModeController.get(ctx).dispatch(ModeEvent.WakeClicked)
                         requestClose("点「开机」")
                     },
