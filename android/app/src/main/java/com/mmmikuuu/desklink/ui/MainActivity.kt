@@ -34,12 +34,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -67,8 +70,11 @@ import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
+import com.mmmikuuu.desklink.service.KeepAlive
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 主界面（任务书 §11.1，任务 11）。
@@ -88,6 +94,14 @@ import kotlinx.coroutines.launch
  * 界面里不拼任何 su / pm / am 命令，也不自己判断「该不该冻结」——那些都在状态机与冻结仲裁器里。
  */
 class MainActivity : ComponentActivity() {
+
+    /**
+     * 保活提示条的刷新计数器（任务 15）。
+     *
+     * 从设置页 / 系统页面返回时 onResume 会 +1，提示条据此重新读一次「有没有加白名单」，
+     * 用户加完回来那条提示会自动消失，不需要重启 App。
+     */
+    private val keepAliveTick = mutableIntStateOf(0)
 
     /**
      * Android 13+ 的通知权限申请器。
@@ -141,6 +155,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        // 每次回到主面板都重新读一次保活状态（任务 15：主面板只加这一条提示条）
+        keepAliveTick.intValue = keepAliveTick.intValue + 1
     }
 
     /** 一旦不可见就置 false：被系统拦掉的启动不会走到这里，所以它能当「是否成功」的判据。 */
@@ -280,14 +296,16 @@ class MainActivity : ComponentActivity() {
                         pcState = pcState,
                         pcName = pcName,
                         modeState = modeState,
-                        actions = actions
+                        actions = actions,
+                        keepAliveTick = keepAliveTick.intValue
                     )
                 } else {
                     PortraitPanel(
                         pcState = pcState,
                         pcName = pcName,
                         modeState = modeState,
-                        actions = actions
+                        actions = actions,
+                        keepAliveTick = keepAliveTick.intValue
                     )
                 }
             }
@@ -305,7 +323,8 @@ class MainActivity : ComponentActivity() {
         pcState: PcState,
         pcName: String,
         modeState: ModeState,
-        actions: MainPanelActions
+        actions: MainPanelActions,
+        keepAliveTick: Int
     ) {
         Column(
             modifier = Modifier
@@ -316,6 +335,8 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = 8.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 任务 15：白名单没加时，把原因摆在第一屏（读完状态为「已加入」就整条消失）
+            KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
             ConnectionErrorBanner(state = pcState)
             ControlPanel(pcState = pcState, pcName = pcName, actions = actions)
             EmergencyCard(modeState = modeState, onEmergency = actions.onEmergency)
@@ -336,7 +357,8 @@ class MainActivity : ComponentActivity() {
         pcState: PcState,
         pcName: String,
         modeState: ModeState,
-        actions: MainPanelActions
+        actions: MainPanelActions,
+        keepAliveTick: Int
     ) {
         Row(
             modifier = Modifier
@@ -364,6 +386,7 @@ class MainActivity : ComponentActivity() {
                 // 横屏可用高度只有 ~350dp，ControlContent 已经占掉 ~300dp。
                 // 错误原因放到右侧这一列：左侧不会因为多一行而被挤出屏幕，
                 // 右侧本来就有富余高度，四态文字仍然只在 ControlContent 里出现一次。
+                KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
                 ConnectionErrorBanner(state = pcState)
                 EmergencyCard(modeState = modeState, onEmergency = actions.onEmergency)
                 BottomEntries(actions = actions)
@@ -401,6 +424,49 @@ class MainActivity : ComponentActivity() {
                 onEnterDesktop = actions.onEnterDesktop,
                 onEnterDesk = actions.onEnterDesk
             )
+        }
+    }
+
+    /**
+     * 保活提示条（任务 15：主面板**只**加这一条，不改别的布局）。
+     *
+     * 只有在「电池优化白名单没加」时出现。为什么主面板也要提示：白名单没加时，
+     * 灭屏久了系统可能把后台冻结，用户回来看到「离线」会以为是电脑没开；
+     * 这一条把真正的原因摆在第一屏，点「去设置」直达设置页的「保活（四道门）」。
+     *
+     * 状态读的是 PowerManager 的官方判断，不猜；读失败（null）时不打扰用户。
+     */
+    @Composable
+    private fun KeepAliveBanner(tick: Int, onOpenSettings: () -> Unit) {
+        val context = LocalContext.current
+        var whitelisted by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(tick) {
+            // 读系统状态放 IO：主面板首帧不掉帧
+            whitelisted = withContext(Dispatchers.IO) { KeepAlive.isBatteryWhitelisted(context) }
+        }
+        // null = 还在读；true = 已加入：两种情况都不显示
+        if (whitelisted != false) return
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = KEEP_ALIVE_BACKGROUND,
+            border = BorderStroke(1.dp, KEEP_ALIVE_BORDER)
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = KeepAlive.TEXT_MAIN_BANNER,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = KEEP_ALIVE_TEXT
+                )
+                TextButton(onClick = onOpenSettings) {
+                    Text(text = "去设置", fontSize = 14.sp, color = KEEP_ALIVE_TEXT)
+                }
+            }
         }
     }
 
@@ -733,6 +799,11 @@ private val EMERGENCY_TEXT = Color(0xFFB42318)
 /** 错误横幅的底色与边线。 */
 private val ERROR_BACKGROUND = Color(0xFFFFF1F0)
 private val ERROR_BORDER = Color(0xFFFDA29B)
+
+/** 保活提示条的琥珀底 / 边 / 字（任务 15）：它是"提醒"，不是"报错"，所以不用红色。 */
+private val KEEP_ALIVE_BACKGROUND = Color(0xFFFFFAEB)
+private val KEEP_ALIVE_BORDER = Color(0xFFFEC84B)
+private val KEEP_ALIVE_TEXT = Color(0xFFB54708)
 
 /** 成功绿、失败红、次要灰。 */
 private val SUCCESS_TEXT = Color(0xFF166534)

@@ -10,12 +10,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import com.mmmikuuu.desklink.ui.MainActivity
 import com.mmmikuuu.desklink.ui.TransitionOverlay
 import com.mmmikuuu.desklink.ui.TransitionRules
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
@@ -25,11 +27,13 @@ import com.mmmikuuu.desklink.net.PcSignal
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.overlay.FloatingPanelOverlay
 import com.mmmikuuu.desklink.overlay.SidebarOverlay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -60,8 +64,22 @@ class CoreService : Service() {
     /** 防止 `START_STICKY` 重复回调时起两套订阅。 */
     private var started = false
 
+    /**
+     * 初始化代际（任务 15）。
+     *
+     * 服务可能被系统回收后重新拉起，甚至在同一个进程里被 stop 再 start。
+     * 每初始化一次 +1，日志里带上"第几代"，排查"到底重建过几次、有没有重复订阅"时一眼能看出来。
+     */
+    private var initGeneration: Int = 0
+
+    /** 本代初始化完成时的时间（开机毫秒），只给保活心跳日志算"已运行多久"用。 */
+    private var startedAtElapsed: Long = 0L
+
     override fun onCreate() {
         super.onCreate()
+        // 任务 15：没有 Context 的模块（RootShell / WsClient）也要能弹一次性提示，
+        // 它们的 Context 从这里拿；重复初始化只是覆盖同一个 applicationContext，安全。
+        ToastGuard.init(this)
         // 先建渠道再 startForeground，顺序反了在 Android 8 上会没有通知
         createNotificationChannel()
         settingsStore = SettingsStore.get(this)
@@ -76,23 +94,125 @@ class CoreService : Service() {
         // START_STICKY 重建时 intent 为 null，这里每次都要确保仍在前台
         startForegroundCompat()
 
+        // 任务 15：被系统回收后重新拉起时，intent 一定是 null。
+        // 这条路径要把 WS 连接、状态机接线、配置订阅重新接好，否则会出现
+        // "服务在、通知在，但永远收不到 power 帧"这种最难查的半死状态。
+        val rebuiltBySystem = intent == null
         if (!started) {
-            started = true
-            // 状态机接线：电脑的 power 帧与链路通断 → ModeEvent
-            serviceScope.launch { wirePcSignals() }
-            serviceScope.launch {
-                // 先读一次盘（内部在 Dispatchers.IO），再订阅后续变更
-                settingsStore.load()
-                settingsStore.settings.collect { settings -> applySettings(settings) }
-            }
+            initializeCore(if (rebuiltBySystem) "系统回收后重建（intent=null）" else "首次启动")
+        } else {
+            // 重复回调（部分 ROM 会连着发两次 START_STICKY）：只补前台通知，绝不重复订阅，
+            // 否则会出现两套 wirePcSignals 抢同一个事件队列。
+            Log.i(TAG, "重复 onStartCommand（系统重建=" + rebuiltBySystem + "）：已初始化过，不重复订阅")
+            markAlive("重复 onStartCommand")
         }
         return START_STICKY
+    }
+
+    /**
+     * 核心链路的唯一初始化入口（任务 15 新增）。
+     *
+     * 做四件事，顺序不能反：
+     * 1. **先断开**上一轮可能残留的连接：同进程内服务被重建时 `PcStateProvider` 单例还活着，
+     *    而它的 `WsClient` 已经跟着旧作用域一起取消了。不断开的话 `connect()` 会命中
+     *    "配置没变 + wsClient 非空" 的短路，连着一个死连接，永远不再重连。
+     * 2. 启动状态机（幂等：Application 已经启动过，这里只是兜底，重复调用只会留一条日志）；
+     * 3. 重新挂上"电脑信号 → 事件"和"配置变更 → 连接"两路订阅；
+     * 4. 起一条保活心跳日志（10 分钟一条），给"灭屏 30 分钟后还在不在"留证据。
+     *
+     * 注意：本方法可以被调用多次（每次服务重建一次），内部靠 [started] 与代际号保证只生效一次。
+     */
+    private fun initializeCore(reason: String) {
+        started = true
+        initGeneration += 1
+        startedAtElapsed = SystemClock.elapsedRealtime()
+        val generation = initGeneration
+        Log.i(TAG, "初始化核心链路（原因=" + reason + "，第 " + generation + " 代）")
+        RingLog.info(TAG, "前台服务第 " + generation + " 代初始化：原因=" + reason)
+
+        // ① 先断旧连接（见方法注释第 1 条）
+        try {
+            PcStateProvider.disconnect()
+        } catch (e: Exception) {
+            Log.e(TAG, "断开上一轮连接失败（继续初始化）", e)
+        }
+
+        // ② 状态机的启动是幂等的；失败也不能拖住连接
+        try {
+            ModeController.get(this).start()
+        } catch (e: Exception) {
+            Log.e(TAG, "启动状态机失败（连接与界面仍可用）", e)
+        }
+
+        // ③ 状态机接线：电脑的 power 帧与链路通断 → ModeEvent
+        serviceScope.launch {
+            try {
+                wirePcSignals()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 订阅断了可以下次重建再接，但绝不能让异常冒到线程默认处理器（那会直接崩 App）
+                Log.e(TAG, "电脑信号接线异常退出（下次服务重建时会重新接上）", e)
+            }
+        }
+
+        // ④ 先读一次盘（内部在 Dispatchers.IO），再订阅后续变更
+        serviceScope.launch {
+            try {
+                settingsStore.load()
+                settingsStore.settings.collect { settings ->
+                    try {
+                        applySettings(settings)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 一份坏配置不该炸掉整个连接层：记日志，保持上一次的连接状态
+                        Log.e(TAG, "应用配置失败，连接层保持上一次状态", e)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "配置订阅异常退出（服务仍在，等下次重建）", e)
+            }
+        }
+
+        // ⑤ 保活心跳
+        startKeepAliveHeartbeat()
+    }
+
+    /**
+     * 保活心跳日志（任务 15）：每 10 分钟一条，只写内存环形日志 + logcat。
+     *
+     * 为什么需要它：灭屏 30 分钟回来时，光看"进程还在"无法证明中间没被杀过。
+     * 有了每 10 分钟一条的心跳，只要数一下心跳条数就知道服务有没有断过。
+     *
+     * 注意：**不是** AlarmManager 定时、不加 WakeLock、不唤醒屏幕 —— 只是一个协程 delay，
+     * 进程被冻结时它也跟着停，冻结结束自动继续。这样既留了证据，又一点额外电都不费。
+     */
+    private fun startKeepAliveHeartbeat() {
+        serviceScope.launch {
+            while (isActive) {
+                delay(KEEP_ALIVE_HEARTBEAT_MS)
+                markAlive("保活心跳")
+            }
+        }
+    }
+
+    /** 写一条带"已运行多久 + 当前连接状态"的日志，心跳与重复 onStartCommand 共用。 */
+    private fun markAlive(what: String) {
+        val minutes = (SystemClock.elapsedRealtime() - startedAtElapsed) / 60_000L
+        val text = what + "：前台服务存活 " + minutes + " 分钟（第 " + initGeneration +
+            " 代），电脑状态=" + PcStateProvider.state.value
+        Log.i(TAG, text)
+        RingLog.info(TAG, text)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         Log.i(TAG, "CoreService 销毁：断开连接并取消协程")
+        RingLog.warn(TAG, "前台服务被销毁（第 " + initGeneration + " 代）；START_STICKY 会让系统尝试重建")
         started = false
         // 先断开（内部投递到 IO 作用域执行），再取消本服务的协程
         PcStateProvider.disconnect()
@@ -114,26 +234,34 @@ class CoreService : Service() {
     private suspend fun wirePcSignals() {
         Log.i(TAG, "开始监听电脑信号（power / 链路通断）→ ModeController")
         PcStateProvider.signals.collect { signal ->
-            val controller = ModeController.get(this)
+            // 任务 15：单条信号处理失败（过渡页打不开、状态机内部异常）不许把整条接线打死，
+            // 更不许冒到线程默认异常处理器 —— 协程里未捕获的异常会直接把 App 崩掉。
+            try {
+                val controller = ModeController.get(this)
 
-            // 任务 13：收到 power.off 且「关机自动退桌搭」打开时，先显示关机过渡页，
-            // 等动画放完再投递 PowerOff，保证用户真的看得到这 3 秒（顺序：动画 → 冻结 → 熄屏）。
-            //
-            // 注意：这里会挂起最多 shutdownDurationMs（默认 3000ms）。这是有意的 ——
-            // 如果立刻投递 PowerOff，冻结约 1.6 秒后就会熄屏，用户根本看不到完整的过渡页。
-            // 动画期间到达的 LinkDown 等信号会排在缓冲区里（容量 16），动画结束后按顺序处理。
-            if (signal == PcSignal.PowerOff) {
-                playShutdownTransitionIfNeeded()
-            }
+                // 任务 13：收到 power.off 且「关机自动退桌搭」打开时，先显示关机过渡页，
+                // 等动画放完再投递 PowerOff，保证用户真的看得到这 3 秒（顺序：动画 → 冻结 → 熄屏）。
+                //
+                // 注意：这里会挂起最多 shutdownDurationMs（默认 3000ms）。这是有意的 ——
+                // 如果立刻投递 PowerOff，冻结约 1.6 秒后就会熄屏，用户根本看不到完整的过渡页。
+                // 动画期间到达的 LinkDown 等信号会排在缓冲区里（容量 16），动画结束后按顺序处理。
+                if (signal == PcSignal.PowerOff) {
+                    playShutdownTransitionIfNeeded()
+                }
 
-            val event = when (signal) {
-                PcSignal.PowerOn -> ModeEvent.PowerOn
-                PcSignal.PowerOff -> ModeEvent.PowerOff
-                PcSignal.LinkUp -> ModeEvent.WsUp
-                PcSignal.LinkDown -> ModeEvent.WsDown
+                val event = when (signal) {
+                    PcSignal.PowerOn -> ModeEvent.PowerOn
+                    PcSignal.PowerOff -> ModeEvent.PowerOff
+                    PcSignal.LinkUp -> ModeEvent.WsUp
+                    PcSignal.LinkDown -> ModeEvent.WsDown
+                }
+                Log.i(TAG, "电脑信号 ${signal} → ${event.name}")
+                controller.dispatch(event)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "处理电脑信号 $signal 失败，已跳过本条（接线继续等待下一条）", e)
             }
-            Log.i(TAG, "电脑信号 $signal → ${event.name}")
-            controller.dispatch(event)
         }
     }
 
@@ -216,12 +344,22 @@ class CoreService : Service() {
      */
     private fun attachSidebar() {
         serviceScope.launch {
-            // 先读一次配置：小条位置存在 SettingsStore 里，没读出来就会退到默认位置
-            settingsStore.load()
-            withContext(Dispatchers.Main) {
-                SidebarOverlay.show(this@CoreService)
+            // 任务 15：服务被重建时这条路径会**再走一遍**（同一个 id 的 show 是"先隐后显"，幂等）。
+            // 但悬浮窗权限可能在这期间被用户收回，addView 会抛异常，所以整段必须兜住 ——
+            // 小条挂不上只是少一个入口，绝不能让服务跟着崩。
+            try {
+                // 先读一次配置：小条位置存在 SettingsStore 里，没读出来就会退到默认位置
+                settingsStore.load()
+                withContext(Dispatchers.Main) {
+                    SidebarOverlay.show(this@CoreService)
+                }
+                keepSidebarOnTop()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "挂侧边小条失败（服务继续运行，连接与状态机不受影响）", e)
+                RingLog.warn(TAG, "侧边小条挂载失败：" + e.message)
             }
-            keepSidebarOnTop()
         }
     }
 
@@ -342,6 +480,14 @@ class CoreService : Service() {
          * 太早重排会被 Live2D 紧接着的 addView 再次盖住。
          */
         private const val SIDEBAR_RAISE_DELAY_MS: Long = 500L
+
+        /**
+         * 保活心跳日志的间隔（毫秒）：10 分钟一条（任务 15）。
+         *
+         * 灭屏 30 分钟回来时，数一下心跳条数就能判断中间有没有被杀过；
+         * 它只是协程 delay，不拉起 CPU、不加 WakeLock、不是闹钟轮询。
+         */
+        private const val KEEP_ALIVE_HEARTBEAT_MS: Long = 10 * 60 * 1000L
 
         /**
          * 启动服务（幂等）。从 Activity 里调用即可，不需要 `bindService`。

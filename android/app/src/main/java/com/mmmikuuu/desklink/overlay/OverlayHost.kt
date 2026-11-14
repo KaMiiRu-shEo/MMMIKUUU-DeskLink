@@ -13,11 +13,11 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.compose.ui.platform.ComposeView
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
+import com.mmmikuuu.desklink.service.ToastGuard
 
 /**
  * 一个悬浮窗窗口的参数（单位：**像素**）。
@@ -396,11 +396,10 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         val hint = appContext.getString(hintRes)
         Log.e(TAG, "悬浮窗[$id]添加失败，归因=${failure.label}；现场=$detail；处理提示=$hint", error)
         DebugBus.emit { DebugEvent.OverlayEvent(id, "show失败-${failure.label}") }
-        try {
-            Toast.makeText(appContext, hint, Toast.LENGTH_LONG).show()
-        } catch (e: Exception) {
-            Log.e(TAG, "悬浮窗失败提示的 Toast 也没弹出来", e)
-        }
+        // 任务 15：同一归因（无权限 / 类型错）30 秒内只提示一次。
+        // 不加闸门的话，没授权时每次亮屏、每次重连都会各弹一条，一晚上能刷几十条。
+        // ToastGuard 内部已经处理了"非主线程 / Toast 本身抛异常"两种情况，这里不再套 try-catch。
+        ToastGuard.show(appContext, "overlay_" + failure.name, hint)
     }
 
     // ------------------------------------------------------------------

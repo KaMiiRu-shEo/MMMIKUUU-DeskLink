@@ -1,8 +1,10 @@
 package com.mmmikuuu.desklink.net
 
 import android.util.Log
+import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
+import com.mmmikuuu.desklink.service.ToastGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -203,6 +205,7 @@ class WsClient(
                         Log.w(TAG, "握手 ${Protocol.WS_DEAD_AFTER.inWholeSeconds} 秒仍未完成，判定「连不上主机」")
                         // 一次都没连上、连握手都等不到 8 秒：多半是 IP 不通 / 防火墙 / 不在同一网段
                         _link.value = WsLinkState.Error(LinkError.HostUnreachable)
+                        reportLinkError(LinkError.HostUnreachable)
                     }
                 }
 
@@ -212,11 +215,17 @@ class WsClient(
                 }
 
                 is SessionEnd.Failed -> {
-                    _link.value = failureState(end)
+                    val state = failureState(end)
+                    _link.value = state
                     Log.w(
                         TAG,
                         "WS 连接失败（HTTP ${end.code ?: "无状态码"}）：${end.error.message}"
                     )
+                    // 任务 15：「端口拒连 / token 错 / 连不上主机」这三类要用户动手，
+                    // 给一次中文提示（同一原因 30 秒内只弹一次）；连上过之后的掉线只算离线，不打扰。
+                    if (state is WsLinkState.Error) {
+                        reportLinkError(state.reason)
+                    }
                 }
             }
 
@@ -332,6 +341,25 @@ class WsClient(
                 webSocket.cancel()
                 return
             }
+        }
+    }
+
+    /**
+     * 连接类错误的中文提示（任务 15）。
+     *
+     * 复用的是 strings.xml 里已有的 connection_hint_* 文案，不在代码里抄第二份。
+     * 去重 key 按错误类型分开：token 错和电脑端没启动是两件事，不该互相吃掉提示。
+     *
+     * 只在"确实需要用户动手"的路径上调用；已经连上过、只是掉线的情况不打扰（界面显示「离线」即可）。
+     */
+    private fun reportLinkError(reason: LinkError) {
+        val key = "ws_" + reason.name
+        when (reason) {
+            LinkError.ConfigMissing -> ToastGuard.showAppRes(key, R.string.connection_hint_config)
+            LinkError.TokenInvalid -> ToastGuard.showAppRes(key, R.string.connection_hint_token)
+            LinkError.HostUnreachable -> ToastGuard.showAppRes(key, R.string.connection_hint_host)
+            LinkError.AgentDown -> ToastGuard.showAppRes(key, R.string.connection_hint_agent)
+            LinkError.Unknown -> ToastGuard.showAppRes(key, R.string.connection_hint_unknown)
         }
     }
 

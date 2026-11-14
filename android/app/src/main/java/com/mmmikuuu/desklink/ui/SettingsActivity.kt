@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +54,7 @@ import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.service.KeepAlive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -80,6 +83,15 @@ class SettingsActivity : ComponentActivity() {
     /** 进程内唯一的配置入口；界面只通过它读写，绝不自己碰 DataStore。 */
     private lateinit var store: SettingsStore
 
+    /**
+     * 从系统页面（电池优化 / 自启动 / 权限编辑页）返回时刷新"保活状态"用的计数器（任务 15）。
+     *
+     * 为什么用计数器：Compose 读不到 onResume 事件，但读得到 State 的变化。
+     * onResume 里 +1，保活分组里的 LaunchedEffect(tick) 就会重新读一次真实状态，
+     * 所以"用户去系统里加完白名单回来，状态立刻从「未加入」变「已加入」"。
+     */
+    private val keepAliveTick = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SettingsStore.get(this)
@@ -89,6 +101,18 @@ class SettingsActivity : ComponentActivity() {
                 SettingsScreen()
             }
         }
+    }
+
+    /**
+     * 每次回到本页都让保活状态重新读一次（任务 15）。
+     *
+     * 放在 onResume 而不是 onStart：从系统设置返回时 onResume 一定会走，
+     * 而且这时系统那边的开关已经落定，读到的就是最终状态。
+     */
+    override fun onResume() {
+        super.onResume()
+        // 自增一下即可触发重组；不需要保存值，也不需要落盘
+        keepAliveTick.intValue = keepAliveTick.intValue + 1
     }
 
     /**
@@ -132,7 +156,12 @@ class SettingsActivity : ComponentActivity() {
                         )
                     }
                 } else {
-                    SettingsContent(form = current, saveState = saveState)
+                    // tick 每变一次（onResume 自增），保活分组就会重新读一次系统状态
+                    SettingsContent(
+                        form = current,
+                        saveState = saveState,
+                        keepAliveTick = keepAliveTick.intValue
+                    )
                 }
             }
         }
@@ -145,7 +174,7 @@ class SettingsActivity : ComponentActivity() {
      * 也避免输入框在复用行里被回收、焦点乱跳。
      */
     @Composable
-    private fun SettingsContent(form: SettingsForm, saveState: SaveState) {
+    private fun SettingsContent(form: SettingsForm, saveState: SaveState, keepAliveTick: Int) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
 
@@ -233,6 +262,9 @@ class SettingsActivity : ComponentActivity() {
                 }
             )
             LinkSection(form)
+            // 任务 15：保活四道门。放在「联动」之后、「悬浮窗几何」之前 ——
+            // 用户排查"亮屏不弹面板"时，第一眼就在这附近看到该开哪几道门。
+            KeepAliveSection(tick = keepAliveTick)
             OverlaySection(form)
             LogSection(
                 form = form,
@@ -548,6 +580,156 @@ class SettingsActivity : ComponentActivity() {
                 subtitle = stringResource(R.string.settings_open_log_page_note),
                 onClick = onOpenLog
             )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 分组：保活（任务 15）
+    // ------------------------------------------------------------------
+
+    /**
+     * 保活四道门（任务 15 第 1 条）。
+     *
+     * 五块内容：
+     * 1. 电池优化白名单：能读到真实状态（PowerManager），已加入显示「已加入」；未加入才给按钮，
+     *    且只在用户点击时才拉系统对话框（硬性要求：不许反复弹）；
+     * 2. 自启动管理：先探厂商页（小米 / 华为 / OPPO / vivo …），探不到就把中文路径常驻显示；
+     * 3. 后台弹出界面（HyperOS 特有）：给说明 + 权限编辑页入口；
+     * 4. 省电策略 = 无限制：同上；
+     * 5. 前台服务复查：dataSync / START_STICKY / 重建路径，三项代码里能自证，直接显示结论。
+     *
+     * 状态刷新：父级把 onResume 的计数器传进来，tick 一变就重新读一次（withContext(IO)）。
+     */
+    @Composable
+    private fun KeepAliveSection(tick: Int) {
+        val context = LocalContext.current
+        var status by remember { mutableStateOf<KeepAlive.Status?>(null) }
+
+        LaunchedEffect(tick) {
+            // PackageManager 查询与 PowerManager 调用都放 IO：设置页首帧不会因此掉帧
+            status = withContext(Dispatchers.IO) { KeepAlive.snapshot(context) }
+        }
+        val current = status
+
+        SectionCard(title = "保活（四道门）", subtitle = current?.romLabel) {
+            // ① 电池优化白名单：状态是官方读得到的，照实显示
+            KeepAliveDoorRow(
+                title = "电池优化白名单",
+                status = when (current?.batteryWhitelisted) {
+                    true -> KeepAlive.TEXT_BATTERY_DONE
+                    false -> KeepAlive.TEXT_BATTERY_MISSING
+                    null -> "读取中…"
+                },
+                statusColor = when (current?.batteryWhitelisted) {
+                    true -> ACCENT_BLUE
+                    false -> WARN_AMBER
+                    null -> TEXT_MUTED
+                },
+                subtitle = KeepAlive.TEXT_BATTERY_WHY,
+                actionText = if (current != null && !current.batteryWhitelisted) {
+                    KeepAlive.TEXT_BATTERY_ACTION
+                } else {
+                    null
+                },
+                onAction = { KeepAlive.requestBatteryWhitelist(context) }
+            )
+            RowDivider()
+
+            // ② 自启动管理：探到厂商页就显示"可跳转：小米 / HyperOS"，探不到就显示手动说明
+            val autoStartStatus = when {
+                current == null -> "读取中…"
+                current.autoStartLabel != null -> KeepAlive.TEXT_AUTOSTART_FOUND + current.autoStartLabel
+                else -> KeepAlive.TEXT_AUTOSTART_NOT_FOUND
+            }
+            KeepAliveDoorRow(
+                title = "自启动管理",
+                status = autoStartStatus,
+                statusColor = if (current?.autoStartLabel != null) ACCENT_BLUE else WARN_AMBER,
+                subtitle = null,
+                actionText = KeepAlive.TEXT_AUTOSTART_ACTION,
+                onAction = { KeepAlive.openAutoStartSettings(context) }
+            )
+            if (current != null && current.autoStartLabel == null) {
+                // 跳不过去时把路径常驻显示：一闪而过的 Toast 记不住四家 ROM 的路径
+                NoteText(text = KeepAlive.TEXT_AUTOSTART_MANUAL, color = TEXT_MUTED)
+            }
+            RowDivider()
+
+            // ③ 后台弹出界面（HyperOS 特有）
+            KeepAliveDoorRow(
+                title = KeepAlive.TEXT_BG_POPUP_TITLE,
+                status = "需手动确认",
+                statusColor = WARN_AMBER,
+                subtitle = KeepAlive.TEXT_BG_POPUP_DESC + "\n" + KeepAlive.TEXT_BG_POPUP_PATH,
+                actionText = KeepAlive.TEXT_EDITOR_ACTION,
+                onAction = { KeepAlive.openPermissionEditor(context) }
+            )
+            RowDivider()
+
+            // ④ 省电策略 = 无限制
+            KeepAliveDoorRow(
+                title = KeepAlive.TEXT_POWER_TITLE,
+                status = "需手动确认",
+                statusColor = WARN_AMBER,
+                subtitle = KeepAlive.TEXT_POWER_DESC + "\n" + KeepAlive.TEXT_POWER_PATH,
+                actionText = "打开应用信息页",
+                onAction = { KeepAlive.openAppDetails(context) }
+            )
+            RowDivider()
+
+            // ⑤ 前台服务复查：这三条是代码事实（Manifest + onStartCommand），不需要用户操作
+            SettingReadOnlyRow(title = "前台服务类型", value = "dataSync", tag = "已确认")
+            SettingReadOnlyRow(title = "被杀后重建", value = "START_STICKY", tag = "已确认")
+            NoteText(text = KeepAlive.TEXT_SERVICE_CHECK)
+        }
+    }
+
+    /**
+     * 一行「门」：标题 + 右侧状态 + 说明 + 可选按钮。
+     *
+     * 为什么不用 SettingNavRow：那个右侧固定是「选择 ›」，而这里四道门的按钮文案各不相同，
+     * 状态还要按颜色区分（已加入=蓝、未加入 / 需手动=琥珀）。
+     */
+    @Composable
+    private fun KeepAliveDoorRow(
+        title: String,
+        status: String,
+        statusColor: Color,
+        subtitle: String?,
+        actionText: String?,
+        onAction: () -> Unit
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = TEXT_MAIN
+                )
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor
+                )
+            }
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TEXT_MUTED
+                )
+            }
+            if (actionText != null) {
+                TextButton(onClick = onAction) {
+                    Text(text = actionText, fontSize = 14.sp, color = ACCENT_BLUE)
+                }
+            }
         }
     }
 

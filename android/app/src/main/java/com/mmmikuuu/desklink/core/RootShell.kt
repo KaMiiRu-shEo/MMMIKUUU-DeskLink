@@ -3,6 +3,7 @@ package com.mmmikuuu.desklink.core
 import android.util.Log
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
+import com.mmmikuuu.desklink.service.ToastGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -211,10 +212,12 @@ object RootShell {
             val reason = "设备上没有可用的 su：已依次尝试 su -c / su 0 -c / su root -c，" +
                 "请确认 Magisk 里已允许本应用获取 root"
             Log.e(TAG, reason)
-            return@withContext cmds.map { cmd ->
+            val failed = cmds.map { cmd ->
                 ShellResult(cmd, exit = -1, stdout = "", stderr = reason, skipped = true)
                     .also(::emitRootCmd)
             }
+            notifyFailure(failed)
+            return@withContext failed
         }
 
         // 每次批量执行用一个随机标记前缀：即使命令输出里恰好有 "OUT_B" 也不会误判
@@ -226,10 +229,12 @@ object RootShell {
             val started = session.start()
             if (started != null) {
                 // 连 shell 都没起来：整批都算失败，但原因要逐条带到界面上
-                return@withContext cmds.map { cmd ->
+                val failed = cmds.map { cmd ->
                     ShellResult(cmd, exit = -1, stdout = "", stderr = started, skipped = true)
                         .also(::emitRootCmd)
                 }
+                notifyFailure(failed)
+                return@withContext failed
             }
 
             for (index in cmds.indices) {
@@ -286,7 +291,30 @@ object RootShell {
             session.close()
         }
 
+        // 任务 15：失败要能被用户看见（三条提前返回的失败路径也各自调用了一次）
+        notifyFailure(results)
+
         results
+    }
+
+    /**
+     * root 失败的用户提示（任务 15）。
+     *
+     * 三条失败出口都要调用它：**没 su**、**shell 起不来**、**命令跑完但有失败**。
+     * 一开始只写在最后一条路径上，真机注入「Magisk 拒绝授权」时发现前两条根本走不到 ——
+     * 那正是最需要提示的场景，所以单独抽成方法。
+     *
+     * RootShell 没有 Context，提示走 ToastGuard 的进程级上下文（CoreService 初始化）。
+     * 同一个原因 30 秒内只弹一次：解冻一次会跑 3 个批次，不会连弹 3 条。
+     */
+    private fun notifyFailure(results: List<ShellResult>) {
+        val firstFailure = results.firstOrNull { !it.success } ?: return
+        ToastGuard.showApp(
+            "root_cmd",
+            "root 命令失败（退出码=" + firstFailure.exit + "）：" +
+                firstFailure.stderr.trim().take(80).ifBlank { firstFailure.cmd.take(60) } +
+                "。详见日志页"
+        )
     }
 
     /**

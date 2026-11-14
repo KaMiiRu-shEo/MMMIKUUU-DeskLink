@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.service.ToastGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -105,7 +106,11 @@ class SettingsStore(
             val outcome = try {
                 saveDebouncedInternal(settings)
             } catch (e: Exception) {
-                logError("提交配置时发生异常，本次改动没有落盘。原因：${e.message}", e)
+                logError(
+                    "提交配置时发生异常，本次改动没有落盘。原因：${e.message}",
+                    e,
+                    TOAST_KEY_WRITE
+                )
                 DebounceOutcome.FAILED
             }
             when (outcome) {
@@ -186,7 +191,11 @@ class SettingsStore(
             dataStore.data.first()
         } catch (e: IOException) {
             // DataStore 文件本身读不了（磁盘错误、文件被写坏成非法的 Preferences 格式）
-            logError("读取 DataStore 失败，本次使用全默认值；原文件保持不动。原因：${e.message}", e)
+            logError(
+                "读取 DataStore 失败，本次使用全默认值；原文件保持不动。原因：${e.message}",
+                e,
+                TOAST_KEY_READ
+            )
             return AppSettings()
         }
 
@@ -202,7 +211,8 @@ class SettingsStore(
             logError(
                 "配置解析失败，本次使用全默认值；原内容保留在 $KEY_SETTINGS_JSON 不覆盖，" +
                     "同时已备份到 $KEY_SETTINGS_JSON_BAK。原因：${e.message}",
-                e
+                e,
+                TOAST_KEY_READ
             )
             null
         }
@@ -274,7 +284,9 @@ class SettingsStore(
         if (incomingVersion > CURRENT_SCHEMA_VERSION) {
             logError(
                 "拒绝写入：待写入的 schemaVersion=$incomingVersion 高于当前支持的 " +
-                    "$CURRENT_SCHEMA_VERSION，防止旧版本 App 把新版本配置覆盖坏"
+                    "$CURRENT_SCHEMA_VERSION，防止旧版本 App 把新版本配置覆盖坏",
+                null,
+                TOAST_KEY_WRITE
             )
             return false
         }
@@ -286,14 +298,14 @@ class SettingsStore(
                 settings
             }
         } catch (e: Exception) {
-            logError("写入前的版本迁移失败，本次不写入。原因：${e.message}", e)
+            logError("写入前的版本迁移失败，本次不写入。原因：${e.message}", e, TOAST_KEY_WRITE)
             return false
         }
 
         val payload = try {
             json.encodeToString(AppSettings.serializer(), prepared)
         } catch (e: Exception) {
-            logError("配置序列化失败，本次不写入。原因：${e.message}", e)
+            logError("配置序列化失败，本次不写入。原因：${e.message}", e, TOAST_KEY_WRITE)
             return false
         }
 
@@ -303,7 +315,7 @@ class SettingsStore(
             }
         } catch (e: Exception) {
             // 磁盘满、权限异常等：不崩，记日志，返回失败让界面提示
-            logError("写入 DataStore 失败，配置未保存。原因：${e.message}", e)
+            logError("写入 DataStore 失败，配置未保存。原因：${e.message}", e, TOAST_KEY_WRITE)
             return false
         }
 
@@ -429,13 +441,31 @@ class SettingsStore(
     /**
      * 统一的错误日志出口。
      *
-     * 任务要求：读写失败「不许崩，也不许静默吞掉」。本任务先写 `Log.e`，
-     * v0.4 接上日志页之后再同步一份到 RingLog。
+     * 任务要求：读写失败「不许崩，也不许静默吞掉」。三件事一次做完：
+     * 1. `Log.e` 给 logcat；
+     * 2. [RingLog] 给日志页，不用连电脑；
+     * 3. 任务 15：给用户一条中文提示，**同一原因 30 秒内只弹一次**（[toastKey] 区分原因）。
+     *
+     * 为什么要按原因分 key：配置「读坏了」和「写不进去」是两件事，
+     * 合并成一个 key 的话，先读坏再写失败时第二条提示会被第一条吃掉，反而看不出真实原因。
+     *
+     * @param toastKey 提示去重用的 key；默认值是"其它配置异常"这一档
      */
-    private fun logError(message: String, error: Throwable? = null) {
+    private fun logError(
+        message: String,
+        error: Throwable? = null,
+        toastKey: String = TOAST_KEY_OTHER
+    ) {
         Log.e(TAG, message, error)
         // 任务 12 起同步一份到内存环形日志：日志页能直接看到，不用再连电脑看 logcat
         RingLog.error(TAG, message)
+        // 任务 15：给用户的提示只写"发生了什么 + 去哪看"，不把整段异常塞进 Toast
+        val toastText = when (toastKey) {
+            TOAST_KEY_READ -> "读取配置失败：已回退默认值，原文件保留（详情见日志页）"
+            TOAST_KEY_WRITE -> "保存配置失败：本次改动没有落盘（详情见日志页）"
+            else -> "配置读写出现异常（详情见日志页）"
+        }
+        ToastGuard.showApp(toastKey, toastText)
     }
 
     companion object {
@@ -444,6 +474,15 @@ class SettingsStore(
 
         /** 当前支持的配置结构版本。改结构时必须 +1 并补一个迁移函数。 */
         const val CURRENT_SCHEMA_VERSION: Int = 1
+
+        /** 任务 15：配置"读失败"（DataStore 坏 / JSON 坏）的提示去重 key。 */
+        const val TOAST_KEY_READ: String = "settings_store_read"
+
+        /** 任务 15：配置"写失败"（拒绝写入 / IO 异常）的提示去重 key。 */
+        const val TOAST_KEY_WRITE: String = "settings_store_write"
+
+        /** 其它配置异常（备份失败等）的提示去重 key。 */
+        const val TOAST_KEY_OTHER: String = "settings_store_other"
 
         /** 唯一存放整块 JSON 的 key。 */
         const val KEY_SETTINGS_JSON: String = "settings_json"
