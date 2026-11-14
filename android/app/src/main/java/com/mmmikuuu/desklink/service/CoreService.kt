@@ -17,14 +17,20 @@ import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
+import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.net.ConnectionConfig
 import com.mmmikuuu.desklink.net.PcSignal
 import com.mmmikuuu.desklink.net.PcStateProvider
+import com.mmmikuuu.desklink.overlay.SidebarOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 全应用**唯一**的常驻前台服务（`MANIFEST` 里 `foregroundServiceType="dataSync"`）。
@@ -60,6 +66,7 @@ class CoreService : Service() {
         startForegroundCompat()
         // 亮灭屏接收器**运行时注册**（任务 08 硬性要求 3：不许写进 Manifest）
         ScreenReceiver.register(this)
+        attachSidebar()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -86,6 +93,8 @@ class CoreService : Service() {
         started = false
         // 先断开（内部投递到 IO 作用域执行），再取消本服务的协程
         PcStateProvider.disconnect()
+        // 悬浮窗必须显式移除：窗口是 WindowManager 持有的，不会跟着 Service 一起消失（任务 09）
+        SidebarOverlay.hide(this)
         ScreenReceiver.unregister(this)
         serviceScope.cancel()
         super.onDestroy()
@@ -135,6 +144,55 @@ class CoreService : Service() {
             return
         }
         PcStateProvider.connect(config)
+    }
+
+    // ------------------------------------------------------------------
+    // 侧边小条（任务 09：悬浮窗宿主的第一个消费者）
+    // ------------------------------------------------------------------
+
+    /**
+     * 把侧边小条挂上去（只在前台服务里做）。
+     *
+     * 硬性要求 1：addView 只能在前台服务上下文或 Activity 前景期间触发。
+     * [onCreate] 里已经调用过 startForegroundCompat()，服务处于前台，可以加窗口；
+     * 绝不允许改到 BroadcastReceiver 或后台回调里。
+     *
+     * 顺序也是硬要求（台账第 55 条）：Live2D 是悬浮窗应用，它的窗口会跟小条抢层级。
+     * 这里先加小条（早于桌搭启动），再由 [keepSidebarOnTop] 在进桌搭后把小条压回最上层。
+     */
+    private fun attachSidebar() {
+        serviceScope.launch {
+            // 先读一次配置：小条位置存在 SettingsStore 里，没读出来就会退到默认位置
+            settingsStore.load()
+            withContext(Dispatchers.Main) {
+                SidebarOverlay.show(this@CoreService)
+            }
+            keepSidebarOnTop()
+        }
+    }
+
+    /**
+     * 进桌搭模式后把侧边小条重新压回最上层。
+     *
+     * 为什么需要：Live2D 的 FloatingViewerActivity 本身是悬浮窗应用，它 addView 比我们晚时
+     * 会盖住小条；系统对同类型窗口就是按添加顺序叠放，没有公开的「置顶」API。
+     * 做法是只读状态机（不改模式），看到进入 DESK 后延迟一小会儿（等 Live2D 的窗口真正出现），
+     * 再 show 一次 —— 宿主的 show 对同 id 是「先隐后显」，等于把小条重新加到最上层。
+     */
+    private suspend fun keepSidebarOnTop() {
+        ModeController.get(this).state
+            .map { it.uiMode }
+            .distinctUntilChanged()
+            .collect { mode ->
+                if (mode != UiMode.DESK) return@collect
+                delay(SIDEBAR_RAISE_DELAY_MS)
+                withContext(Dispatchers.Main) {
+                    if (SidebarOverlay.isShowing(this@CoreService)) {
+                        Log.i(TAG, "进入桌搭模式：重新把小条加到最上层（Live2D 的悬浮窗可能刚出现）")
+                        SidebarOverlay.show(this@CoreService)
+                    }
+                }
+            }
     }
 
     // ------------------------------------------------------------------
@@ -219,6 +277,14 @@ class CoreService : Service() {
 
         /** 通知 id：只有一个常驻通知，固定值即可。 */
         const val NOTIFICATION_ID: Int = 1001
+
+        /**
+         * 进桌搭模式后等多久再重排小条（毫秒）。
+         *
+         * 500ms 取的是任务 07 实测「Live2D 悬浮窗出现」的量级；
+         * 太早重排会被 Live2D 紧接着的 addView 再次盖住。
+         */
+        private const val SIDEBAR_RAISE_DELAY_MS: Long = 500L
 
         /**
          * 启动服务（幂等）。从 Activity 里调用即可，不需要 `bindService`。

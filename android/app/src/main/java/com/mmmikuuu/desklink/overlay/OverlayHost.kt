@@ -1,0 +1,494 @@
+package com.mmmikuuu.desklink.overlay
+
+import android.content.ComponentCallbacks
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.view.Display
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.compose.ui.platform.ComposeView
+import com.mmmikuuu.desklink.R
+import com.mmmikuuu.desklink.debug.DebugBus
+import com.mmmikuuu.desklink.debug.DebugEvent
+
+/**
+ * 一个悬浮窗窗口的参数（单位：**像素**）。
+ *
+ * 为什么用 px 而不是 dp：窗口最终就是按像素摆放的，而安全区（状态栏/导航栏/刘海）
+ * 也是系统直接给的像素值。dp 只在「持久化」和「界面写尺寸」时用，
+ * 换算必须走 util/Dp.kt（全工程唯一入口），调用方自己转换后再传进来。
+ */
+data class WindowParams(
+    /** 窗口宽度（px）。 */
+    val widthPx: Int,
+    /** 窗口高度（px）。 */
+    val heightPx: Int,
+    /** 窗口左上角 x（px），配合 [gravity] 使用。 */
+    val xPx: Int = 0,
+    /** 窗口左上角 y（px），配合 [gravity] 使用。 */
+    val yPx: Int = 0,
+    /** 重力方向；默认左上角定位，x/y 就是相对屏幕左上角的绝对坐标。 */
+    val gravity: Int = Gravity.TOP or Gravity.START,
+    /** 是否接收触摸。false 时追加 FLAG_NOT_TOUCHABLE（本任务的小条是 true）。 */
+    val touchable: Boolean = true
+)
+
+/**
+ * 添加窗口失败的归因（F-19：只分两类，不再围绕 token 排查）。
+ *
+ * - [NO_PERMISSION]：没有悬浮窗权限。表现是 SecurityException 或
+ *   BadTokenException("permission denied for window type 2038")；
+ * - [WRONG_TYPE]：窗口类型/参数不被接受。表现是 BadTokenException("Unable to add window ...")
+ *   或其它 IllegalArgumentException。
+ */
+enum class OverlayFailure(val label: String) {
+    NO_PERMISSION("无权限"),
+    WRONG_TYPE("类型错")
+}
+
+/**
+ * 悬浮窗统一宿主（任务书 §9.2）。
+ *
+ * 职责：
+ * 1. 统一用 TYPE_APPLICATION_OVERLAY 建窗口；
+ * 2. **不设置** LayoutParams.token（F-19：token 由系统分配，不是失败原因）；
+ * 3. addView 必须 try-catch，失败按「类型错 / 无权限」归因，写日志 + DebugEvent + 中文提示；
+ * 4. hide 固定顺序：先 disposeComposition()，再 removeView（反过来会泄漏）；
+ * 5. 屏幕方向变化时通知内容自己重算几何。
+ *
+ * 线程约定：所有方法都应在主线程调用；万一是别的线程，会自动转到主线程执行并打日志。
+ *
+ * 安全边界（硬性要求 1）：本类只负责「加/移窗口」，
+ * **谁**调用 show 必须自己保证处于前台（前台服务上下文，或 Activity 在前台）。
+ * 绝不允许在 BroadcastReceiver、后台 Service 回调里调它。
+ */
+class OverlayHost private constructor(context: Context) : ComponentCallbacks {
+
+    /** 只持有 applicationContext：宿主是进程级单例，持有 Activity 会直接泄漏。 */
+    private val appContext: Context = context.applicationContext
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val displayManager: DisplayManager? =
+        appContext.getSystemService(DisplayManager::class.java)
+
+    /** 当前挂着的窗口，key 是业务 id；所有读写都在主线程。 */
+    private val entries = LinkedHashMap<String, Entry>()
+
+    /** 上一次看到的屏幕方向，用来过滤掉「字号变化」这类无关的配置回调。 */
+    private var portraitNow: Boolean = isPortrait(appContext.resources.configuration)
+
+    /**
+     * 绑定到默认显示器的 WindowManager。
+     *
+     * 任务书 §9.1 要求「显式指定 display」。公开 SDK 的 WindowManager.LayoutParams
+     * 并没有 display 字段（用 javap 查 android-34 的 android.jar 可以确认），
+     * 公开 API 下的等价写法就是：从「绑定到该 Display 的 Context」取 WindowManager。
+     * 这样 addView 时窗口明确落在默认显示器上，不依赖调用方是谁。
+     */
+    private val windowManager: WindowManager? by lazy { buildWindowManager() }
+
+    /** 默认显示器；拿不到就退回旧 API（仅用于日志与显式 display 尽力而为）。 */
+    private val defaultDisplay: Display? by lazy {
+        displayManager?.getDisplay(Display.DEFAULT_DISPLAY) ?: legacyDefaultDisplay()
+    }
+
+    init {
+        // 方向变化的唯一感知入口：Application 级别的配置回调（主线程触发）
+        appContext.registerComponentCallbacks(this)
+    }
+
+    // ------------------------------------------------------------------
+    // 对外 API
+    // ------------------------------------------------------------------
+
+    /**
+     * 显示一个悬浮窗。
+     *
+     * @param id 业务 id，同一个 id 重复 show 会「先隐后显」（幂等，不会出现两个窗口）
+     * @param content 窗口内容
+     * @param params 窗口参数（px）
+     */
+    fun show(id: String, content: OverlayContent, params: WindowParams) {
+        runOnMain {
+            showOnMain(id, content, params)
+        }
+    }
+
+    /**
+     * 隐藏并销毁一个悬浮窗。
+     *
+     * 顺序固定：disposeComposition() → removeView → content.onDestroy()。
+     */
+    fun hide(id: String) {
+        runOnMain {
+            hideOnMain(id, "调用方 hide")
+        }
+    }
+
+    /** 隐藏所有窗口（服务停止时兜底用）。 */
+    fun hideAll() {
+        runOnMain {
+            entries.keys.toList().forEach { id -> hideOnMain(id, "hideAll") }
+        }
+    }
+
+    /** 某个 id 当前是否真的挂着窗口。 */
+    fun isShowing(id: String): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "isShowing($id) 不在主线程调用，结果可能不准")
+        }
+        return entries.containsKey(id)
+    }
+
+    // ------------------------------------------------------------------
+    // 显示 / 隐藏
+    // ------------------------------------------------------------------
+
+    /**
+     * 真正加窗口的实现（已在主线程）。
+     *
+     * 失败时一定会：安全释放内容视图 → 归因 → 写日志 → 发 DebugEvent → 弹中文提示。
+     */
+    private fun showOnMain(id: String, content: OverlayContent, params: WindowParams) {
+        // ① 幂等：同 id 先隐后显，避免同一业务出现两个窗口
+        if (entries.containsKey(id)) {
+            Log.i(TAG, "show($id)：该 id 已在显示，先隐后显")
+            hideOnMain(id, "重复 show，先隐后显")
+        }
+
+        // ② 前置权限检查（§9.1：canDrawOverlays 为 true 也不代表一定能 addView，所以 ④ 仍要 try-catch）
+        if (!Settings.canDrawOverlays(appContext)) {
+            reportFailure(id, OverlayFailure.NO_PERMISSION, null, "Settings.canDrawOverlays() 返回 false")
+            safeDestroy(content, id)
+            return
+        }
+
+        val wm = windowManager
+        if (wm == null) {
+            reportFailure(id, OverlayFailure.WRONG_TYPE, null, "拿不到 WindowManager")
+            safeDestroy(content, id)
+            return
+        }
+
+        // ③ 先建内容并挂好三个 owner（Compose 三件套），此时视图还没 attach
+        val composeHost = ComposeOverlayHost(appContext)
+        val view: ComposeView
+        try {
+            view = composeHost.attach(content)
+        } catch (e: Exception) {
+            Log.e(TAG, "show($id)：ComposeView 创建失败（三个 owner 或内容实现有问题）", e)
+            reportFailure(id, OverlayFailure.WRONG_TYPE, e, "ComposeView 创建失败：${e.message}")
+            safeDestroy(content, id)
+            return
+        }
+
+        val layoutParams = buildLayoutParams(params)
+
+        // ④ 加窗口：必须 try-catch，异常不能只 printStackTrace
+        try {
+            wm.addView(view, layoutParams)
+        } catch (e: SecurityException) {
+            reportFailure(id, OverlayFailure.NO_PERMISSION, e, "addView 抛 SecurityException：${e.message}")
+            discard(composeHost, content, id)
+            return
+        } catch (e: WindowManager.BadTokenException) {
+            val failure = attributeBadToken(e)
+            reportFailure(id, failure, e, "addView 抛 BadTokenException：${e.message}")
+            discard(composeHost, content, id)
+            return
+        } catch (e: Exception) {
+            reportFailure(id, attribute(e), e, "addView 抛 ${e.javaClass.simpleName}：${e.message}")
+            discard(composeHost, content, id)
+            return
+        }
+
+        entries[id] = Entry(id, content, composeHost, view, params)
+        Log.i(
+            TAG,
+            "show($id) 成功：type=TYPE_APPLICATION_OVERLAY(${WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY}) " +
+                "尺寸=${params.widthPx}x${params.heightPx}px 位置=(${params.xPx},${params.yPx}) " +
+                "flags=0x${Integer.toHexString(layoutParams.flags)}"
+        )
+        DebugBus.emit { DebugEvent.OverlayEvent(id, "show成功") }
+    }
+
+    /**
+     * 真正移除窗口的实现（已在主线程）。
+     *
+     * **顺序不可换**：先 disposeComposition()，再 removeView。
+     * 反过来会让 Compose 的 recomposer 在视图已经 detached 之后还活着，窗口泄漏。
+     */
+    private fun hideOnMain(id: String, reason: String): Boolean {
+        val entry = entries.remove(id) ?: return false
+
+        // ① 先释放 composition（Compose 三件套的收尾）
+        try {
+            entry.host.dispose()
+        } catch (e: Exception) {
+            Log.e(TAG, "hide($id)：disposeComposition 失败，仍继续移除窗口", e)
+        }
+
+        // ② 再移除窗口（即使上一步失败也必须移除，否则窗口会一直挂在屏幕上）
+        try {
+            windowManager?.removeView(entry.view)
+        } catch (e: Exception) {
+            // 窗口已经被系统移除（比如进程重建、显示切换）时 removeView 会抛，这不算错误
+            Log.w(TAG, "hide($id)：removeView 抛 ${e.javaClass.simpleName}，窗口可能已被系统移除", e)
+        }
+
+        // ③ 内容收尾
+        safeDestroy(entry.content, id)
+
+        Log.i(TAG, "hide($id) 完成（$reason）")
+        DebugBus.emit { DebugEvent.OverlayEvent(id, "hide") }
+        return true
+    }
+
+    /**
+     * 失败后的统一清理：composition 已建但没进窗口，也要按顺序拆掉。
+     */
+    private fun discard(host: ComposeOverlayHost, content: OverlayContent, id: String) {
+        try {
+            host.dispose()
+        } catch (e: Exception) {
+            Log.e(TAG, "show($id) 失败后释放 composition 也失败", e)
+        }
+        safeDestroy(content, id)
+    }
+
+    /** 内容销毁包一层：内容的 onDestroy 抛异常不能连累宿主。 */
+    private fun safeDestroy(content: OverlayContent, id: String) {
+        try {
+            content.onDestroy()
+        } catch (e: Exception) {
+            Log.e(TAG, "悬浮窗[$id] 内容 onDestroy 抛异常", e)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 窗口参数
+    // ------------------------------------------------------------------
+
+    /**
+     * 组装 WindowManager.LayoutParams。
+     *
+     * 几个**故意为之**的点：
+     * - 类型固定 TYPE_APPLICATION_OVERLAY（2038），Android 8+ 唯一允许的悬浮窗类型；
+     * - **不设置 token**：F-19 已证实 token 由系统分配，自己设反而会 BadToken；
+     * - 统一 FLAG_NOT_FOCUSABLE：悬浮窗不抢输入焦点，只接收点击；
+     * - FLAG_LAYOUT_IN_SCREEN：坐标系变成「整屏左上角」，位置完全由内容按安全区算，
+     *   不会被状态栏 inset 再插一脚；安全区钳制由内容负责（见 SidebarGeometry）；
+     * - setFitInsetsTypes(0)：不让系统按系统栏给窗口做二次 inset，避免两套钳制打架。
+     */
+    private fun buildLayoutParams(params: WindowParams): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (!params.touchable) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+
+        val lp = WindowManager.LayoutParams(
+            params.widthPx,
+            params.heightPx,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = params.gravity
+        lp.x = params.xPx
+        lp.y = params.yPx
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // 允许窗口按整屏坐标摆放，不让系统因为刘海/挖孔把窗口整体挪走；
+            // 真正「不进刘海」的钳制由内容的 safeArea 负责（SidebarView.readSafeArea）。
+            // 注意：LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS 是 API 30 才有的常量，
+            // 所以必须放在 R 判断里（28/29 保留系统默认行为）。
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            // 关闭系统按系统栏做的 fit inset：安全区由 SidebarView 自己算
+            lp.setFitInsetsTypes(0)
+            lp.setFitInsetsSides(0)
+            applyDisplayExplicitly(lp)
+        }
+        return lp
+    }
+
+    /**
+     * 「显式指定 display」的尽力而为。
+     *
+     * 公开 SDK 没有 WindowManager.LayoutParams.display 字段，所以：
+     * - 真正生效的是 windowManager 取自 displayContext（见 [buildWindowManager]）；
+     * - 这里再尝试反射写一次 display，写不进去也不影响功能，只记一条日志，
+     *   方便以后升级 SDK 后确认字段是否已经公开。
+     */
+    private fun applyDisplayExplicitly(lp: WindowManager.LayoutParams) {
+        val display = defaultDisplay ?: return
+        try {
+            val field = WindowManager.LayoutParams::class.java.getField("display")
+            field.set(lp, display)
+            Log.i(TAG, "已显式指定 LayoutParams.display=displayId ${display.displayId}")
+        } catch (e: Throwable) {
+            Log.i(TAG, "公开 SDK 无 LayoutParams.display 字段，display 由 displayContext 绑定（等价），原因：${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 失败归因（只分两类）。
+     */
+    private fun attribute(error: Throwable): OverlayFailure {
+        return when (error) {
+            is SecurityException -> OverlayFailure.NO_PERMISSION
+            is WindowManager.BadTokenException -> attributeBadToken(error)
+            else -> OverlayFailure.WRONG_TYPE
+        }
+    }
+
+    /**
+     * BadTokenException 的细分：
+     * - 消息里带 permission/denied → 缺权限（系统把 appop 问题映射成了 BadToken）；
+     * - 其它（Unable to add window / invalid type）→ 类型错。
+     */
+    private fun attributeBadToken(error: WindowManager.BadTokenException): OverlayFailure {
+        val message = error.message.orEmpty().lowercase()
+        val permissionLike = message.contains("permission") ||
+            message.contains("denied") ||
+            message.contains("权限")
+        return if (permissionLike) OverlayFailure.NO_PERMISSION else OverlayFailure.WRONG_TYPE
+    }
+
+    /**
+     * 失败的统一出口：日志 + DebugEvent + 中文提示。
+     *
+     * 硬性要求 5：不许只 e.printStackTrace()；这里必须写清归因与用户该怎么处理。
+     */
+    private fun reportFailure(
+        id: String,
+        failure: OverlayFailure,
+        error: Throwable?,
+        detail: String
+    ) {
+        val hintRes = when (failure) {
+            OverlayFailure.NO_PERMISSION -> R.string.overlay_error_no_permission
+            OverlayFailure.WRONG_TYPE -> R.string.overlay_error_wrong_type
+        }
+        val hint = appContext.getString(hintRes)
+        Log.e(TAG, "悬浮窗[$id]添加失败，归因=${failure.label}；现场=$detail；处理提示=$hint", error)
+        DebugBus.emit { DebugEvent.OverlayEvent(id, "show失败-${failure.label}") }
+        try {
+            Toast.makeText(appContext, hint, Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Log.e(TAG, "悬浮窗失败提示的 Toast 也没弹出来", e)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 方向变化
+    // ------------------------------------------------------------------
+
+    /**
+     * 屏幕方向变化：通知每个内容自己重算几何。
+     *
+     * 只比较方向，字号/语言变化不触发；宿主动窗口是内容自己的事（见 SidebarView）。
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        val portrait = isPortrait(newConfig)
+        if (portrait == portraitNow) return
+        portraitNow = portrait
+        Log.i(TAG, "屏幕方向变化：portrait=$portrait，通知 ${entries.size} 个悬浮窗")
+        entries.values.forEach { entry ->
+            try {
+                entry.content.onOrientationChanged(portrait)
+            } catch (e: Exception) {
+                Log.e(TAG, "悬浮窗[${entry.id}] 方向变化处理失败（窗口保持原样）", e)
+            }
+            DebugBus.emit { DebugEvent.OverlayEvent(entry.id, "方向变化 portrait=$portrait") }
+        }
+    }
+
+    override fun onLowMemory() {
+        // 不做任何事：悬浮窗内容很小，不需要响应低内存回调
+    }
+
+    // ------------------------------------------------------------------
+    // 工具
+    // ------------------------------------------------------------------
+
+    /**
+     * 取绑定到默认 Display 的 WindowManager（§9.1 的「显式指定 display」）。
+     */
+    private fun buildWindowManager(): WindowManager? {
+        return try {
+            val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+            val serviceContext = if (display != null) appContext.createDisplayContext(display) else appContext
+            serviceContext.getSystemService(WindowManager::class.java)
+        } catch (e: Exception) {
+            Log.e(TAG, "创建 WindowManager 失败", e)
+            null
+        }
+    }
+
+    /** 旧接口兜底：displayContext 拿不到显示时用默认显示器。 */
+    @Suppress("DEPRECATION")
+    private fun legacyDefaultDisplay(): Display? {
+        return try {
+            windowManager?.defaultDisplay
+        } catch (e: Exception) {
+            Log.w(TAG, "读取 defaultDisplay 失败：${e.message}")
+            null
+        }
+    }
+
+    /** 不在主线程时转到主线程执行（悬浮窗只能在主线程操作）。 */
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            Log.w(TAG, "悬浮窗操作不在主线程，已排队到主线程执行")
+            mainHandler.post { block() }
+        }
+    }
+
+    /** 一个已显示窗口的全部状态。 */
+    private class Entry(
+        val id: String,
+        val content: OverlayContent,
+        val host: ComposeOverlayHost,
+        val view: ComposeView,
+        val params: WindowParams
+    )
+
+    companion object {
+        /** 日志 tag：adb logcat -s OverlayHost。 */
+        const val TAG: String = "OverlayHost"
+
+        /** 进程内单例；同一个进程只允许一个宿主，避免窗口表分叉。 */
+        @Volatile
+        private var instance: OverlayHost? = null
+
+        /**
+         * 取进程内唯一的 [OverlayHost]。
+         *
+         * @param context 任意 Context，内部只留 applicationContext
+         */
+        fun get(context: Context): OverlayHost {
+            instance?.let { return it }
+            return synchronized(this) {
+                instance ?: OverlayHost(context.applicationContext).also { instance = it }
+            }
+        }
+
+        /** 配置里的方向是否是竖屏（默认按竖屏处理）。 */
+        private fun isPortrait(configuration: Configuration): Boolean {
+            return configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        }
+    }
+}

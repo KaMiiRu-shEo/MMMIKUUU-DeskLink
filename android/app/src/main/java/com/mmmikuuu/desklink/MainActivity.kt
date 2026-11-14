@@ -77,6 +77,7 @@ import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -193,6 +194,38 @@ class MainActivity : ComponentActivity() {
         val settingsStore = remember(context) { SettingsStore.get(context) }
         val savedSettings by settingsStore.settings.collectAsState()
         val coroutineScope = rememberCoroutineScope()
+
+        // ---------------- 任务 09：debug 构建的隐藏手势 ----------------
+        // 连点「应用版本号」5 次（每次间隔不超过 3 秒）触发「悬浮窗 show/hide 50 次」泄漏自检。
+        // release 构建里 BuildConfig.DEBUG 为 false，onVersionTap 恒为 null，点击行为与以前完全一致。
+        var versionTapCount by remember { mutableStateOf(0) }
+        var lastVersionTapAt by remember { mutableStateOf(0L) }
+        val onVersionTap: (() -> Unit)? = if (!BuildConfig.DEBUG) {
+            null
+        } else {
+            {
+                val now = System.currentTimeMillis()
+                if (now - lastVersionTapAt > VERSION_TAP_WINDOW_MS) versionTapCount = 0
+                lastVersionTapAt = now
+                versionTapCount += 1
+                when {
+                    versionTapCount >= VERSION_TAP_TARGET -> {
+                        // 够 5 次了：清零再跑，避免手抖多点几下又触发一轮
+                        versionTapCount = 0
+                        OverlaySelfTest.run(context, coroutineScope)
+                    }
+
+                    versionTapCount >= VERSION_TAP_TARGET - 2 -> Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.overlay_selftest_hint,
+                            VERSION_TAP_TARGET - versionTapCount
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
 
         // 冻结链路：PackageRepo 负责真实命令，FreezeArbiter 负责策略与幂等。
         // 两者都只被界面读取状态 / 调用方法，界面本身不拼 root 命令。
@@ -338,7 +371,9 @@ class MainActivity : ComponentActivity() {
                         stringResource(R.string.version_unknown)
                     },
                     status = if (hasVersion) CheckStatus.PASS else CheckStatus.FAIL,
-                    note = stringResource(R.string.app_version_note)
+                    note = stringResource(R.string.app_version_note),
+                    // 只有 debug 构建才有隐藏手势；release 构建传 null，卡片不可点
+                    onClick = onVersionTap
                 )
 
                 val hasScreenInfo = screenInfo != null
@@ -1349,10 +1384,19 @@ class MainActivity : ComponentActivity() {
         title: String,
         value: String,
         status: CheckStatus,
-        note: String?
+        note: String?,
+        onClick: (() -> Unit)? = null
     ) {
+        // 只有传了 onClick 的卡片才可点（目前只有 debug 构建的「应用版本号」）
+        val clickModifier = if (onClick != null) {
+            Modifier.clickable(onClick = onClick)
+        } else {
+            Modifier
+        }
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(clickModifier),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface
             )
@@ -1549,6 +1593,12 @@ class MainActivity : ComponentActivity() {
 
         /** 一分钟的毫秒数，超过一分钟后改用「N 分钟前」。 */
         private const val ONE_MINUTE_MS = 60_000L
+
+        /** 任务 09 隐藏手势：连点「应用版本号」多少次触发悬浮窗泄漏自检。 */
+        private const val VERSION_TAP_TARGET = 5
+
+        /** 任务 09 隐藏手势：两次点击的最大间隔（毫秒），超过就重新计数。 */
+        private const val VERSION_TAP_WINDOW_MS = 3_000L
     }
 }
 

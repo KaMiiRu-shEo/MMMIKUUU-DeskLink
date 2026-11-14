@@ -188,4 +188,14 @@
     <string name="panel_notification_text_no_fullscreen">电脑离线，但「全屏通知」没有授权，只能发普通通知；点一下打开面板。</string>
     <string name="full_screen_guide_title">全屏通知未授权</string>
     <string name="full_screen_guide_text">点这里进入本应用的通知设置，把「全屏通知」打开，亮屏时才能自动弹出 DeskLink 面板。也可以改为授权「显示在其他应用上层」。</string>
+
+    <!-- 悬浮窗宿主与侧边小条（任务 09） -->
+    <!-- addView 失败的两类归因文案：只分「无权限」和「类型错」，不再围绕 token 排查（F-19） -->
+    <string name="overlay_error_no_permission">悬浮窗添加失败（无权限）：请在系统设置里打开「显示在其他应用上层」；HyperOS 还需要打开「后台弹出界面」和「自启动」，然后重新打开本 App。</string>
+    <string name="overlay_error_wrong_type">悬浮窗添加失败（类型错）：窗口类型必须是 TYPE_APPLICATION_OVERLAY，并且不要自己设置 LayoutParams.token。</string>
+
+    <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
+    <string name="overlay_selftest_started">开始悬浮窗泄漏自检：show/hide %1$d 次</string>
+    <string name="overlay_selftest_finished">悬浮窗自检完成：内存抖动 %1$d MB（阈值 5MB）</string>
+    <string name="overlay_selftest_hint">再点 %1$d 次触发悬浮窗泄漏自检</string>
 </resources>
