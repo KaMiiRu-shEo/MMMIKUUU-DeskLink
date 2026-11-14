@@ -190,7 +190,9 @@ class FloatingPanelView(
                         requestClose("点「桌面 / 桌搭切换」")
                     },
                     onOpenMainPanel = {
-                        // 设置 / 日志都在主面板：这里只负责把主面板拉回来（拉起失败给一句中文提示）
+                        // 回控制台 = 把手机恢复正常：先冻结桌搭应用，再拉起主面板
+                        // （状态机里是 ReturnToConsole：冻结 + 切面板模式，但不按 Home）
+                        ModeController.get(ctx).dispatch(ModeEvent.ReturnToConsole)
                         val started = runCatching {
                             ctx.startActivity(
                                 Intent(ctx, MainActivity::class.java).addFlags(

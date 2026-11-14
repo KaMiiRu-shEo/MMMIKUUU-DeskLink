@@ -57,8 +57,19 @@ sealed class ModeEvent(
     /** 进桌搭模式（解冻全部 → 等 1 秒 → 先启动后台、再启动前台）。 */
     data object EnterDesk : ModeEvent("EnterDesk")
 
-    /** 进桌面模式（`manualFreeze=true` → 冻结全部）。 */
+    /** 进桌面模式（`manualFreeze=true` → 冻结全部 → 回系统桌面）。 */
     data object EnterDesktop : ModeEvent("EnterDesktop")
+
+    /**
+     * 从悬浮面板「回到主面板」：冻结桌搭应用 + 回到控制台（面板模式）。
+     *
+     * 与 [EnterDesktop] 的区别：本事件**不按 Home**，因为紧接着要由悬浮面板拉起 MainActivity；
+     * 与 [EnterDesk] 的区别：不解冻、不启动桌搭应用。
+     *
+     * 语义上它就是「控制台 = 手机恢复正常（桌搭应用都冻结）」那把钥匙，
+     * 所以从控制台进桌面/桌搭、再用悬浮面板回来，状态始终收得住。
+     */
+    data object ReturnToConsole : ModeEvent("ReturnToConsole")
 
     /** 手机开机完成（`BOOT_COMPLETED`），语义等价于 [PowerOn]（按 `autoEnterDeskOnBoot`）。 */
     data object BootCompleted : ModeEvent("BootCompleted")

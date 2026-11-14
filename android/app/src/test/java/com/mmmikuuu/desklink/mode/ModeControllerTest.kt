@@ -556,6 +556,27 @@ class ModeControllerTest {
         assertEquals(listOf("home"), h.actions.calls.filter { it == "home" })
     }
 
+    /**
+     * 悬浮面板「回到主面板」：冻结桌搭应用 + 切回面板模式，且**不按 Home**
+     * （紧接着由悬浮面板自己拉起 MainActivity）。
+     */
+    @Test
+    fun returnToConsole_freezesAndSwitchesToPanel() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        assertTrue("前提：桌搭模式下应用是解冻的", h.packages.suspended.isEmpty())
+        h.packages.calls.clear()
+        h.actions.calls.clear()
+
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+        advanceUntilIdle()
+
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+        assertTrue("回控制台必须冻结桌搭应用", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("回控制台不按 Home（主面板由悬浮面板自己拉起）", h.actions.calls.none { it == "home" })
+    }
+
     /** 单包失败不影响其余包：故意让一个包失败，其余仍然成功。 */
     @Test
     fun row13_enterDesktop_singleFailureDoesNotBlockOthers() = runTest {

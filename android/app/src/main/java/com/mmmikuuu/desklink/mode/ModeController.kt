@@ -269,6 +269,7 @@ class ModeController(
                 ModeEvent.ToggleManualFreeze -> handleToggleManualFreeze(item.extras)
                 ModeEvent.EnterDesk -> enterDesk(item.extras, "用户点「桌搭模式」")
                 ModeEvent.EnterDesktop -> enterDesktop(item.extras, "用户点「桌面模式」")
+                ModeEvent.ReturnToConsole -> enterConsole(item.extras)
                 ModeEvent.BootCompleted -> handleBootCompleted(item.extras)
                 ModeEvent.OrientationChanged -> handleOrientationChanged()
             }
@@ -668,6 +669,17 @@ class ModeController(
      * - 结果：[UiMode.DESKTOP]。
      */
     private suspend fun enterDesktop(extras: List<String>, reason: String) {
+        // 第一步：先回系统桌面，再在后台冻结。
+        // 顺序反了（先冻结、后 Home）真机上会出现「旧应用还留在屏幕上、冻结命令跑了一两秒才回桌面」，
+        // 看起来像点了没反应（2026-11-14 用户反馈）。HOME 只是一条 input 命令，几十毫秒就能生效。
+        if (actions.goHome()) {
+            Log.i(TAG, "桌面模式：已先回到系统桌面，随后在后台冻结")
+        } else {
+            // 不是致命错误：Home 失败也照常冻结，用户自己按 Home 也一样
+            Log.w(TAG, "桌面模式：回到桌面失败（input keyevent 3 没有成功），继续执行冻结")
+            DebugBus.emit { DebugEvent.Error(TAG, "桌面模式：回到桌面失败（input keyevent 3）") }
+        }
+
         val settings = settingsProvider()
         arbiter.setManual(true)
         val outcome = arbiter.apply(deskPackages(settings, extras))
@@ -675,17 +687,22 @@ class ModeController(
         _state.update { it.copy(steps = steps, message = outcome.message) }
         logFailures("桌面模式冻结", steps)
         setUiMode(UiMode.DESKTOP, reason)
+    }
 
-        // 桌面模式的最后一步：回到系统桌面。
-        // 冻结之后桌搭应用都从屏幕上消失了，如果还停在 DeskLink 的控制台，
-        // 用户会以为「点了没反应」；按一下 HOME 才是真正的「打开桌面」。
-        if (actions.goHome()) {
-            Log.i(TAG, "桌面模式：已回到系统桌面")
-        } else {
-            // 不是致命错误：命令失败时界面已经显示冻结结果，用户也可以自己按 Home
-            Log.w(TAG, "桌面模式：回到桌面失败（input keyevent 3 没有成功），界面可能仍停在控制台")
-            DebugBus.emit { DebugEvent.Error(TAG, "桌面模式：回到桌面失败（input keyevent 3）") }
-        }
+    /**
+     * 悬浮面板「回到主面板」——冻结桌搭应用，并把模式记为 [UiMode.PANEL]。
+     *
+     * 不按 Home：调用方（[com.mmmikuuu.desklink.overlay.FloatingPanelView]）紧接着自己拉起 MainActivity。
+     * 冻结失败也照样切回 PANEL：控制台必须能打开，失败原因会显示在结果区 / 日志页。
+     */
+    private suspend fun enterConsole(extras: List<String>) {
+        val settings = settingsProvider()
+        arbiter.setManual(true)
+        val outcome = arbiter.apply(deskPackages(settings, extras))
+        val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
+        _state.update { it.copy(steps = steps, message = outcome.message) }
+        logFailures("回到控制台前冻结", steps)
+        setUiMode(UiMode.PANEL, "从悬浮面板回到主面板 → 冻结桌搭应用，回到控制台")
     }
 
     /**
