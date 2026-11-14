@@ -152,7 +152,7 @@ class WakeController(
         }
         val readyPort = settings.readyPort
         if (readyPort !in 1..65535) {
-            fail("就绪端口「$readyPort」不合法：必须是 1–65535（默认 3389）", null, session)
+            fail("就绪端口「$readyPort」不合法：必须是 1–65535（本机那台电脑建议填 445）", null, session)
             return
         }
 
