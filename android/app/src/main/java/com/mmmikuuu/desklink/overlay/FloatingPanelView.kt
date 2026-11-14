@@ -188,10 +188,10 @@ class FloatingPanelView(
                         requestClose("点「桌面 / 桌搭切换」")
                     },
                     onOpenSettings = {
-                        // 设置页是任务 12 的事：现在只给一句中文提示，不假装能跳转
+                        // 任务 12 起设置页已经存在，但真页面从主面板进（悬浮面板不抢焦点、不弹 Activity）
                         Toast.makeText(
                             ctx,
-                            ctx.getString(R.string.control_settings_coming_soon),
+                            ctx.getString(R.string.control_settings_panel_hint),
                             Toast.LENGTH_SHORT
                         ).show()
                         requestClose("点「设置」")

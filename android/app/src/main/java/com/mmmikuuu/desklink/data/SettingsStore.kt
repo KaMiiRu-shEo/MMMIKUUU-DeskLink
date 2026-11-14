@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -43,7 +44,16 @@ import java.util.concurrent.atomic.AtomicLong
  * 界面只允许读 [settings] 这个 StateFlow，不许在 Composable 里直接碰 DataStore。
  */
 class SettingsStore(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    /**
+     * 落盘用的应用级协程作用域（任务 12）。
+     *
+     * 为什么必须由 Store 自己持有：设置页每个输入框都会调 [submit]，防抖窗口 500ms。
+     * 如果这个协程挂在 Activity 的 lifecycleScope 上，用户改完立刻退出设置页（或转屏）
+     * 就会被取消，改动不会落盘 —— 这正是任务 12 常见问题里写的「改完过一会又变回去」。
+     * 生产环境的单例版本由 [build] 传入 DataStore 自己的 IO 作用域；测试可以注入假作用域。
+     */
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) {
 
     /** 内部持有的当前配置；界面通过 [settings] 只读订阅。 */
@@ -60,6 +70,58 @@ class SettingsStore(
     private val saveSerial = AtomicLong(0L)
 
     /**
+     * 磁盘上的配置是否已经读过一次。
+     *
+     * 设置页 / 应用选择器 / 日志页首次进入时用它决定「要不要先 load()」：
+     * 已经读过就**绝不再读**，否则会把刚改、还在 500ms 防抖窗口里的值冲掉。
+     */
+    @Volatile
+    var hasLoadedFromDisk: Boolean = false
+        private set
+
+    private val _saveState = MutableStateFlow<SaveState>(SaveState.Idle)
+
+    /**
+     * 最近一次保存的状态，设置页底部据此显示「正在保存… / 已保存 HH:mm:ss / 保存失败」。
+     *
+     * 状态只反映 [submit]（界面改动的唯一出口）的进度，[save] 的直接调用不参与。
+     */
+    val saveState: StateFlow<SaveState> = _saveState.asStateFlow()
+
+    /**
+     * 设置页 / 应用选择器改配置的唯一入口（任务 12 硬性要求 1）。
+     *
+     * 语义：
+     * 1. **应用级协程**里等 500ms，期间又有新改动就把这次丢掉 —— 手速再快也只写最后一次；
+     * 2. 等待与写入都不受界面生命周期影响，退回主面板 / 转屏 / 锁屏都不会丢改动；
+     * 3. 落盘失败不会崩：错误已经写进 Log.e 与 [RingLog]，界面读 [saveState] 显示红字。
+     *
+     * 注意：这里**不**直接改 [settings]。内存里的值只在真正落盘成功后更新，
+     * 保证「界面看到的配置 = 磁盘上的配置」这条契约不被破坏（见本类顶部规则 2）。
+     */
+    fun submit(settings: AppSettings) {
+        _saveState.value = SaveState.Saving
+        appScope.launch {
+            val outcome = try {
+                saveDebouncedInternal(settings)
+            } catch (e: Exception) {
+                logError("提交配置时发生异常，本次改动没有落盘。原因：${e.message}", e)
+                DebounceOutcome.FAILED
+            }
+            when (outcome) {
+                DebounceOutcome.SAVED ->
+                    _saveState.value = SaveState.Saved(System.currentTimeMillis())
+
+                // 被更新的请求取代：由那次请求负责收尾，这里不动状态，界面继续显示「正在保存…」
+                DebounceOutcome.SUPERSEDED -> Unit
+
+                DebounceOutcome.FAILED ->
+                    _saveState.value = SaveState.Failed("保存失败：原因已记入日志页")
+            }
+        }
+    }
+
+    /**
      * 从磁盘读取配置，并把结果同步到 [settings]。
      *
      * 任何异常都不会抛出：读不出来就是全默认值 + 错误日志。
@@ -67,6 +129,9 @@ class SettingsStore(
     suspend fun load(): AppSettings = withContext(Dispatchers.IO) {
         val result = readFromDisk()
         _settings.value = result
+        // 之后再进设置页 / 应用选择器就不必重复读盘，免得把防抖窗口里的改动冲掉
+        hasLoadedFromDisk = true
+        applyRingLogConfig(result)
         result
     }
 
@@ -87,16 +152,26 @@ class SettingsStore(
      *
      * @return true 表示这次请求真的写入了；false 表示被更新的请求取代或被拒绝。
      */
-    suspend fun saveDebounced(settings: AppSettings): Boolean {
+    suspend fun saveDebounced(settings: AppSettings): Boolean =
+        saveDebouncedInternal(settings) == DebounceOutcome.SAVED
+
+    /**
+     * [saveDebounced] 的完整版：把「被取代」和「写失败」区分开。
+     *
+     * 界面要显示三种状态（保存中 / 已保存 / 保存失败），只靠 Boolean 分不清
+     * 「这次被新请求取代（不算失败）」和「真的写失败了」。对外仍然保留 Boolean 版本，
+     * 是为了不破坏任务 04 已交付的 API 与既有单测。
+     */
+    private suspend fun saveDebouncedInternal(settings: AppSettings): DebounceOutcome {
         val mySerial = saveSerial.incrementAndGet()
         // 防抖窗口：这 500ms 是虚拟等待，不占 CPU，也不阻塞 IO 线程池
         delay(SAVE_DEBOUNCE_MS)
         if (mySerial != saveSerial.get()) {
             // 已经有更晚的保存请求排上了，本次丢弃，保证「松手那一次」才是最终值
             Log.d(TAG, "保存请求已被更新的请求取代，本次跳过落盘")
-            return false
+            return DebounceOutcome.SUPERSEDED
         }
-        return save(settings)
+        return if (save(settings)) DebounceOutcome.SAVED else DebounceOutcome.FAILED
     }
 
     // ------------------------------------------------------------------
@@ -234,7 +309,65 @@ class SettingsStore(
 
         // 落盘成功后才更新内存里的值，保证 StateFlow 与磁盘一致
         _settings.value = prepared
+        applyRingLogConfig(prepared)
+        // 日志页要能看到「本次操作记录」：每次真正落盘留一条，含改了什么
+        RingLog.info(TAG, "配置已保存：" + describeChange(prepared))
         return true
+    }
+
+    /**
+     * 一句话说明这次写盘改了什么，写进 [RingLog] 给日志页看。
+     *
+     * 只挑「人一眼能看出区别」的字段比较，不把整份 JSON 塞进日志
+     * （300 条的环形缓冲，一条日志几十行会把别的记录挤没）。
+     */
+    private fun describeChange(updated: AppSettings): String {
+        val before = _settings.value
+        val changes = ArrayList<String>()
+        if (before.pcHost != updated.pcHost) changes += "PC 地址=" + updated.pcHost.ifBlank { "（空）" }
+        if (before.pcWsPort != updated.pcWsPort) changes += "WS 端口=" + updated.pcWsPort
+        if (before.authToken != updated.authToken) {
+            changes += "token=" + if (updated.authToken.isEmpty()) "（空）" else "已设置"
+        }
+        if (before.readyPort != updated.readyPort) changes += "就绪端口=" + updated.readyPort
+        if (before.wolMac != updated.wolMac) changes += "MAC=" + updated.wolMac.ifBlank { "（空）" }
+        if (before.wolBroadcast != updated.wolBroadcast) {
+            changes += "广播=" + updated.wolBroadcast.ifBlank { "（空）" }
+        }
+        if (before.deskSetup != updated.deskSetup) {
+            val foreground = updated.deskSetup.foregroundApp ?: "（空）"
+            changes += "桌搭：前台=" + foreground + "，后台 " + updated.deskSetup.backgroundApps.size + " 个"
+        }
+        if (before.gridSizeDp != updated.gridSizeDp) changes += "网格=" + updated.gridSizeDp + "dp"
+        if (before.logBufferSize != updated.logBufferSize) changes += "日志条数=" + updated.logBufferSize
+        if (before.autoEnterDeskOnBoot != updated.autoEnterDeskOnBoot) {
+            changes += "开机进桌搭=" + updated.autoEnterDeskOnBoot
+        }
+        if (before.autoExitDeskOnShutdown != updated.autoExitDeskOnShutdown) {
+            changes += "关机退桌搭=" + updated.autoExitDeskOnShutdown
+        }
+        if (before.enterDeskAfterManualWake != updated.enterDeskAfterManualWake) {
+            changes += "唤醒进桌搭=" + updated.enterDeskAfterManualWake
+        }
+        if (before.autoShowPanelOnScreenOn != updated.autoShowPanelOnScreenOn) {
+            changes += "亮屏弹面板=" + updated.autoShowPanelOnScreenOn
+        }
+        if (before.transition != updated.transition) changes += "过渡动画已更新"
+        if (before.debug != updated.debug) changes += "Debug 设置已更新（总开关=" + updated.debug.enabled + "）"
+        if (changes.isEmpty()) return "配置已保存（内容无变化）"
+        return changes.joinToString("；")
+    }
+
+    /**
+     * 把「日志缓冲条数」与 Debug「详细日志」同步给 [RingLog]。
+     *
+     * 只在这里算一次，其他地方不许再写 300 / 1000 这种字面量。
+     */
+    private fun applyRingLogConfig(settings: AppSettings) {
+        RingLog.configure(
+            logBufferSize = settings.logBufferSize,
+            verboseLog = settings.debug.enabled && settings.debug.verboseLog
+        )
     }
 
     /**
@@ -298,6 +431,8 @@ class SettingsStore(
      */
     private fun logError(message: String, error: Throwable? = null) {
         Log.e(TAG, message, error)
+        // 任务 12 起同步一份到内存环形日志：日志页能直接看到，不用再连电脑看 logcat
+        RingLog.error(TAG, message)
     }
 
     companion object {
@@ -367,7 +502,45 @@ class SettingsStore(
                 // 我们的读取逻辑会兜住并保留原文件，而不是被 DataStore 直接清空
                 context.preferencesDataStoreFile(DATA_STORE_FILE)
             }
-            return SettingsStore(dataStore)
+            // DataStore 的写入与 submit 的防抖共用这个 IO 作用域：界面销毁也不会取消
+            return SettingsStore(dataStore, scope)
         }
     }
+}
+
+/**
+ * 一次保存请求的最终结果（[SettingsStore.saveDebouncedInternal] 用）。
+ *
+ * 为什么要区分「被取代」和「失败」：设置页连续输入时会刻意让前面的请求作废，
+ * 那不该显示成「保存失败」，否则用户每敲一个字都会看到一次红字。
+ */
+private enum class DebounceOutcome {
+    /** 真的写进磁盘了。 */
+    SAVED,
+
+    /** 防抖窗口里来了更新的请求，本次按设计丢弃。 */
+    SUPERSEDED,
+
+    /** 写失败（版本过高、序列化失败、磁盘异常等），原因已写进 Log.e 与 RingLog。 */
+    FAILED
+}
+
+/**
+ * 设置页底部显示的保存状态。
+ *
+ * 只读 [SettingsStore.saveState]；界面不自己猜「有没有存上」。
+ */
+sealed class SaveState {
+
+    /** 还没有改过任何东西。 */
+    object Idle : SaveState()
+
+    /** 改动了，正在 500ms 防抖窗口或落盘中。 */
+    object Saving : SaveState()
+
+    /** 已落盘；[at] 是落盘完成的时刻，用来显示「已保存 18:45:05」。 */
+    data class Saved(val at: Long) : SaveState()
+
+    /** 落盘失败；[reason] 是给用户看的中文原因（细节在日志页）。 */
+    data class Failed(val reason: String) : SaveState()
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
+import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
 
@@ -391,6 +392,7 @@ class PackageRepo(
             val startResult = runner(listOf(startCommand)).firstOrNull()
             if (startResult != null && startResult.success && !looksLikeAmError(startResult.stdout)) {
                 Log.i(TAG, "启动 $pkg 成功：$component（第一级 resolve-activity）")
+                RingLog.info(TAG, "launch $pkg：成功（$component）")
                 emitFreezeAction(pkg, ACTION_LAUNCH, success = true)
                 return LaunchResult(
                     pkg = pkg,
@@ -414,6 +416,7 @@ class PackageRepo(
             monkeyResult.stdout.contains("Events injected", ignoreCase = true)
         if (monkeyOk) {
             Log.i(TAG, "启动 $pkg 成功：monkey 回退（第一级失败原因：$lastFailure）")
+            RingLog.info(TAG, "launch $pkg：成功（monkey 回退）")
             emitFreezeAction(pkg, ACTION_LAUNCH, success = true)
             return LaunchResult(
                 pkg = pkg,
@@ -427,6 +430,7 @@ class PackageRepo(
         val monkeyFailure = "monkey 回退也失败：${describeShellFailure(monkeyResult)}"
         val reason = "$lastFailure；$monkeyFailure"
         Log.e(TAG, "启动 $pkg 失败：$reason")
+        RingLog.error(TAG, "launch $pkg：失败（$reason）")
         return launchFailed(pkg, reason)
     }
 
@@ -496,10 +500,15 @@ class PackageRepo(
         } else {
             "失败（${result.reason.orEmpty()}）"
         }
+        val line = "$action ${result.pkg}：$text"
+        // 任务 12 起同步一份到 RingLog：日志页能直接看到「点一次桌面模式冻结了哪几个包」，
+        // 不用连电脑看 logcat。
         if (result.success) {
-            Log.i(TAG, "$action ${result.pkg}：$text")
+            Log.i(TAG, line)
+            RingLog.info(TAG, line)
         } else {
-            Log.e(TAG, "$action ${result.pkg}：$text")
+            Log.e(TAG, line)
+            RingLog.error(TAG, line)
         }
     }
 

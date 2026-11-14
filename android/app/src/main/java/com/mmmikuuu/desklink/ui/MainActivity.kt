@@ -1,6 +1,7 @@
 package com.mmmikuuu.desklink.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -217,12 +218,12 @@ class MainActivity : ComponentActivity() {
             // 按钮只把「用户点了什么」翻译成事件，真正的动作用状态机串行执行
             onWake = { modeController.dispatch(ModeEvent.WakeClicked) },
             onToggleDesk = { modeController.dispatch(ModeEvent.ToggleManualFreeze) },
-            // 设置页与日志页是任务 12 的范围，本任务只给一句中文提示占位
+            // 任务 12：设置页 / 日志页已经是真页面，这里直接跳转（占位提示已删除）
             onOpenSettings = {
-                Toast.makeText(context, R.string.control_settings_coming_soon, Toast.LENGTH_SHORT).show()
+                startActivity(Intent(context, SettingsActivity::class.java))
             },
             onOpenLogs = {
-                Toast.makeText(context, R.string.main_logs_coming_soon, Toast.LENGTH_SHORT).show()
+                startActivity(Intent(context, LogActivity::class.java))
             },
             // 安全绳：不排队，先打断当前动作，再清 auto/manual 并无条件解冻
             onEmergency = { modeController.emergencyUnsuspend() },

@@ -202,7 +202,6 @@
     <string name="control_toggle_desk">桌面 / 桌搭切换</string>
     <string name="control_toggle_desk_hint">点一下在「桌面模式（冻结桌搭应用）」与「桌搭模式（解冻并按顺序启动）」之间切换。</string>
     <string name="control_settings">设置</string>
-    <string name="control_settings_coming_soon">设置页在后续版本提供</string>
     <string name="control_compact_hint">点面板外或 10 秒没有操作，面板会自动收起。</string>
 
     <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
@@ -233,8 +232,148 @@
 
     <!-- 底部入口：设置复用 control_settings；日志是任务 12 的事 -->
     <string name="main_entry_logs">日志</string>
-    <string name="main_logs_coming_soon">日志页在后续版本提供</string>
 
     <!-- 底部版本号（debug 构建连点 5 次触发任务 09 的悬浮窗泄漏自检） -->
     <string name="main_version_footer">MMMIKUUU %1$s</string>
+    <!-- ============ 任务 12：设置页 ============ -->
+    <string name="settings_title">设置</string>
+    <string name="settings_loading">正在读取已保存的配置…</string>
+
+    <!-- 八个分组 -->
+    <string name="settings_group_connection">连接</string>
+    <string name="settings_group_wake">唤醒</string>
+    <string name="settings_group_desk">桌搭</string>
+    <string name="settings_group_link">联动</string>
+    <string name="settings_group_overlay">悬浮窗几何</string>
+    <string name="settings_group_log">日志</string>
+    <string name="settings_group_reserved">预留</string>
+    <string name="settings_group_debug">Debug</string>
+
+    <!-- 连接 -->
+    <string name="settings_label_pc_host">PC 地址</string>
+    <string name="settings_label_ws_port">WS 端口</string>
+    <string name="settings_label_token">token</string>
+
+    <!-- 唤醒 -->
+    <string name="settings_label_wol_mac">唤醒 MAC</string>
+    <string name="settings_label_wol_broadcast">广播地址</string>
+    <string name="settings_label_ready_port">就绪端口</string>
+
+    <!-- 桌搭 -->
+    <string name="settings_label_foreground">前台应用</string>
+    <string name="settings_label_background">后台应用</string>
+    <string name="settings_label_transition">过渡动画</string>
+    <string name="settings_label_transition_title">标题</string>
+    <string name="settings_label_transition_subtitle">副标题</string>
+    <string name="settings_label_transition_effect">动效</string>
+    <string name="settings_label_transition_duration">关机动画时长（毫秒）</string>
+    <string name="settings_label_transition_image">背景图</string>
+    <string name="settings_transition_image_none">未设置</string>
+    <string name="settings_transition_image_note">图片导入在任务 13 提供；本页只显示当前值。</string>
+
+    <!-- 联动 -->
+    <string name="settings_switch_auto_enter">开机自动进入桌搭</string>
+    <string name="settings_switch_auto_enter_note">电脑开机（power.on）时自动解冻并启动桌搭应用。</string>
+    <string name="settings_switch_auto_exit">关机自动退出桌搭</string>
+    <string name="settings_switch_auto_exit_note">电脑关机（power.off）时自动冻结桌搭应用并回面板。</string>
+    <string name="settings_switch_manual_wake">手动唤醒后进入桌搭</string>
+    <string name="settings_switch_manual_wake_note">点「开机」等到电脑就绪之后，自动进入桌搭模式。</string>
+    <string name="settings_switch_screen_on">亮屏自动显示面板</string>
+    <string name="settings_switch_screen_on_note">电脑离线时亮屏自动把面板叫出来（2 分钟冷却）。</string>
+
+    <!-- 悬浮窗几何 / 日志 -->
+    <string name="settings_label_grid">网格大小（dp）</string>
+    <string name="settings_hint_grid">吸附对齐用的网格，4–48 dp。</string>
+    <string name="settings_label_log_buffer">日志缓冲条数</string>
+    <string name="settings_hint_log_buffer">50–2000 条；改完立即生效，内存环形日志按这个条数保留。</string>
+    <string name="settings_open_log_page">打开日志页</string>
+    <string name="settings_open_log_page_value">查看 / 复制 / 导出</string>
+    <string name="settings_open_log_page_note">只读内存环形日志，导出是唯一落地途径。</string>
+
+    <!-- 输入提示与行内校验（红字在 SettingsInput.kt，与这里逐字一致） -->
+    <string name="settings_hint_pc_host">电脑的局域网 IP，例如 192.168.1.2；留空表示还没配置。</string>
+    <string name="settings_hint_port">1–65535，默认 8765。</string>
+    <string name="settings_hint_token">与电脑端 config.json 里的 token 一致；留空表示电脑端没开鉴权。</string>
+    <string name="settings_hint_mac">支持 AA:BB:CC:DD:EE:FF / AA-BB-CC-DD-EE-FF / AABBCCDDEEFF，失焦后统一成冒号大写。</string>
+    <string name="settings_hint_mac_saved">将保存为：%1$s</string>
+    <string name="settings_hint_broadcast">子网广播地址，例如 192.168.1.255。</string>
+    <string name="settings_hint_ready_port">唤醒后探测这个端口判断电脑是否就绪；本机电脑要用 445。</string>
+    <string name="settings_hint_foreground">桌搭模式只显示这一个（单选）。</string>
+    <string name="settings_hint_background">可以多个（多选），按勾选顺序启动。</string>
+    <string name="settings_hint_transition_duration">0–60000 毫秒；关机动画播多久后自动关闭。</string>
+
+    <!-- 预留项：不许为它们新增数据模型字段（FEASIBILITY.md F-17） -->
+    <string name="settings_reserved_badge">预留，暂不生效</string>
+    <string name="settings_reserved_perf_interval">perf 推送间隔</string>
+    <string name="settings_reserved_perf_interval_value">1500 ms</string>
+    <string name="settings_reserved_perf_list">性能悬浮窗列表</string>
+    <string name="settings_reserved_perf_list_value">空</string>
+    <string name="settings_reserved_note">这两项首版没有对应数据字段（FEASIBILITY.md F-17），改动不会保存，等 P8 接入性能悬浮窗时再补字段与迁移。</string>
+
+    <!-- Debug 分组：只有版本号连点 7 次解锁后才出现 -->
+    <string name="settings_debug_unlocked_badge">开发者选项</string>
+    <string name="settings_debug_master">Debug 模式（总开关）</string>
+    <string name="settings_debug_master_note">默认关闭。打开后下面的调试子项才可见；关掉后子项全部失效（§17.5）。</string>
+    <string name="settings_debug_children_hidden">总开关关闭时，6 个调试子项不显示，也不生效。</string>
+    <string name="settings_debug_verbose">详细日志</string>
+    <string name="settings_debug_verbose_note">环形日志容量扩到 1000 条，记录更多模块级事件。</string>
+    <string name="settings_debug_overlay">状态浮层</string>
+    <string name="settings_debug_overlay_note">屏幕角落显示 UiMode / PcState / 冻结判定（任务 14 实现）。</string>
+    <string name="settings_debug_mock_perf">模拟 perf 数据</string>
+    <string name="settings_debug_mock_perf_note">本地生成随机指标，灌进预留的性能悬浮窗（任务 14 实现）。</string>
+    <string name="settings_debug_mock_state">覆盖 PC 状态</string>
+    <string name="settings_debug_mock_state_note">绕过真实连接，强制指定电脑状态。</string>
+    <string name="settings_debug_skip_wol">跳过 WOL 轮询</string>
+    <string name="settings_debug_skip_wol_note">点「开机」不发唤醒包、不探测，直接判定成功。</string>
+    <string name="settings_debug_ws_raw">记录 WS 原始消息</string>
+    <string name="settings_debug_ws_raw_note">把收发的 JSON 原文记进调试事件（任务 14 使用）。</string>
+
+    <!-- 保存状态与版本号 -->
+    <string name="settings_save_saving">正在保存…</string>
+    <string name="settings_save_saved">已保存 %1$s</string>
+    <string name="settings_version_footer">MMMIKUUU %1$s · 连点 7 次解锁开发者选项</string>
+    <string name="settings_unlocked_tag">开发者选项已解锁（本次运行有效）</string>
+    <string name="settings_unlock_hint">再点 %1$d 次解锁开发者选项</string>
+    <string name="settings_unlock_success">开发者选项已解锁</string>
+
+    <!-- ============ 任务 12：应用选择器 ============ -->
+    <string name="picker_title">选择桌搭应用</string>
+    <string name="picker_tab_foreground">前台（单选）</string>
+    <string name="picker_tab_background">后台（多选）</string>
+    <string name="picker_note_foreground">前台只有一个：点新的会替换旧的，再点一次取消选择。</string>
+    <string name="picker_note_background">后台可以多选；勾选顺序就是桌搭模式的启动顺序。</string>
+    <string name="picker_search_hint">搜索应用名或包名</string>
+    <string name="picker_stats">第三方应用 %1$d 个 / 全部已装 %2$d 个</string>
+    <string name="picker_selected_count">已选 %1$d 个</string>
+    <string name="picker_saving">正在保存…</string>
+    <string name="picker_save_failed">保存失败，原因见日志页</string>
+    <string name="picker_saved_auto">每次勾选都会立即保存，按返回即可</string>
+    <string name="picker_loading">正在读取已安装应用…</string>
+    <string name="picker_empty">没有匹配的第三方应用</string>
+    <string name="picker_protected_title">保护名单（灰色不可选）</string>
+    <string name="picker_protected_note">桌面、系统 UI、本 App 自身永远不允许冻结；它们本来就不在可选列表里，这里单独列出确认。</string>
+    <string name="picker_protected_tag">受保护</string>
+
+    <!-- ============ 任务 12：日志页 ============ -->
+    <string name="log_title">运行日志</string>
+    <string name="log_count">当前 %1$d 条 / 最多 %2$d 条（仅内存）</string>
+    <string name="log_note">只读内存环形缓冲，不读文件；导出是唯一的落地途径。</string>
+    <string name="log_copy">复制</string>
+    <string name="log_clear">清空</string>
+    <string name="log_export">导出</string>
+    <string name="log_export_hint">导出的是当前筛选结果：%1$d 条（时间升序，UTF-8 文本）。</string>
+    <string name="log_empty">还没有日志</string>
+    <string name="log_cleared">已清空</string>
+    <string name="log_copied">已复制 %1$d 条到剪贴板</string>
+    <string name="log_copy_failed">复制失败：%1$s</string>
+    <string name="log_clear_confirm_title">清空日志</string>
+    <string name="log_clear_confirm_text">日志只在内存里，清空后无法恢复。确定清空吗？</string>
+    <string name="log_clear_confirm_ok">清空</string>
+    <string name="log_clear_confirm_cancel">取消</string>
+    <string name="log_export_success">已导出 %1$d 条到 %2$s</string>
+    <string name="log_export_failed">导出失败：%1$s</string>
+    <string name="log_export_cancelled">已取消导出</string>
+
+    <!-- 悬浮面板里的设置入口：真页面已在主面板可用，这里改成实话 -->
+    <string name="control_settings_panel_hint">请回主面板点「设置」</string>
 </resources>

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 网络通信：本任务只声明，后续 WebSocket / HTTP 使用 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -18,8 +19,18 @@
     <!-- 开机自启：本任务只声明，不注册任何广播接收器 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- 应用清单查询：后续设置页选择应用使用，本任务不查询任何应用 -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!--
+        应用清单查询（任务 12 起真正使用）：桌搭应用选择器要列出全部已装第三方应用，
+        再按 FLAG_SYSTEM 过滤掉系统应用。没有这个权限，Android 11+ 只能看到自己声明的包。
+
+        tools:ignore="QueryAllPackagesPermission" 是**有意的**（台账第 64 条）：
+        - 这个 App 只在局域网内自用/侧载，不上架 Google Play，QUERY_ALL_PACKAGES 的商店审核约束不适用；
+        - 用 <queries> 白名单无法满足「让用户在列表里挑任意第三方应用」，只能声明全量查询；
+        - 不删权限、不改成白名单，只把这条 lint error 标记为已知。
+    -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <!--
         android:usesCleartextTraffic="true" 是**必须**的：
@@ -42,6 +53,33 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            任务 12：设置页。所有可调项集中在这里，改完立即生效并落盘。
+            exported=false：只能从本应用内部进入（主面板 / 悬浮面板）。
+        -->
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!--
+            任务 12：桌搭应用选择器。前台单选 / 后台多选，返回即存。
+        -->
+        <activity
+            android:name=".ui.AppPickerActivity"
+            android:exported="false"
+            android:label="@string/picker_title"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!--
+            任务 12：日志页。只读内存环形日志；导出走 ACTION_CREATE_DOCUMENT。
+        -->
+        <activity
+            android:name=".ui.LogActivity"
+            android:exported="false"
+            android:label="@string/log_title" />
 
         <!--
             全应用唯一的前台服务：维持与电脑的 WS 连接（任务 05）。

@@ -1,0 +1,359 @@
+package com.mmmikuuu.desklink.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mmmikuuu.desklink.R
+import com.mmmikuuu.desklink.data.LogEntry
+import com.mmmikuuu.desklink.data.LogLevel
+import com.mmmikuuu.desklink.data.RingLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 运行日志页（任务 12 第 4 条）。
+ *
+ * 硬性约束（不许违反）：
+ * 1. **只读内存**：数据来源只有 RingLog.entries，本页不打开任何文件、不读 DataStore；
+ * 2. **导出是唯一落地途径**：ACTION_CREATE_DOCUMENT 让用户自己选保存位置，
+ *    写的是 UTF-8 文本（带 BOM，Windows 记事本打开中文不乱码）；
+ * 3. 过滤 / 复制 / 清空都在内存里完成，清空后不可恢复（有二次确认）。
+ */
+class LogActivity : ComponentActivity() {
+
+    /** 导出写盘用的协程作用域：与界面生命周期解耦，退出页面也能写完。 */
+    private val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 界面底部的状态提示（已复制 / 已导出 / 失败原因），不用 Toast 刷屏。 */
+    private var statusText by mutableStateOf<String?>(null)
+
+    /** 上面那行提示是不是「失败」：失败用红字，成功用绿字。 */
+    private var statusIsError by mutableStateOf(false)
+
+    /** 点「导出」那一刻的筛选结果；用户选完保存位置后按这份写盘。 */
+    private var pendingExport: List<LogEntry> = emptyList()
+
+    /**
+     * SAF 建文档选择器：type 必须是 text/plain，文件名在 launch 时带 .txt。
+     *
+     * Android 11+ 不需要任何存储权限，这里也不申请 WRITE_EXTERNAL_STORAGE。
+     */
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? -> onExportTargetPicked(uri) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = lightColorScheme()) {
+                LogScreen()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        exportScope.cancel()
+        super.onDestroy()
+    }
+
+    /**
+     * 页面主体。
+     *
+     * 注意：这里订阅的是 RingLog.entries —— 一个内存里的 StateFlow，
+     * 任何模块写日志都会立刻反映到列表上，不需要下拉刷新。
+     */
+    @Composable
+    private fun LogScreen() {
+        val entries by RingLog.entries.collectAsState()
+        var filter by remember { mutableStateOf(LogFilter.ALL) }
+        var showClearConfirm by remember { mutableStateOf(false) }
+
+        val filtered = remember(entries, filter) { filterLogEntries(entries, filter) }
+        val capacity = RingLog.currentCapacity
+
+        Surface(modifier = Modifier.fillMaxSize(), color = PAGE_BG) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ScreenTopBar(
+                    title = stringResource(R.string.log_title),
+                    onBack = { finish() }
+                )
+
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    // 级别筛选：全部 / 信息 / 警告 / 错误
+                    ChipRow(
+                        options = LogFilter.entries.map { it.label to it.label },
+                        selectedValue = filter.label,
+                        onSelect = { value ->
+                            filter = LogFilter.entries.firstOrNull { it.label == value } ?: LogFilter.ALL
+                        }
+                    )
+                    Text(
+                        text = stringResource(R.string.log_count, entries.size, capacity),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TEXT_MUTED
+                    )
+                    NoteText(text = stringResource(R.string.log_note))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { copyToClipboard(filtered) },
+                            modifier = Modifier.weight(1f),
+                            enabled = filtered.isNotEmpty()
+                        ) {
+                            Text(text = stringResource(R.string.log_copy), fontSize = 14.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showClearConfirm = true },
+                            modifier = Modifier.weight(1f),
+                            enabled = entries.isNotEmpty()
+                        ) {
+                            Text(text = stringResource(R.string.log_clear), fontSize = 14.sp)
+                        }
+                        Button(
+                            onClick = { startExport(filtered) },
+                            modifier = Modifier.weight(1f),
+                            enabled = filtered.isNotEmpty()
+                        ) {
+                            Text(text = stringResource(R.string.log_export), fontSize = 14.sp)
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.log_export_hint, filtered.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TEXT_MUTED,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    val status = statusText
+                    if (status != null) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (statusIsError) ERROR_RED else SUCCESS_GREEN,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(text = stringResource(R.string.log_empty), color = TEXT_MUTED)
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        // 不加 key：日志允许出现完全相同的两条（同一毫秒同一模块），
+                        // 用 key 反而会撞车崩掉；列表只在内存里，条数上限 2000，直接按位置复用即可
+                        items(items = filtered) { entry -> LogRow(entry) }
+                    }
+                }
+            }
+        }
+
+        if (showClearConfirm) {
+            AlertDialog(
+                onDismissRequest = { showClearConfirm = false },
+                title = { Text(text = stringResource(R.string.log_clear_confirm_title)) },
+                text = { Text(text = stringResource(R.string.log_clear_confirm_text)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            RingLog.clear()
+                            showClearConfirm = false
+                            statusIsError = false
+                            statusText = getString(R.string.log_cleared)
+                        }
+                    ) {
+                        Text(text = stringResource(R.string.log_clear_confirm_ok), color = ERROR_RED)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearConfirm = false }) {
+                        Text(text = stringResource(R.string.log_clear_confirm_cancel))
+                    }
+                }
+            )
+        }
+    }
+
+    /** 一行日志：级别 + 时间 + 模块 + 正文。 */
+    @Composable
+    private fun LogRow(entry: LogEntry) {
+        val levelColor = when (entry.level) {
+            LogLevel.INFO -> INFO_BLUE
+            LogLevel.WARN -> WARN_AMBER
+            LogLevel.ERROR -> ERROR_RED
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = entry.level.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = levelColor
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = formatLogTimestamp(entry.ts),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TEXT_MUTED,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = entry.module,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TEXT_MUTED
+                )
+            }
+            Text(
+                text = entry.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = TEXT_MAIN
+            )
+        }
+    }
+
+    /** 复制当前筛选结果到剪贴板（只复制行，不带导出文件的表头）。 */
+    private fun copyToClipboard(entries: List<LogEntry>) {
+        if (entries.isEmpty()) return
+        val text = entries.joinToString("\n") { line -> formatLogLine(line) }
+        try {
+            val clipboard = getSystemService(ClipboardManager::class.java)
+            clipboard.setPrimaryClip(ClipData.newPlainText("DeskLink 日志", text))
+            statusIsError = false
+            statusText = getString(R.string.log_copied, entries.size)
+        } catch (e: Exception) {
+            statusIsError = true
+            statusText = getString(R.string.log_copy_failed, e.message ?: "未知原因")
+        }
+    }
+
+    /** 点「导出」：先记住当前筛选结果，再拉起系统保存对话框。 */
+    private fun startExport(entries: List<LogEntry>) {
+        pendingExport = entries
+        statusText = null
+        try {
+            createDocumentLauncher.launch(defaultLogFileName())
+        } catch (e: Exception) {
+            // 极少数机型没有 DocumentsUI：明确告诉用户，不静默失败
+            statusIsError = true
+            statusText = getString(R.string.log_export_failed, e.message ?: "无法打开保存对话框")
+        }
+    }
+
+    /**
+     * 用户在系统对话框里选好位置（或取消）之后被调用。
+     *
+     * 写盘在 IO 线程；成功后把「已导出 N 条」显示在界面上，同时往 RingLog 记一条，
+     * 方便下次导出时也能看到这件事发生过。
+     */
+    private fun onExportTargetPicked(uri: Uri?) {
+        if (uri == null) {
+            statusIsError = false
+            statusText = getString(R.string.log_export_cancelled)
+            return
+        }
+        val entries = pendingExport
+        exportScope.launch {
+            var error: String? = null
+            try {
+                val bytes = exportLogText(entries).toByteArray(Charsets.UTF_8)
+                val stream = try {
+                    contentResolver.openOutputStream(uri, "wt")
+                } catch (e: Exception) {
+                    // 个别 DocumentsProvider 不认 wt，退回 w
+                    contentResolver.openOutputStream(uri, "w")
+                } ?: throw IllegalStateException("无法打开输出流")
+                stream.use { output ->
+                    // UTF-8 BOM：Windows 记事本靠它识别编码，否则中文可能显示成乱码
+                    output.write(UTF8_BOM)
+                    output.write(bytes)
+                    output.flush()
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "未知原因"
+            }
+
+            if (error == null) {
+                RingLog.info(TAG, "已导出 " + entries.size + " 条日志到 " + uri.lastPathSegment)
+            } else {
+                RingLog.error(TAG, "导出日志失败：" + error)
+            }
+
+            withContext(Dispatchers.Main) {
+                statusIsError = error != null
+                statusText = if (error == null) {
+                    getString(R.string.log_export_success, entries.size, uri.lastPathSegment ?: "文件")
+                } else {
+                    getString(R.string.log_export_failed, error)
+                }
+            }
+        }
+    }
+
+    companion object {
+
+        /** 日志 tag：adb logcat -s LogActivity。 */
+        const val TAG: String = "LogActivity"
+
+        /** UTF-8 的 BOM 头（EF BB BF）。 */
+        private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+
+        /** 「信息」级别用的蓝色。 */
+        private val INFO_BLUE = Color(0xFF175CD3)
+    }
+}
+
+/** 成功绿（与设置页保持一致）。 */
+private val SUCCESS_GREEN = Color(0xFF166534)
