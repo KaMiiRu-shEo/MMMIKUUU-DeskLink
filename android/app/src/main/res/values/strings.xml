@@ -196,6 +196,6 @@
 
     <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
     <string name="overlay_selftest_started">开始悬浮窗泄漏自检：show/hide %1$d 次</string>
-    <string name="overlay_selftest_finished">悬浮窗自检完成：内存抖动 %1$d MB（阈值 5MB）</string>
+    <string name="overlay_selftest_finished">悬浮窗自检完成：50 次 show/hide 已跑完（参考差值 %1$d MB，详见 logcat）</string>
     <string name="overlay_selftest_hint">再点 %1$d 次触发悬浮窗泄漏自检</string>
 </resources>

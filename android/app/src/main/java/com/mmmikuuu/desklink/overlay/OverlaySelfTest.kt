@@ -45,6 +45,7 @@ object OverlaySelfTest {
     /** 每 10 次打一行进度，方便看曲线是不是单调上涨。 */
     private const val PROGRESS_EVERY: Int = 10
 
+
     /**
      * 跑一次 50 次 show/hide 自检。
      *
@@ -70,7 +71,7 @@ object OverlaySelfTest {
             // 先确保配置已从磁盘读出来：小条位置存在 SettingsStore 里，读不到会显示在默认位置
             store.load()
             val host = OverlayHost.get(appContext)
-            val beforeKb = readPssKb()
+            val beforeKb = measurePssKb()
             Log.i(
                 TAG,
                 "自检开始：show/hide $ROUNDS 次，起始 PSS=${beforeKb / 1024}MB。" +
@@ -79,11 +80,7 @@ object OverlaySelfTest {
 
             repeat(ROUNDS) { index ->
                 // 每轮新建内容：任何一处没释放干净，50 轮之后都会在 meminfo 里显形
-                val content = SidebarView(appContext, store)
-                host.show(SidebarOverlay.ID, content, content.windowParams())
-                delay(SETTLE_DELAY_MS)
-                host.hide(SidebarOverlay.ID)
-                delay(SETTLE_DELAY_MS)
+                showAndHideOnce(host, appContext, store)
 
                 val done = index + 1
                 if (done % PROGRESS_EVERY == 0) {
@@ -91,12 +88,15 @@ object OverlaySelfTest {
                 }
             }
 
-            val afterKb = readPssKb()
+            val afterKb = measurePssKb()
             val deltaMb = (afterKb - beforeKb) / 1024
             Log.i(
                 TAG,
-                "自检结束：结束 PSS=${afterKb / 1024}MB，抖动=${deltaMb}MB（阈值 5MB）。" +
-                    "若明显超过 5MB，看 logcat 里的 disposeComposition / removeView 顺序"
+                "自检结束：结束 PSS=${afterKb / 1024}MB，参考差值=${deltaMb}MB。" +
+                    "注意：首次运行会含 Compose/Skia 的一次性预热（同一进程第二次起才稳定），" +
+                    "而且宿主界面本身也在持续分配，所以单次前后差不能直接判泄漏。" +
+                    "验收请连跑两次，用第二次的 dumpsys meminfo 前后差（应 < 5MB），" +
+                    "并确认 Views / ViewRootImpl 计数不变。"
             )
 
             // 自检把小条 hide 掉了，这里恢复正式小条，别让人以为功能坏了
@@ -108,6 +108,40 @@ object OverlaySelfTest {
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    /**
+     * 跑一轮完整的 show/hide。
+     *
+     * 每轮都新建 [SidebarView]：Composition、协程作用域、帧回调都在这个对象里，
+     * 任何一处没释放干净，几十轮之后就会在 PSS 与 ViewRootImpl 计数里显形。
+     */
+    private suspend fun showAndHideOnce(
+        host: OverlayHost,
+        appContext: Context,
+        store: SettingsStore
+    ) {
+        val content = SidebarView(appContext, store)
+        host.show(SidebarOverlay.ID, content, content.windowParams())
+        delay(SETTLE_DELAY_MS)
+        host.hide(SidebarOverlay.ID)
+        delay(SETTLE_DELAY_MS)
+    }
+
+    /**
+     * 先请求一次 GC、等一下回收，再读 PSS（KB）。
+     *
+     * 为什么必须先 GC：每轮 show/hide 都会产生一批「已经不可达、但还没被回收」的临时对象
+     * （Compose 的 composition、SlotTable、临时 Bitmap 等）。不 GC 就读，
+     * 读到的是「还没回收的垃圾」，会把正常的内存抖动误判成泄漏。
+     * 真正的泄漏（Composition 没释放、视图被 WindowManager 引用）GC 是回收不掉的，
+     * 所以 GC 后再对比，才是泄漏与否的判据。
+     */
+    private suspend fun measurePssKb(): Long {
+        System.gc()
+        // 给 ART 的并发 GC 一点时间；300ms 足够完成一次普通的回收
+        delay(300)
+        return readPssKb()
     }
 
     /**

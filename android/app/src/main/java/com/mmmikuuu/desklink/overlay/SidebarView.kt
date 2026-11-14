@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.foundation.background
@@ -43,6 +44,9 @@ private const val STRIP_ALPHA = 0.35f
 
 /** 小条左侧圆角（dp）；右侧贴边，所以右边不圆。 */
 private const val STRIP_CORNER_DP = 6
+
+/** 旋转后补一次重排的延迟（毫秒）：等系统栏 insets 稳定，避免把导航栏当成可用区域。 */
+private const val RELAYOUT_SETTLE_MS = 400L
 
 /** 日志 tag：adb logcat -s SidebarView。 */
 private const val TAG = "SidebarView"
@@ -143,12 +147,21 @@ class SidebarView(
         }
         composeView = view
 
-        // addView 之后 layoutParams 才是窗口参数；这里校准一次当前 y，后续拖动就从这个值开始
+        // addView 之后 layoutParams 才是窗口参数，而且此时才拿得到「真实的窗口 insets」。
+        // 很多 ROM（含本机 HyperOS）在旋转瞬间用 WindowMetrics 读到的 insets 还是旧方向的，
+        // 所以这里再用 attach 之后的 rootWindowInsets 校准一次安全区，最后把位置钳回合法范围。
         view.post {
             val lp = view.layoutParams as? WindowManager.LayoutParams
             if (lp != null) {
                 currentYPx = lp.y
             }
+            safeArea = mergeSafeArea(view)
+            applyWindowLayout(currentYPx)
+            Log.i(
+                TAG,
+                "小条 attach 后校准：安全区 left=${safeArea.left} top=${safeArea.top} " +
+                    "right=${safeArea.right} bottom=${safeArea.bottom} y=$currentYPx"
+            )
         }
         return view
     }
@@ -162,20 +175,28 @@ class SidebarView(
     override fun onOrientationChanged(portrait: Boolean) {
         this.portrait = portrait
         val view = composeView ?: return
-        view.post {
-            safeArea = readSafeArea()
-            val height = stripHeightPx()
-            val max = SidebarGeometry.maxY(safeArea.top, safeArea.bottom, height)
-            val storedDp = SidebarGeometry.readStoredYDp(settingsStore.settings.value, portrait)
-            val requested = storedDp?.let { Dp.px(appContext, it) }
-                ?: SidebarGeometry.centeredY(safeArea.top, max)
-            applyWindowLayout(requested)
-            Log.i(
-                TAG,
-                "旋转后重排：portrait=$portrait 安全区=${safeArea.top}..${safeArea.bottom} " +
-                    "小条 y=$currentYPx（最大值 $max）"
-            )
-        }
+        // 先按当前能读到的值排一次，避免这一帧停在越界位置
+        view.post { relayoutForOrientation(view) }
+        // 旋转瞬间系统栏 insets 可能还没稳定（实测会短暂变成 0），400ms 后再校一次
+        view.postDelayed({ relayoutForOrientation(view) }, RELAYOUT_SETTLE_MS)
+    }
+
+    /**
+     * 按当前方向重排小条：重新取安全区 → 取该方向保存的 y → 钳制 → 更新窗口。
+     */
+    private fun relayoutForOrientation(view: View) {
+        safeArea = mergeSafeArea(view)
+        val height = stripHeightPx()
+        val max = SidebarGeometry.maxY(safeArea.top, safeArea.bottom, height)
+        val storedDp = SidebarGeometry.readStoredYDp(settingsStore.settings.value, portrait)
+        val requested = storedDp?.let { Dp.px(appContext, it) }
+            ?: SidebarGeometry.centeredY(safeArea.top, max)
+        applyWindowLayout(requested)
+        Log.i(
+            TAG,
+            "旋转后重排：portrait=$portrait 安全区=${safeArea.top}..${safeArea.bottom} " +
+                "小条 y=$currentYPx（最大值 $max）"
+        )
     }
 
     /** 窗口已被宿主移除，收尾协程与帧回调。 */
@@ -383,6 +404,64 @@ class SidebarView(
             }
         }
         return readLegacySafeArea()
+    }
+
+    /**
+     * 合并两路安全区，取**更保守**的一边。
+     *
+     * 为什么需要两路：
+     * - WindowMetrics 的 insets 用 getInsetsIgnoringVisibility（不受瞬时隐藏影响），
+     *   但本机 HyperOS 在旋转瞬间会给出上一个方向的 top inset；
+     * - 窗口的 rootWindowInsets 是系统按当前方向派发的，旋转后准，
+     *   但全屏应用把系统栏藏起来时可能暂时是 0（于是底部会算到 3200，把导航栏也算进去）。
+     *
+     * 取「上/左取较大、下/右取较小」，宁可留白，也绝不让小条压进状态栏或导航栏。
+     */
+    private fun mergeSafeArea(view: View): SidebarSafeArea {
+        val metricsArea = readSafeArea()
+        val windowArea = readSafeAreaFromWindow(view) ?: return metricsArea
+        return SidebarSafeArea(
+            left = maxOf(metricsArea.left, windowArea.left),
+            top = maxOf(metricsArea.top, windowArea.top),
+            right = minOf(metricsArea.right, windowArea.right),
+            bottom = minOf(metricsArea.bottom, windowArea.bottom)
+        )
+    }
+
+    /**
+     * 从「已经 attach 的窗口」读 insets，换算安全区。
+     *
+     * 为什么不能只信 WindowMetrics：本机 HyperOS 上，旋转瞬间从 applicationContext 读到的
+     * insets 可能还是上一个方向（实测横屏时 statusBars 仍报在 top=138），
+     * 而 rootWindowInsets 是系统按当前方向直接派发给这个窗口的，最可靠。
+     *
+     * 读不到（未 attach / 版本过低 / insets 全 0）时返回 null，让调用方退回 WindowMetrics 估算。
+     */
+    @Suppress("DEPRECATION")
+    private fun readSafeAreaFromWindow(view: View): SidebarSafeArea? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val insets = view.rootWindowInsets ?: return null
+        val wm = windowManager ?: return null
+        val bounds = try {
+            wm.currentWindowMetrics.bounds
+        } catch (e: Exception) {
+            Log.w(TAG, "读取 currentWindowMetrics 失败：${e.message}")
+            return null
+        }
+        val left = insets.systemWindowInsetLeft
+        val top = insets.systemWindowInsetTop
+        val right = insets.systemWindowInsetRight
+        val bottom = insets.systemWindowInsetBottom
+        if (left == 0 && top == 0 && right == 0 && bottom == 0) {
+            // 全是 0 说明窗口还没真正布局，这时用它会把状态栏也算进安全区
+            return null
+        }
+        return SidebarSafeArea(
+            left = bounds.left + left,
+            top = bounds.top + top,
+            right = bounds.right - right,
+            bottom = bounds.bottom - bottom
+        )
     }
 
     /** 低版本兜底：屏幕尺寸减状态栏/导航栏高度（从系统资源里取）。 */

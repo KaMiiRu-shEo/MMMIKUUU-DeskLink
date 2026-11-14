@@ -81,12 +81,21 @@ class SidebarGeometryTest {
     fun withStoredYDp_keepsTwoOrientationsSeparate() {
         val afterPortrait = SidebarGeometry.withStoredYDp(AppSettings(), portrait = true, yDp = 321)
         assertEquals(321, SidebarGeometry.readStoredYDp(afterPortrait, portrait = true))
-        // 横屏还没写过 → 仍是默认值 0，不会被竖屏的 321 污染
-        assertEquals(0, SidebarGeometry.readStoredYDp(afterPortrait, portrait = false))
+        // 横屏还没写过 → 仍是默认值 0，按「没保存过」处理（null），不会被竖屏的 321 污染
+        assertNull(SidebarGeometry.readStoredYDp(afterPortrait, portrait = false))
 
         val afterLandscape = SidebarGeometry.withStoredYDp(afterPortrait, portrait = false, yDp = 732)
         assertEquals(321, SidebarGeometry.readStoredYDp(afterLandscape, portrait = true))
         assertEquals(732, SidebarGeometry.readStoredYDp(afterLandscape, portrait = false))
+    }
+
+    /** y=0 视为「没保存过」：真机上安全区顶部一定大于 0，0 只可能是 §6 的默认值。 */
+    @Test
+    fun readStoredYDp_treatsZeroAsUnset() {
+        val withZero = SidebarGeometry.withStoredYDp(AppSettings(), portrait = true, yDp = 0)
+        assertNull(SidebarGeometry.readStoredYDp(withZero, portrait = true))
+        // 实例本身仍然在（保存动作没被丢弃），只是这个方向的值当作没设置
+        assertEquals(1, withZero.overlays.size)
     }
 
     /** 新建的实例 id 固定为 sidebar，并且只追加一个实例。 */

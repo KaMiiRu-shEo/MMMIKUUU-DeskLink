@@ -67,11 +67,18 @@ object SidebarGeometry {
     /**
      * 读某个方向已保存的 y（dp）。
      *
-     * @return 从没保存过返回 null（调用方用居中值），否则返回 §6 里存的 dp 值
+     * 「没保存过」有两种等价形态，都返回 null（调用方据此使用居中值）：
+     * 1. overlays 里还没有 sidebar 实例；
+     * 2. 该方向的 y 还是默认值 0 —— 真机上安全区顶部一定大于 0（状态栏至少 24dp），
+     *    所以 0 不可能是「用户拖出来的位置」，只能是从未在本方向拖过。
+     *    不这样处理的话，用户在竖屏拖一次后，横屏第一次出现会贴在屏幕最上面（而不是居中）。
+     *
+     * @return 从没保存过返回 null，否则返回 §6 里存的 dp 值
      */
     fun readStoredYDp(settings: AppSettings, portrait: Boolean): Int? {
         val instance = settings.overlays.firstOrNull { it.id == INSTANCE_ID } ?: return null
-        return geometryOf(instance, portrait).y
+        val y = geometryOf(instance, portrait).y
+        return if (y > 0) y else null
     }
 
     /**
