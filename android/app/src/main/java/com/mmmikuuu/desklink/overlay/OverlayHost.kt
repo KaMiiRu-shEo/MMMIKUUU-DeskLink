@@ -37,8 +37,16 @@ data class WindowParams(
     val yPx: Int = 0,
     /** 重力方向；默认左上角定位，x/y 就是相对屏幕左上角的绝对坐标。 */
     val gravity: Int = Gravity.TOP or Gravity.START,
-    /** 是否接收触摸。false 时追加 FLAG_NOT_TOUCHABLE（本任务的小条是 true）。 */
-    val touchable: Boolean = true
+    /** 是否接收触摸。false 时追加 FLAG_NOT_TOUCHABLE（任务 09 的小条是 true）。 */
+    val touchable: Boolean = true,
+    /**
+     * 是否监听窗口外的触摸（任务 10 的悬浮面板用它做「点外部收起」）。
+     *
+     * true 时追加 FLAG_WATCH_OUTSIDE_TOUCH：用户点在窗口之外的任意位置，
+     * 系统会给这个窗口发**一个** ACTION_OUTSIDE 事件（只有位置，没有完整的按下/移动/抬起），
+     * 由内容自己决定怎么处理（见 FloatingPanelView 的 OnTouchListener）。
+     */
+    val watchOutsideTouch: Boolean = false
 )
 
 /**
@@ -285,6 +293,7 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * - 类型固定 TYPE_APPLICATION_OVERLAY（2038），Android 8+ 唯一允许的悬浮窗类型；
      * - **不设置 token**：F-19 已证实 token 由系统分配，自己设反而会 BadToken；
      * - 统一 FLAG_NOT_FOCUSABLE：悬浮窗不抢输入焦点，只接收点击；
+     * - 可选 FLAG_WATCH_OUTSIDE_TOUCH：任务 10 的悬浮面板靠它收到「点面板外」；
      * - FLAG_LAYOUT_IN_SCREEN：坐标系变成「整屏左上角」，位置完全由内容按安全区算，
      *   不会被状态栏 inset 再插一脚；安全区钳制由内容负责（见 SidebarGeometry）；
      * - setFitInsetsTypes(0)：不让系统按系统栏给窗口做二次 inset，避免两套钳制打架。
@@ -294,6 +303,10 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         if (!params.touchable) {
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        // 点面板外收起（任务 10）：只有明确要求的内容才加，小条不需要
+        if (params.watchOutsideTouch) {
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         }
 
         val lp = WindowManager.LayoutParams(

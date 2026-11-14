@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,13 +73,21 @@ internal data class SidebarSafeArea(
  * - 按住只能**上下**拖，横向不动；不越安全区、不进状态栏与导航栏；
  * - 拖动时每帧最多算一次位置（Choreographer 帧回调里合并），只改 params.y 再 updateViewLayout；
  * - 松手才写一次位置，dp 存储，横竖屏各存一份（OverlayInstance.portrait / landscape 的 y）；
- * - 旋转后按新方向重算并钳回合法范围。
+ * - 旋转后按新方向重算并钳回合法范围；
+ * - **点一下**（不拖动）触发 [onTap]：任务 10 用它弹出悬浮控制面板。
  *
  * 明确**不做**：四角手柄、吸附参考线、网格吸附、双击缩放（这些是任务 14 的预留骨架）。
  */
 class SidebarView(
     private val appContext: Context,
-    private val settingsStore: SettingsStore
+    private val settingsStore: SettingsStore,
+    /**
+     * 点一下小条要做的事（任务 10：弹出悬浮控制面板）。
+     *
+     * 默认 null：任务 09 的泄漏自检（OverlaySelfTest）只关心 show/hide，
+     * 不需要点击行为，所以那边仍然是两参数构造。
+     */
+    private val onTap: (() -> Unit)? = null
 ) : OverlayContent {
 
     /** 宿主加进 WindowManager 的那个视图；拖动时改它的 layoutParams。 */
@@ -142,7 +151,12 @@ class SidebarView(
                 onDragStart = { handleDragStart() },
                 onDrag = { dragAmountPx -> handleDrag(dragAmountPx) },
                 onDragEnd = { handleDragEnd() },
-                onDragCancel = { handleDragCancel() }
+                onDragCancel = { handleDragCancel() },
+                onTap = {
+                    // 推迟到下一帧再回调：弹面板会先把小条自己隐藏（removeView），
+                    // 不能在自家指针事件的分发过程中拆掉自己的窗口
+                    composeView?.post { onTap?.invoke() }
+                }
             )
         }
         composeView = view
@@ -508,12 +522,23 @@ object SidebarOverlay {
      * 显示（或重新显示）侧边小条。
      *
      * 重复调用是安全的：宿主会先隐后显，可用于「Live2D 重新显示后把小条压回最上层」。
+     *
+     * 任务 10 起，点一下小条会弹出悬浮控制面板 [FloatingPanelOverlay]；
+     * 面板显示期间小条是收起的，这时调用本方法会被直接忽略（面板收起后会自动把小条放回来），
+     * 否则 CoreService 的「进桌搭后把小条压回最上层」会在面板打开时把小条也拉到面板上面。
      */
     fun show(context: Context) {
         val appContext = context.applicationContext
+        if (FloatingPanelOverlay.isShowing(appContext)) {
+            Log.i(TAG, "悬浮控制面板正在显示：本次不显示小条（收起面板时会自动恢复）")
+            return
+        }
         val host = OverlayHost.get(appContext)
         val store = SettingsStore.get(appContext)
-        val content = SidebarView(appContext, store)
+        // 点小条 → 弹面板；面板收起时 FloatingPanelOverlay.hide 会再调回本方法恢复小条
+        val content = SidebarView(appContext, store) {
+            FloatingPanelOverlay.show(appContext)
+        }
         host.show(ID, content, content.windowParams())
         Log.i(TAG, "请求显示侧边小条：id=$ID")
     }
@@ -534,13 +559,18 @@ object SidebarOverlay {
  * 小条本体：一条 12dp 宽、0.35 不透明度的黑色竖条，左侧圆角。
  *
  * 中间那道很细的白色高光只是「能看见」用的装饰，不是手柄，也不参与任何吸附逻辑。
+ *
+ * 两种手势并存，互不抢：
+ * - 按住上下拖 = 移动小条（超过触摸阈值才被当成拖动，拖动会吃掉后续事件，点击随之取消）；
+ * - 原位轻点（没有超过阈值就松手）= [onTap]（任务 10：弹出悬浮控制面板）。
  */
 @Composable
 private fun SidebarStrip(
     onDragStart: () -> Unit,
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit
+    onDragCancel: () -> Unit,
+    onTap: () -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -554,6 +584,11 @@ private fun SidebarStrip(
                 )
             )
             .background(Color.Black.copy(alpha = STRIP_ALPHA))
+            // 点击与拖动用两个独立的 pointerInput：拖动一旦超过触摸阈值并 consume 事件，
+            // detectTapGestures 会因为「事件已被消费」自动判定为取消，所以不会一次手势触发两件事
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onTap() })
+            }
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { onDragStart() },

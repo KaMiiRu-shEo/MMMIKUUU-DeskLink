@@ -21,6 +21,7 @@ import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.net.ConnectionConfig
 import com.mmmikuuu.desklink.net.PcSignal
 import com.mmmikuuu.desklink.net.PcStateProvider
+import com.mmmikuuu.desklink.overlay.FloatingPanelOverlay
 import com.mmmikuuu.desklink.overlay.SidebarOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,7 +94,9 @@ class CoreService : Service() {
         started = false
         // 先断开（内部投递到 IO 作用域执行），再取消本服务的协程
         PcStateProvider.disconnect()
-        // 悬浮窗必须显式移除：窗口是 WindowManager 持有的，不会跟着 Service 一起消失（任务 09）
+        // 悬浮窗必须显式移除：窗口是 WindowManager 持有的，不会跟着 Service 一起消失（任务 09 / 10）
+        // 先收面板再收小条：面板的收起逻辑里会把小条放回来，顺序反了会留下一个没有主人的小条
+        FloatingPanelOverlay.hide(this, "服务销毁")
         SidebarOverlay.hide(this)
         ScreenReceiver.unregister(this)
         serviceScope.cancel()

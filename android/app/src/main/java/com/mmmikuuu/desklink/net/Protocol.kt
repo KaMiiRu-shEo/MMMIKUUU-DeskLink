@@ -109,6 +109,13 @@ object Protocol {
     /** 亮屏自动拉面板的冷却时间，进程内变量即可（任务 08 使用）。 */
     val SCREEN_ON_COOLDOWN: Duration = 120.seconds
 
+    /**
+     * 悬浮控制面板「无操作自动收起」的时间（任务 10 使用；任务书 §11.2 的 10s 超时）。
+     *
+     * 面板里任何一次点击都会把计时重置成这个值，收起时计时协程整体取消。
+     */
+    val CONTROL_PANEL_AUTO_HIDE: Duration = 10.seconds
+
     /** 冻结/解冻命令下发后，等 1000ms 再 `am start`（任务 07 使用）。 */
     val FREEZE_CMD_DELAY: Duration = 1_000.milliseconds
 

@@ -194,6 +194,17 @@
     <string name="overlay_error_no_permission">悬浮窗添加失败（无权限）：请在系统设置里打开「显示在其他应用上层」；HyperOS 还需要打开「后台弹出界面」和「自启动」，然后重新打开本 App。</string>
     <string name="overlay_error_wrong_type">悬浮窗添加失败（类型错）：窗口类型必须是 TYPE_APPLICATION_OVERLAY，并且不要自己设置 LayoutParams.token。</string>
 
+    <!-- 悬浮控制面板（任务 10）：ui/panel/ControlContent.kt 一套文案，悬浮面板与主面板共用 -->
+    <string name="control_title">控制面板</string>
+    <string name="control_pc_name">电脑：%1$s</string>
+    <string name="control_wake">开机</string>
+    <string name="control_wake_disabled_hint">还没配置电脑地址：先打开本 App，在配置区填写 PC 地址并保存，这里才能点「开机」。</string>
+    <string name="control_toggle_desk">桌面 / 桌搭切换</string>
+    <string name="control_toggle_desk_hint">点一下在「桌面模式（冻结桌搭应用）」与「桌搭模式（解冻并按顺序启动）」之间切换。</string>
+    <string name="control_settings">设置</string>
+    <string name="control_settings_coming_soon">设置页在后续版本提供</string>
+    <string name="control_compact_hint">点面板外或 10 秒没有操作，面板会自动收起。</string>
+
     <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
     <string name="overlay_selftest_started">开始悬浮窗泄漏自检：show/hide %1$d 次</string>
     <string name="overlay_selftest_finished">悬浮窗自检完成：50 次 show/hide 已跑完（参考差值 %1$d MB，详见 logcat）</string>

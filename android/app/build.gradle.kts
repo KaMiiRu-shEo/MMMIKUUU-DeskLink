@@ -17,8 +17,9 @@ android {
         minSdk = 26
         // 必须锁在 34：升到 35 会触发 dataSync 前台服务的 6 小时上限（F-22）
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        // v0.3 结束（任务 10）：台账第 42A 条要求把漏 bump 的版本号补上
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     compileOptions {
