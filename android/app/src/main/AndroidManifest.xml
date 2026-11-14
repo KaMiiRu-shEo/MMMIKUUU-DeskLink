@@ -100,6 +100,16 @@
             android:label="@string/log_title" />
 
         <!--
+            任务 14：Debug 只读面板。
+            - exported=false：只能从本应用的设置页进入，外部应用无法拉起；
+            - 默认关闭由 Settings 里的 debug.enabled 控制，不是由 Manifest 控制；
+            - 这是任务 14 的最小破例：只加这一条声明，不改其它节点。
+        -->
+        <activity
+            android:name=".ui.DebugActivity"
+            android:exported="false" />
+
+        <!--
             全应用唯一的前台服务：维持与电脑的 WS 连接（任务 05）。
 
             - foregroundServiceType 必须是 dataSync，并配合上面的

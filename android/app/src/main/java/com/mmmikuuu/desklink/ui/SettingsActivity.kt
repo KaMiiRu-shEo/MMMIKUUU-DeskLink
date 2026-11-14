@@ -608,6 +608,37 @@ class SettingsActivity : ComponentActivity() {
                     form.commit(form.settings.copy(debug = debug.copy(enabled = enabled)))
                 }
             )
+            // 任务 14 的最小破例：Debug 只读页入口。总开关关闭时按钮置灰并显示原因。
+            RowDivider()
+            Text(
+                text = "打开 Debug 面板",
+                modifier = Modifier.padding(top = 10.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = TEXT_MAIN
+            )
+            Text(
+                text = if (debug.enabled) {
+                    "查看当前状态与事件流（只读）"
+                } else {
+                    "Debug 模式未开启"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (debug.enabled) TEXT_MUTED else DISABLED_GRAY
+            )
+            TextButton(
+                onClick = {
+                    startActivity(Intent(this@SettingsActivity, DebugActivity::class.java))
+                },
+                enabled = debug.enabled,
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(
+                    text = "打开 ›",
+                    fontSize = 14.sp,
+                    color = if (debug.enabled) ACCENT_BLUE else DISABLED_GRAY
+                )
+            }
             if (!debug.enabled) {
                 NoteText(text = stringResource(R.string.settings_debug_children_hidden))
             } else {

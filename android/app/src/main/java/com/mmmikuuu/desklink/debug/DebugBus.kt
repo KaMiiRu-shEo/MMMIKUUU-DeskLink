@@ -107,4 +107,17 @@ object DebugBus {
             _events.value = emptyList()
         }
     }
+
+    /**
+     * 只清空已经记录的事件，**不改变开关状态**。
+     *
+     * Debug 页的「清空事件」按钮用它：清空后总线仍然开启，后续事件继续进队。
+     * Debug 关闭时队列本来就是空的，调用它是无害的空操作。
+     */
+    fun clear() {
+        synchronized(lock) {
+            buffer.clear()
+            _events.value = emptyList()
+        }
+    }
 }
