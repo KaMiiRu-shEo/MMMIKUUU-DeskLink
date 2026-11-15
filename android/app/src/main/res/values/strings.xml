@@ -212,6 +212,8 @@
     <!-- 任务 25A：满屏构图里的两个区块标题（样式同样片的 block-head），以及操作区里的「更多」格 -->
     <string name="control_section_status">连接状态</string>
     <string name="control_section_actions">主操作</string>
+    <!-- 任务 26：状态块里那枚「重新连接」图标按钮的描述（按钮本身只有图标，没有文字） -->
+    <string name="control_connect">连接</string>
 
     <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
     <string name="overlay_selftest_started">开始悬浮窗泄漏自检：show/hide %1$d 次</string>
@@ -226,6 +228,16 @@
     <string name="main_reason_host_unreachable">连不上电脑（地址或防火墙）</string>
     <string name="main_reason_agent_down">电脑端没有启动</string>
     <string name="main_reason_unknown">连接出错</string>
+
+    <!-- 任务 26：「这台电脑以前连上过没有」的两条事实 -->
+    <!-- ① 从没连上过：错误横幅的第二行，把三个可能原因一次说清，不猜是哪一个 -->
+    <string name="connection_history_never">从未连接成功：请检查 PC 地址、token，以及电脑端是否已启动</string>
+    <!-- ② 曾经连上过：状态块里的一行（时刻 + 相对时间，使用者拍板要「日期与时刻」） -->
+    <string name="connection_history_status">上次在线：%1$s（%2$s）</string>
+    <string name="connection_history_just_now">刚刚</string>
+    <string name="connection_history_minutes">%1$d 分钟前</string>
+    <string name="connection_history_hours">%1$d 小时前</string>
+    <string name="connection_history_days">%1$d 天前</string>
 
     <!-- 应急区：只有主界面有，不放进 ControlContent（悬浮面板不受影响） -->
     <string name="main_emergency_title">应急</string>

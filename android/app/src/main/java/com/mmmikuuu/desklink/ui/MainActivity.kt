@@ -93,9 +93,15 @@ import com.mmmikuuu.desklink.mode.ModeState
 import com.mmmikuuu.desklink.mode.ModeStep
 import com.mmmikuuu.desklink.mode.ModeStepKind
 import com.mmmikuuu.desklink.mode.UiMode
+import com.mmmikuuu.desklink.net.AgoUnit
+import com.mmmikuuu.desklink.net.LinkDiagnosis
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
+import com.mmmikuuu.desklink.net.agoSpanOf
+import com.mmmikuuu.desklink.net.diagnose
+import com.mmmikuuu.desklink.net.formatOnlineClock
+import com.mmmikuuu.desklink.net.shouldShowErrorBanner
 import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
 import com.mmmikuuu.desklink.service.KeepAlive
@@ -104,6 +110,8 @@ import com.mmmikuuu.desklink.ui.icons.EmergencyIcon
 import com.mmmikuuu.desklink.ui.icons.LogIcon
 import com.mmmikuuu.desklink.ui.icons.SettingsIcon
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import com.mmmikuuu.desklink.ui.panel.LocalConnectAction
+import com.mmmikuuu.desklink.ui.panel.LocalLastOnlineHint
 import com.mmmikuuu.desklink.ui.panel.LocalMoreEntryAction
 import com.mmmikuuu.desklink.ui.panel.uiModeText
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
@@ -198,7 +206,10 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(themeMode) {
                     applySystemBarIcons(isDarkShell(themeMode))
                 }
-                MainPanelScreen(appearance = appearance)
+                MainPanelScreen(
+                    appearance = appearance,
+                    lastOnlineAt = settings.lastOnlineAt
+                )
             }
         }
     }
@@ -324,9 +335,11 @@ class MainActivity : ComponentActivity() {
      * 分屏、折叠屏、强制旋转时，实际可用区域才是排版的依据。
      *
      * @param appearance 外观配置（主题 / 减少动效 / 主面板背景图 / 蒙层强度）
+     * @param lastOnlineAt 上次连上电脑的时间（任务 26）；null = 从未连上过。
+     *   **只**给错误横幅的第二行用，四态的显示完全不经过它。
      */
     @Composable
-    private fun MainPanelScreen(appearance: AppearanceConfig) {
+    private fun MainPanelScreen(appearance: AppearanceConfig, lastOnlineAt: Long?) {
         val context = LocalContext.current
         val coroutineScope = rememberCoroutineScope()
 
@@ -340,6 +353,11 @@ class MainActivity : ComponentActivity() {
 
         // 三点抽屉的开关：抽屉里的内容在下面 MoreBottomSheet 里，这里只存「开 / 关」
         var showMoreSheet by remember { mutableStateOf(false) }
+
+        // 任务 26：状态块里的「上次在线：…」一行（从没连上过时是 null，就不显示）
+        val lastOnlineHint = lastOnlineStatusLine(lastOnlineAt)
+        // 任务 26：状态块右侧「重新连接」按钮的动作 —— 只投一条指令，重连在 IO 线程里做
+        val onConnectNow = remember { { PcStateProvider.connectNow() } }
 
         // 主操作按钮要不要带短标签（使用者拍板：做成可切换的开关，默认打开）。
         // 用 rememberSaveable：转屏 / 系统回收后仍然保持选择；进程彻底杀掉后回到默认的「显示」。
@@ -459,7 +477,12 @@ class MainActivity : ComponentActivity() {
                     MainPanelOrientation.LANDSCAPE
                 // 「更多」入口交给共用的 ControlContent 画在操作区网格里：
                 // 走 CompositionLocal 是为了不改 ControlContent 的对外签名（硬性要求 3）
-                CompositionLocalProvider(LocalMoreEntryAction provides actions.onOpenMore) {
+                CompositionLocalProvider(
+                    LocalMoreEntryAction provides actions.onOpenMore,
+                    // 任务 26：主面板才递「上次在线」与「连接」这两个插槽（悬浮面板高度固定，不递）
+                    LocalLastOnlineHint provides lastOnlineHint,
+                    LocalConnectAction provides onConnectNow
+                ) {
                     if (landscape) {
                         LandscapePanel(
                             pcState = pcState,
@@ -468,7 +491,8 @@ class MainActivity : ComponentActivity() {
                             actions = actions,
                             keepAliveTick = keepAliveTick.intValue,
                             reduceMotion = appearance.reduceMotion,
-                            showLabels = showActionLabels
+                            showLabels = showActionLabels,
+                            lastOnlineAt = lastOnlineAt
                         )
                     } else {
                         PortraitPanel(
@@ -478,7 +502,8 @@ class MainActivity : ComponentActivity() {
                             actions = actions,
                             keepAliveTick = keepAliveTick.intValue,
                             reduceMotion = appearance.reduceMotion,
-                            showLabels = showActionLabels
+                            showLabels = showActionLabels,
+                            lastOnlineAt = lastOnlineAt
                         )
                     }
                 }
@@ -518,7 +543,8 @@ class MainActivity : ComponentActivity() {
         actions: MainPanelActions,
         keepAliveTick: Int,
         reduceMotion: Boolean,
-        showLabels: Boolean
+        showLabels: Boolean,
+        lastOnlineAt: Long?
     ) {
         PanelBody(
             pcState = pcState,
@@ -528,6 +554,7 @@ class MainActivity : ComponentActivity() {
             keepAliveTick = keepAliveTick,
             reduceMotion = reduceMotion,
             showLabels = showLabels,
+            lastOnlineAt = lastOnlineAt,
             verticalPadding = Tokens.Space.md
         )
     }
@@ -546,7 +573,8 @@ class MainActivity : ComponentActivity() {
         actions: MainPanelActions,
         keepAliveTick: Int,
         reduceMotion: Boolean,
-        showLabels: Boolean
+        showLabels: Boolean,
+        lastOnlineAt: Long?
     ) {
         PanelBody(
             pcState = pcState,
@@ -556,6 +584,7 @@ class MainActivity : ComponentActivity() {
             keepAliveTick = keepAliveTick,
             reduceMotion = reduceMotion,
             showLabels = showLabels,
+            lastOnlineAt = lastOnlineAt,
             verticalPadding = Tokens.Space.sm
         )
     }
@@ -574,6 +603,7 @@ class MainActivity : ComponentActivity() {
         keepAliveTick: Int,
         reduceMotion: Boolean,
         showLabels: Boolean,
+        lastOnlineAt: Long?,
         verticalPadding: Dp
     ) {
         Column(
@@ -584,7 +614,8 @@ class MainActivity : ComponentActivity() {
         ) {
             // 任务 15：白名单没加时，把原因摆在第一屏（读完状态为「已加入」就整条消失）
             KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
-            ConnectionErrorBanner(state = pcState)
+            // 任务 26：错误横幅多一行「上次在线 / 从未连接成功」，其余位置与尺寸都没动
+            ConnectionErrorBanner(state = pcState, lastOnlineAt = lastOnlineAt)
 
             // 状态块 + 操作块：占满提示条之外的全部高度（比例由内容决定，不按固定比例分）
             ControlPanel(
@@ -1060,21 +1091,42 @@ class MainActivity : ComponentActivity() {
      * 四态文字仍然只有 ControlContent 那一份（共用 connection_state_* 文案），不复制状态布局。
      */
     @Composable
-    private fun ConnectionErrorBanner(state: PcState) {
+    private fun ConnectionErrorBanner(state: PcState, lastOnlineAt: Long?) {
         val error = state as? PcState.Error ?: return
+        // 任务 26（使用者口径）：连线类错误要「手动点过连接、这次还是连不上」才摆出来；
+        // 配置类错误（token 错 / 没填地址）立即显示 —— 那两种必须让用户马上看到并去改。
+        val manualConnectFailed by PcStateProvider.manualConnectFailed.collectAsState()
+        if (!shouldShowErrorBanner(error.reason, manualConnectFailed)) return
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(Tokens.Radius.md),
             color = ERROR_BACKGROUND,
             border = BorderStroke(1.dp, ERROR_BORDER)
         ) {
-            Text(
-                text = stringResource(R.string.main_error_reason, connectionReason(error.reason)),
-                modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = ERROR_TEXT
-            )
+            // 任务 26：只在这块里多排一行文字；横幅形状、颜色、内外边距与任务 25A 一致
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = Tokens.Space.lg,
+                    vertical = Tokens.Space.md
+                ),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)
+            ) {
+                Text(
+                    text = stringResource(R.string.main_error_reason, connectionReason(error.reason)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = ERROR_TEXT
+                )
+                // 第二行补充：只有「从没连上过」才补一句排错方向；
+                // 曾经连上过的「上次在线」已经挪到状态块里（任务 26 收尾时使用者拍板），这里不重复
+                if (lastOnlineDiagnosis(lastOnlineAt) == LinkDiagnosis.NeverConnected) {
+                    Text(
+                        text = stringResource(R.string.connection_history_never),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ERROR_TEXT
+                    )
+                }
+            }
         }
     }
 
@@ -1164,6 +1216,35 @@ class MainActivity : ComponentActivity() {
      * 只给「是什么原因」，不写长排错步骤：它要放在状态下面当一行，长句会把横屏的面板挤到滚动区外面。
      * 详细的四类排错文案仍在 connection_hint_*，任务 12 的设置页 / 日志页会用到。
      */
+    /**
+     * 上次在线的诊断（错误横幅与状态块共用；算法在 net/LinkDiagnosis.kt，纯 JVM 有单测）。
+     */
+    private fun lastOnlineDiagnosis(lastOnlineAt: Long?): LinkDiagnosis =
+        diagnose(lastOnlineAt, System.currentTimeMillis())
+
+    /**
+     * 状态块里的「上次在线：11-15 22:28（2 小时前）」一行（任务 26）。
+     *
+     * 返回 null = 从没连上过，这时状态块不显示这一行
+     * （那种情况由错误横幅的「从未连接成功」负责说清，两处不重复说同一件事）。
+     *
+     * 时刻用 [formatOnlineClock]（手机当前时区），「多久」用 [agoSpanOf] 的口径：
+     * 10 分钟内「刚刚」、1 小时内按分钟、24 小时内按小时、再久按天（使用者拍板）。
+     * 时间基准取组合时刻：这一行只在状态 / 配置变化时重组，不是秒表。
+     */
+    @Composable
+    private fun lastOnlineStatusLine(lastOnlineAt: Long?): String? {
+        val at = lastOnlineAt?.takeIf { it > 0L } ?: return null
+        val span = agoSpanOf(lastOnlineDiagnosis(at)) ?: return null
+        val ago = when (span.unit) {
+            AgoUnit.JUST_NOW -> stringResource(R.string.connection_history_just_now)
+            AgoUnit.MINUTES -> stringResource(R.string.connection_history_minutes, span.amount)
+            AgoUnit.HOURS -> stringResource(R.string.connection_history_hours, span.amount)
+            AgoUnit.DAYS -> stringResource(R.string.connection_history_days, span.amount)
+        }
+        return stringResource(R.string.connection_history_status, formatOnlineClock(at), ago)
+    }
+
     @Composable
     private fun connectionReason(reason: LinkError): String = when (reason) {
         LinkError.ConfigMissing -> stringResource(R.string.main_reason_config_missing)

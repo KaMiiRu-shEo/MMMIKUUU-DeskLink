@@ -53,11 +53,13 @@ import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.ui.icons.BackIcon
+import com.mmmikuuu.desklink.ui.icons.ConnectIcon
 import com.mmmikuuu.desklink.ui.icons.DeskIcon
 import com.mmmikuuu.desklink.ui.icons.DesktopIcon
 import com.mmmikuuu.desklink.ui.icons.IconSpec
 import com.mmmikuuu.desklink.ui.icons.MoreDotsIcon
 import com.mmmikuuu.desklink.ui.icons.PowerIcon
+import com.mmmikuuu.desklink.ui.icons.SwapArrowsIcon
 import com.mmmikuuu.desklink.ui.theme.TitleFont
 import com.mmmikuuu.desklink.ui.theme.Tokens
 
@@ -78,6 +80,24 @@ import com.mmmikuuu.desklink.ui.theme.Tokens
  * 主面板在 ui/MainActivity.kt 里 provides 它自己的「更多」入口（打开三点抽屉）。
  */
 val LocalMoreEntryAction = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * 状态块里「上次在线：11-15 22:28（2 小时前）」那一行的插槽（任务 26）。
+ *
+ * 为什么也是插槽：这行要「当前时间 + 配置里的时间戳」才算得出文案，而 [ControlContent]
+ * 的对外签名被任务 25A 钉住了（主面板与悬浮面板共用同一个函数，不许再加参数）。
+ * 主面板提供这句话；悬浮面板不提供 —— 悬浮窗高度固定（320x280 / 380x220dp），
+ * 多一行字会把下面两个按钮挤扁，所以那里保持原样。默认 null = 不显示。
+ */
+val LocalLastOnlineHint = staticCompositionLocalOf<String?> { null }
+
+/**
+ * 状态块里「连接」按钮的插槽（任务 26，使用者要求：状态栏里放一个主动连接的按键）。
+ *
+ * 同样用插槽而不是加参数：谁提供谁才出现。悬浮面板不提供（窗口高度固定）。
+ * 默认 null = 不画这一枚按钮。
+ */
+val LocalConnectAction = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
  * [ControlContent] 的两种排法。
@@ -198,6 +218,10 @@ fun ControlContent(
     // 悬浮面板不提供 → 操作块头右侧就没有这一枚，内容层不需要知道调用方是谁。
     val onMore = LocalMoreEntryAction.current
 
+    // 任务 26：主面板会递进「上次在线：…」与「连接」按钮；悬浮面板都不递
+    val lastOnlineHint = LocalLastOnlineHint.current
+    val onConnectNow = LocalConnectAction.current
+
     // 紧凑版（悬浮窗）必须自己画 0.75 的面板底：窗口是透明的，不画就是一片透明。
     val compactPanelModifier = Modifier
         .clip(RoundedCornerShape(Tokens.Radius.sm))
@@ -315,12 +339,31 @@ fun ControlContent(
                         fontWeight = FontWeight.Bold,
                         color = statusColor
                     )
+                    // 任务 26：状态右边一枚「重新连接」图标按钮（只有图标、不带文字标签）；
+                    // 连接中时禁用，避免连点时排队重连。悬浮面板没有提供这个动作 → 不画。
+                    if (onConnectNow != null) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        ConnectIconButton(
+                            onClick = onConnectNow,
+                            enabled = state != PcState.Connecting,
+                            reduceMotion = reduceMotion
+                        )
+                    }
                 }
                 Text(
                     text = pcNameText,
                     fontSize = detailSize,
                     color = TEXT_SECONDARY
                 )
+                // 任务 26：状态块里的第二行事实「上次在线：11-15 22:28（2 小时前）」；
+                // 从没连上过时不显示（那种情况由错误横幅的「从未连接成功」负责说清）
+                lastOnlineHint?.let { hint ->
+                    Text(
+                        text = hint,
+                        fontSize = detailSize,
+                        color = TEXT_SECONDARY
+                    )
+                }
             }
         }
 
@@ -781,7 +824,8 @@ private fun ToggleModeButton(
         modifier = modifier,
         onClick = onClick,
         icon = { tint, visualSize ->
-            DeskIcon(color = tint, contentDescription = null, visualSize = visualSize)
+            // 任务 26：切换键换成「两条平行、方向相反」的箭头，一眼看出是在两个模式之间互换
+            SwapArrowsIcon(color = tint, contentDescription = null, visualSize = visualSize)
         }
     )
 }
@@ -879,6 +923,46 @@ private fun ReturnMainIconButton(onClick: () -> Unit, reduceMotion: Boolean) {
     ) {
         // 图标自身是装饰（按钮已有描述），所以显式传 null
         BackIcon(color = TEXT_SECONDARY, contentDescription = null, visualSize = IconSpec.CompactVisualSize)
+    }
+}
+
+/**
+ * 状态块右侧的「重新连接」按钮（任务 26）。
+ *
+ * 使用者要求：**只用矢量图标、不带文字**。所以触摸框 44dp、图标 20dp（与「回到主面板」同理），
+ * 语义描述挂在按钮上（读屏能念「连接」），图标本身按装饰处理传 null。
+ * 连接中禁用：避免连点时排一队重连。
+ */
+@Composable
+private fun ConnectIconButton(onClick: () -> Unit, enabled: Boolean, reduceMotion: Boolean) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = pressScale(interactionSource = interactionSource, reduceMotion = reduceMotion)
+    val description = stringResource(R.string.control_connect)
+    // 可点时用强调青（令牌），禁用时降到更弱的灰，状态一眼能看出来
+    val iconColor = if (enabled) Tokens.Dark.accent else TEXT_TERTIARY
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(Tokens.Radius.sm))
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .semantics { this.contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        ConnectIcon(
+            color = iconColor,
+            contentDescription = null,
+            visualSize = IconSpec.CompactVisualSize
+        )
     }
 }
 

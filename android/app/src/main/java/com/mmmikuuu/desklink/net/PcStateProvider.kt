@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -85,6 +86,14 @@ object PcStateProvider {
     /** 信号缓冲区容量：16 条足够覆盖任何一次重连风暴，又不会无限堆积。 */
     private const val SIGNAL_BUFFER = 16
 
+    /**
+     * 手动点「连接」后的观察窗（毫秒）：这么久还没到「在线」，就认为这次手动连接失败了。
+     *
+     * 取 12 秒 = 握手超时 8 秒（[Protocol.WS_DEAD_AFTER]）+ 一次退避与收尾的余量；
+     * 太短会在慢网络下误报，太长用户点了按钮半天看不到反馈。
+     */
+    private const val MANUAL_CONNECT_GRACE_MS: Long = 12_000L
+
     /** 全局 IO 作用域：所有连接、轮询、状态汇总都跑在这里。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -93,6 +102,16 @@ object PcStateProvider {
 
     /** `/status` 专用 OkHttpClient（3 秒超时）。 */
     private val statusHttpClient: OkHttpClient by lazy { StatusPoller.defaultHttpClient() }
+
+    /**
+     * 「上次在线时间」的写入钩子（任务 26）。
+     *
+     * 为什么用回调而不是直接依赖 [com.mmmikuuu.desklink.data.SettingsStore]：
+     * net 层不该知道存储长什么样；由 `CoreService` 在服务启动时把
+     * `settingsStore::recordLastOnlineAt` 挂上来。没挂上（例如纯单测）就是空操作。
+     */
+    @Volatile
+    private var lastOnlineRecorder: (suspend (Long) -> Unit)? = null
 
     private val _state = MutableStateFlow<PcState>(PcState.Connecting)
 
@@ -128,11 +147,30 @@ object PcStateProvider {
         }
     }
 
-    // ---------------- 参与状态汇总的四路输入 ----------------
+    // ---------------- 参与状态汇总的输入 ----------------
     private val link = MutableStateFlow<WsLinkState>(WsLinkState.Connecting)
     private val power = MutableStateFlow<String?>(null)
     private val polledOnline = MutableStateFlow<Boolean?>(null)
     private val mockState = MutableStateFlow<PcState?>(null)
+
+    /**
+     * 这台电脑以前连上过没有（任务 26，来自持久化的 lastOnlineAt）。
+     *
+     * 用途只有一个：把「以前能连上、现在连不上」判成 **离线**（电脑关机 / 电脑端没启动是常态），
+     * 而不是「错误」。token 错、配置不全这类要用户动手的问题仍然是错误。
+     */
+    private val hadOnlineBefore = MutableStateFlow(false)
+
+    /**
+     * 手动点「连接」之后还没连上的标记（任务 26：点过了还连不上，才把错误原因摆出来）。
+     *
+     * 为什么声明在 init 之前：init 里启动的状态收集协程会读写它，
+     * 声明在 init 之后的话，收集器可能在初始化完成前就撞上 null。
+     */
+    private val _manualConnectFailed = MutableStateFlow(false)
+
+    /** 手动连接是否失败（true = 可以把错误原因摆出来了）。界面只读它，不自己计时。 */
+    val manualConnectFailed: StateFlow<Boolean> = _manualConnectFailed.asStateFlow()
 
     // ---------------- 当前连接 ----------------
     private var wsClient: WsClient? = null
@@ -148,9 +186,23 @@ object PcStateProvider {
     init {
         // 汇总：任何一路变化都重算一次四态
         scope.launch {
-            combine(link, power, polledOnline, mockState) { linkState, powerState, polled, mock ->
-                deriveState(linkState, powerState, polled, mock)
-            }.collect { _state.value = it }
+            combine(link, power, polledOnline, mockState, hadOnlineBefore) {
+                linkState, powerState, polled, mock, hadOnline ->
+                deriveState(linkState, powerState, polled, mock, hadOnline)
+            }.collect { newState ->
+                val previous = _state.value
+                // 四态的写入口只在这里（判定逻辑见 [deriveState]）
+                _state.value = newState
+                // 任务 26：只在「没在线 → 在线」的那一下记一次上次在线时间
+                // （在线 → 在线 的重算、其它三态之间的切换都不记，避免每次帧刷新都写盘）
+                if (previous != PcState.Online && newState == PcState.Online) {
+                    // 先在本进程里记下「曾经连上过」，这样紧接着掉线也能立刻判成离线
+                    hadOnlineBefore.value = true
+                    // 连上了：手动连接不再算失败，错误横幅随之收起
+                    _manualConnectFailed.value = false
+                    recordLastOnline()
+                }
+            }
         }
         // 指令串行执行器
         scope.launch {
@@ -210,6 +262,36 @@ object PcStateProvider {
         commands.trySend(Command.MockState(parseMockState(mockPcState)))
     }
 
+    /**
+     * 挂上 / 摘掉「上次在线时间」的写入钩子（任务 26）。
+     *
+     * 传 null 就是不再记录。钩子必须是挂起的：真正的写盘在调用方那边切到 IO，
+     * 本对象只负责「跃迁到在线」这一件事，不关心它怎么存。
+     */
+    fun setLastOnlineRecorder(recorder: (suspend (Long) -> Unit)?) {
+        lastOnlineRecorder = recorder
+    }
+
+    /**
+     * 告诉状态源「这台电脑以前连上过没有」（任务 26）。
+     *
+     * 由 `CoreService` 在每次读到配置时调用（`lastOnlineAt != null` 即 true）。
+     * 它只影响 [deriveState] 里「错误 / 离线」的归类：以前连上过 + 电脑不在线 → 离线。
+     */
+    fun setHadOnlineBefore(hadOnline: Boolean) {
+        hadOnlineBefore.value = hadOnline
+    }
+
+
+    /**
+     * 用户主动点「连接」：按当前配置立刻重连一次（不等退避，也不改配置）。
+     *
+     * 配置不全时没有可连的地址，只把标记清零：那种错误要用户去设置页改，不该等他点按钮。
+     */
+    fun connectNow() {
+        commands.trySend(Command.ConnectNow)
+    }
+
     // ------------------------------------------------------------------
     // 指令执行（全部跑在 IO 作用域里）
     // ------------------------------------------------------------------
@@ -239,6 +321,35 @@ object PcStateProvider {
             }
 
             is Command.MockState -> mockState.value = command.state
+
+            Command.ConnectNow -> connectNowInternal()
+        }
+    }
+
+    /**
+     * 手动连接的实现（任务 26）：清零标记 → 按当前配置重连 → 开一个观察窗计时。
+     *
+     * 为什么要先断开再连：`connectInternal` 在「配置没变且已有客户端」时会短路，
+     * 那是为了避免改 MAC 之类把连接踢掉；用户主动点「连接」时必须真的重来一遍。
+     */
+    private suspend fun connectNowInternal() {
+        _manualConnectFailed.value = false
+        val current = config
+        if (current == null) {
+            // 配置不全：没有可连的地址，这里只清标记，错误横幅照常立即显示
+            Log.i(TAG, "手动连接：当前没有可用配置，跳过重连")
+            return
+        }
+        Log.i(TAG, "手动连接：按当前配置重连 ${'$'}{current.host}:${'$'}{current.port}")
+        disconnectInternal()
+        connectInternal(current)
+        // 观察窗：到点还没连上就把「手动连接失败」亮出来（界面据此显示错误横幅）
+        scope.launch {
+            delay(MANUAL_CONNECT_GRACE_MS)
+            if (_state.value != PcState.Online) {
+                _manualConnectFailed.value = true
+                Log.w(TAG, "手动连接在 ${'$'}{MANUAL_CONNECT_GRACE_MS}ms 内没有连上，放行错误横幅")
+            }
         }
     }
 
@@ -349,12 +460,19 @@ object PcStateProvider {
      * 合成四态。
      *
      * 优先级：Debug 覆盖 > 链路状态 > 轮询结果。
+     *
+     * ### 任务 26 的口径调整（使用者在收尾时明确拍板）
+     * 「电脑关机 / 电脑端没启动」是日常常态，不是要让用户排错的错误。
+     * 所以：**以前连上过这台电脑 + 现在的错误原因是「电脑不在线」那一类 → 判成「离线」**；
+     * `TokenInvalid` / `ConfigMissing` 仍然判成「错误」——那两种确实要用户动手改配置。
+     * `power.off → Offline` 的语义、以及其它三个分支一个字都没动。
      */
     private fun deriveState(
         linkState: WsLinkState,
         powerState: String?,
         polled: Boolean?,
-        mock: PcState?
+        mock: PcState?,
+        hadOnline: Boolean
     ): PcState {
         // Debug 的 mockPcState 覆盖点：全工程只有这一处判断（任务 05 只留接口）
         if (mock != null) return mock
@@ -372,7 +490,49 @@ object PcStateProvider {
             // WS 掉线时，如果面板可见期间问出过「电脑开着」，就显示在线（PC 开着但 WS 还没恢复）
             WsLinkState.Offline -> if (polled == true) PcState.Online else PcState.Offline
 
-            is WsLinkState.Error -> PcState.Error(linkState.reason)
+            // 任务 26：以前能连上、现在连不上（主机不通 / 端口没开 / 其它链路问题）→ 离线
+            is WsLinkState.Error -> if (hadOnline && linkState.reason.isComputerStandby()) {
+                PcState.Offline
+            } else {
+                PcState.Error(linkState.reason)
+            }
+        }
+    }
+
+    /**
+     * 这个错误原因是不是「电脑不在线」这一类常态（任务 26）。
+     *
+     * - [LinkError.HostUnreachable]：电脑关机 / 不在同一网段 / 防火墙；
+     * - [LinkError.AgentDown]：电脑开着，但 DeskLink 电脑端没启动；
+     * - [LinkError.Unknown]：连上了却异常断开之类，同样不需要用户改配置。
+     *
+     * token 错与配置不全是**配置问题**，必须继续显示成「错误」并给出排错提示。
+     */
+    private fun LinkError.isComputerStandby(): Boolean = when (this) {
+        LinkError.HostUnreachable, LinkError.AgentDown, LinkError.Unknown -> true
+        LinkError.TokenInvalid, LinkError.ConfigMissing -> false
+    }
+
+    /**
+     * 记录一次「跃迁到在线」（任务 26）。
+     *
+     * 三条约束：
+     * 1. 调用点只有上面 `collect` 里的那一处，条件是「上一个状态不是在线、新状态是在线」；
+     * 2. 写盘跑在 [scope]（`Dispatchers.IO`）里，主线程不碰磁盘；
+     * 3. 失败只记日志：异常在这里就被吃掉，**绝不影响状态流**——状态值在上面已经写完了，
+     *    哪怕磁盘满、权限异常，界面该显示什么还是显示什么。
+     */
+    private fun recordLastOnline() {
+        val recorder = lastOnlineRecorder ?: return
+        val at = System.currentTimeMillis()
+        scope.launch {
+            try {
+                recorder(at)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "记录上次在线时间失败（不影响连接状态）", e)
+            }
         }
     }
 
@@ -393,5 +553,8 @@ object PcStateProvider {
         data class PanelVisible(val visible: Boolean) : Command
         data class WolWaiting(val waiting: Boolean) : Command
         data class MockState(val state: PcState?) : Command
+
+        /** 用户点了「连接」：按当前配置立刻重连（任务 26）。 */
+        data object ConnectNow : Command
     }
 }

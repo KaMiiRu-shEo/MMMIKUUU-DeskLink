@@ -19,10 +19,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -70,6 +73,14 @@ class SettingsStore(
 
     /** 用来实现「后到的保存请求覆盖先到的」的序号，保证 500ms 只会真正写最后一次。 */
     private val saveSerial = AtomicLong(0L)
+
+    /**
+     * 「只改一个字段再整份写回」这条路径的互斥锁（任务 26）。
+     *
+     * 上次在线时间是后台自己写的，可能和用户正在设置页改配置的 [submit] 撞在一起；
+     * 两处都是「读当前值 → 改 → 整份落盘」，串行一下才不会互相把对方刚改的字段冲掉。
+     */
+    private val fieldWriteMutex = Mutex()
 
     /**
      * 磁盘上的配置是否已经读过一次。
@@ -162,6 +173,38 @@ class SettingsStore(
     suspend fun saveAppearance(appearance: AppearanceConfig): Boolean {
         if (!hasLoadedFromDisk) load()
         return save(_settings.value.copy(appearance = appearance))
+    }
+
+    /**
+     * 记录「最后一次连上电脑」的时刻（任务 26，唯一调用方是
+     * [com.mmmikuuu.desklink.net.PcStateProvider] 的「跃迁到在线」那一下）。
+     *
+     * 三条约束照任务书执行：
+     * 1. **防抖**：离上一次记录不到 [LAST_ONLINE_MIN_INTERVAL_MS]（1 分钟）就直接跳过，不写盘；
+     * 2. **不在主线程**：本方法本身是挂起的，[save] 内部还会再切一次 `Dispatchers.IO`；
+     * 3. **失败不影响界面**：写不进去只是返回 false，异常已经在 [writeToDisk] 里兜住并写了 `Log.e`，
+     *    不会抛给状态流（一次磁盘满不该把连接状态流打断）。
+     *
+     * 还没读过盘时先 [load] 一次：否则拿全默认值写回去，会把用户的 PC 地址 / token 全部冲掉。
+     *
+     * @param at 事件发生的毫秒时间戳；<= 0 视为无效值，直接忽略（0 会显示成「1970 年前」）
+     * @return true = 真的落盘了；false = 被防抖跳过 / 写失败 / 参数无效
+     */
+    suspend fun recordLastOnlineAt(at: Long): Boolean {
+        if (at <= 0L) {
+            Log.w(TAG, "忽略无效的上次在线时间：$at")
+            return false
+        }
+        if (!hasLoadedFromDisk) load()
+        return fieldWriteMutex.withLock {
+            val previous = _settings.value.lastOnlineAt
+            if (previous != null && at - previous < LAST_ONLINE_MIN_INTERVAL_MS) {
+                // 同一分钟内又连上（1/2/5/10 秒退避重连的抖动）：按防抖规则不再写盘
+                Log.d(TAG, "上次在线时间在 1 分钟内已记录过，本次跳过（防抖）")
+                return@withLock false
+            }
+            save(_settings.value.copy(lastOnlineAt = at))
+        }
     }
 
     /**
@@ -316,11 +359,16 @@ class SettingsStore(
             return false
         }
 
+        // 任务 26：上次在线时间只允许「变新」。
+        // 一份更早的快照（例如设置页 500ms 防抖窗口里抓到的旧值）不能把已经记下来的
+        // 「上次在线」冲回 null —— 那会让错误横幅从「上次在线：N 前」退回「从未连接成功」，正好是反的。
+        val incoming = mergeLastOnlineAt(settings)
+
         val prepared = try {
             val migrated = if (incomingVersion < CURRENT_SCHEMA_VERSION) {
-                migrateSettings(settings, incomingVersion)
+                migrateSettings(incoming, incomingVersion)
             } else {
-                settings
+                incoming
             }
             // 写盘前钳一次：保证磁盘上永远不会出现 200 / -5 这种越界值
             migrated.normalized()
@@ -355,6 +403,27 @@ class SettingsStore(
         // 日志页要能看到「本次操作记录」：每次真正落盘留一条，含改了什么
         RingLog.info(TAG, "配置已保存：" + changes)
         return true
+    }
+
+    /**
+     * 把入参里的「上次在线时间」与内存当前值合并（任务 26）。
+     *
+     * 规则只有一条：**只能变新，不能变回 null、也不能变旧**。
+     * 为什么需要：这个字段是后台自己在「跃迁到在线」时写的，而设置页保存用的是
+     * 「打开时抓的那份快照」，两者撞车时后写的一份会把新时间冲掉。
+     * 另外，用户原本就没改过它（快照里是 null）也不影响这次写盘，其它字段照旧按入参覆盖。
+     */
+    private fun mergeLastOnlineAt(incoming: AppSettings): AppSettings {
+        val known = _settings.value.lastOnlineAt
+        val next = incoming.lastOnlineAt
+        val merged = when {
+            // 内存里还没有记录：谁先记下就用谁的
+            known == null || known <= 0L -> next
+            // 入参没带 / 比已知的更旧：保留已知的（这是本条规则的核心）
+            next == null || next < known -> known
+            else -> next
+        }
+        return if (merged == next) incoming else incoming.copy(lastOnlineAt = merged)
     }
 
     /**
@@ -396,6 +465,8 @@ class SettingsStore(
         }
         if (before.transition != updated.transition) changes += "过渡动画已更新"
         if (before.appearance != updated.appearance) changes += "外观配置已更新"
+        // 任务 26：「上次在线」会自己写盘，日志里要能看见，否则没法确认防抖有没有生效
+        if (before.lastOnlineAt != updated.lastOnlineAt) changes += "上次在线时间已更新"
         if (before.debug != updated.debug) changes += "Debug 设置已更新（总开关=" + updated.debug.enabled + "）"
         if (changes.isEmpty()) return "内容无变化"
         return changes.joinToString("；")
@@ -432,6 +503,7 @@ class SettingsStore(
             current = when (version) {
                 0 -> migrateV0ToV1(current)
                 1 -> migrateV1ToV2(current)
+                2 -> migrateV2ToV3(current)
                 else -> throw IllegalStateException("缺少 schemaVersion=$version 的迁移函数")
             }
             version += 1
@@ -506,6 +578,26 @@ class SettingsStore(
     }
 
     /**
+     * v2 → v3 迁移（任务 26）。
+     *
+     * **只做一件事**：补上 `lastOnlineAt = null`（= 还没在这个版本里连上过电脑）。
+     * 其它字段一个都不动：ip / 端口 / token / 桌搭应用 / 三张背景图 / 主题模式
+     * 全部原样留在 JsonObject 里，解码时按原值读回（单测 `migrateV2ToV3KeepsAllFields` 逐项核对）。
+     *
+     * 注意：这是纯「读时迁移」，不写盘；原 JSON 在用户主动保存前保持原样。
+     */
+    private fun migrateV2ToV3(source: JsonObject): JsonObject {
+        val fields = source.toMutableMap()
+
+        // 已经有这个键（手工补过 / 将来回滚再升级）就保持原值，只补缺失的情况
+        if (!fields.containsKey("lastOnlineAt")) {
+            fields["lastOnlineAt"] = JsonNull
+        }
+        fields["schemaVersion"] = JsonPrimitive(3)
+        return JsonObject(fields)
+    }
+
+    /**
      * 统一的错误日志出口。
      *
      * 任务要求：读写失败「不许崩，也不许静默吞掉」。三件事一次做完：
@@ -540,7 +632,15 @@ class SettingsStore(
         const val TAG: String = "SettingsStore"
 
         /** 当前支持的配置结构版本。改结构时必须 +1 并补一个迁移函数。 */
-        const val CURRENT_SCHEMA_VERSION: Int = 2
+        const val CURRENT_SCHEMA_VERSION: Int = 3
+
+        /**
+         * 「上次在线时间」的写盘防抖窗口（毫秒）。
+         *
+         * 任务 26 硬性要求「同一分钟只写一次」：退避重连（1/2/5/10 秒）会在几十秒内反复
+         * 跃迁到在线，不防抖的话一次掉线就能写十几次盘。
+         */
+        const val LAST_ONLINE_MIN_INTERVAL_MS: Long = 60_000L
 
         /** 任务 15：配置"读失败"（DataStore 坏 / JSON 坏）的提示去重 key。 */
         const val TOAST_KEY_READ: String = "settings_store_read"

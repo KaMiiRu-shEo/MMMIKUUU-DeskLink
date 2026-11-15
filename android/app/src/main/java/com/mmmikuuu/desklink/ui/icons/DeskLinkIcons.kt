@@ -380,3 +380,106 @@ fun BackIcon(
         cap = StrokeCap.Round
     )
 }
+
+/**
+ * 重新连接：一圈带缺口的圆弧 + 末端一个箭头（任务 26 的「连接」按钮，图标-only，不带文字）。
+ *
+ * 为什么画「转一圈的箭头」而不是插头：这个按钮的语义是「再试一次连接」，
+ * 循环箭头是通用图语，和「开机」的电源符号也不会撞脸。
+ * 画布 24×24、线宽 2dp、圆头端点，和本文件其余图标同一套规格。
+ */
+@Composable
+fun ConnectIcon(
+    color: Color,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    visualSize: Dp = IconSpec.VisualSize,
+    strokeWidth: Dp = IconSpec.StrokeWidth
+) = GeometricIcon(color, contentDescription, modifier, visualSize, strokeWidth) { unit, stroke ->
+    // 圆弧：中心 (12,12)、半径 7.5；从 20° 顺时针扫 280°，右上留 80° 的缺口放箭头
+    val radius = 7.5f * unit
+    drawArc(
+        color = color,
+        startAngle = 20f,
+        sweepAngle = 280f,
+        useCenter = false,
+        topLeft = Offset(12f * unit - radius, 12f * unit - radius),
+        size = Size(radius * 2f, radius * 2f),
+        style = stroke
+    )
+    // 箭头：圆弧终点在 (15.75, 5.5)，切线方向朝右下；从终点往外画两条短线拼成「∧」
+    val tip = Offset(18.5f * unit, 7.1f * unit)
+    drawLine(
+        color = color,
+        start = tip,
+        end = Offset(14.5f * unit, 2.8f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = color,
+        start = tip,
+        end = Offset(12.8f * unit, 5.8f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}
+/**
+ * 模式切换：两条**平行且方向相反**的箭头（任务 26，悬浮面板「桌面 / 桌搭切换」用）。
+ *
+ * 为什么换成这个图形：切换键的语义是「在两个模式之间来回换」，
+ * 上下两条箭头一右一左正好表达「互换」；原来用的是单支「桌子」图标，读不出「切换」。
+ */
+@Composable
+fun SwapArrowsIcon(
+    color: Color,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    visualSize: Dp = IconSpec.VisualSize,
+    strokeWidth: Dp = IconSpec.StrokeWidth
+) = GeometricIcon(color, contentDescription, modifier, visualSize, strokeWidth) { unit, stroke ->
+    // 上一条：从左往右（y=9），右端一个向右的箭头
+    drawLine(
+        color = color,
+        start = Offset(4f * unit, 9f * unit),
+        end = Offset(20f * unit, 9f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = color,
+        start = Offset(20f * unit, 9f * unit),
+        end = Offset(15.8f * unit, 4.8f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = color,
+        start = Offset(20f * unit, 9f * unit),
+        end = Offset(15.8f * unit, 13.2f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    // 下一条：从右往左（y=15），左端一个向左的箭头
+    drawLine(
+        color = color,
+        start = Offset(20f * unit, 15f * unit),
+        end = Offset(4f * unit, 15f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = color,
+        start = Offset(4f * unit, 15f * unit),
+        end = Offset(8.2f * unit, 10.8f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = color,
+        start = Offset(4f * unit, 15f * unit),
+        end = Offset(8.2f * unit, 19.2f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}

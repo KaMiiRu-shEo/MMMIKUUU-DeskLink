@@ -8,7 +8,8 @@ import kotlinx.serialization.Serializable
  * 硬性约束（改一个字母后面联调就会炸）：
  * 1. 下面八个 @Serializable 类的字段名、类型、默认值与《任务书.md》§6 逐字一致；
  * 2. 不许新增 §6 没有的字段 —— 「perf 推送间隔」「性能悬浮窗列表」是预留项，
- *    见 FEASIBILITY.md F-17，首版不加；
+ *    见 FEASIBILITY.md F-17，首版不加。唯一例外是任务 26 的 lastOnlineAt
+ *    （「这条电脑以前连上过没有」的唯一依据，只用来改错误提示语，不参与任何判定）；
  * 3. 所有字段都必须有默认值，这样旧版本 JSON 缺字段时也能反序列化成功。
  *
  * 本文件唯一的「约定补充」是文件末尾的两个常量（DEFAULT_PROTECTED / DEFAULT_DESK_SETUP）：
@@ -147,7 +148,7 @@ data class AppearanceConfig(
  */
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val pcHost: String = "",
     val pcWsPort: Int = 8765,
     val authToken: String = "",
@@ -169,6 +170,10 @@ data class AppSettings(
     val protectedPackages: List<String> = DEFAULT_PROTECTED,
     // v2 新增：外观配置。默认深色 + 40% 蒙层，是用户在任务 21 收尾问题里拍板的。
     val appearance: AppearanceConfig = AppearanceConfig(),
+    // v3 新增（任务 26）：最后一次连上电脑的毫秒时间戳。
+    // null = 从未连上过（全新安装、或这台电脑一次都没握手成功）；0 也按 null 处理，避免显示「1970 年前」。
+    // 只给错误横幅的第二行提示语用，不参与四态判定，也不显示在「在线」状态里。
+    val lastOnlineAt: Long? = null,
     val debug: DebugConfig = DebugConfig()
 )
 

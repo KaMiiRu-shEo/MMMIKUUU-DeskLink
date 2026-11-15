@@ -83,6 +83,10 @@ class CoreService : Service() {
         // 先建渠道再 startForeground，顺序反了在 Android 8 上会没有通知
         createNotificationChannel()
         settingsStore = SettingsStore.get(this)
+        // 任务 26：把「上次在线时间」的写入钩子挂到状态源上。
+        // 状态源只在「跃迁到在线」那一下调它；钩子内部是 SettingsStore.recordLastOnlineAt
+        // （1 分钟防抖 + 写盘在 IO + 失败只记日志），所以挂在这里不会影响连接与四态。
+        PcStateProvider.setLastOnlineRecorder { at -> settingsStore.recordLastOnlineAt(at) }
         // 必须在 5 秒内进入前台，否则系统直接 ANR + 杀服务
         startForegroundCompat()
         // 亮灭屏接收器**运行时注册**（任务 08 硬性要求 3：不许写进 Manifest）
@@ -310,6 +314,10 @@ class CoreService : Service() {
      */
     private suspend fun applySettings(settings: AppSettings) {
         val debug = settings.debug
+        // 任务 26：告诉状态源「这台电脑以前连上过没有」。
+        // 以前连上过 + 现在连不上（主机不通 / 电脑端没启动）→ 判「离线」而不是「错误」，
+        // 这样「电脑关机」这种常态就不会被摆成一条要排错的错误横幅。
+        PcStateProvider.setHadOnlineBefore(settings.lastOnlineAt != null)
         // Debug 的覆盖判断只在 PcStateProvider 里做，这里只负责把值递过去
         PcStateProvider.applyMockState(if (debug.enabled) debug.mockPcState else null)
 

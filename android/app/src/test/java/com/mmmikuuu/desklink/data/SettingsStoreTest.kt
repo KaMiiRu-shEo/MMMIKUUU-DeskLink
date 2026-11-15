@@ -15,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,7 +29,10 @@ import java.io.File
  * 4. schemaVersion 比当前大时拒绝写入；
  * 5. v1 → v2 只复制过渡页背景图，旧字段一个不丢；
  * 6. v2 缺 appearance 时用默认值；
- * 7. 蒙层强度读写都钳进 0–80。
+ * 7. 蒙层强度读写都钳进 0–80；
+ * 8. 任务 26：lastOnlineAt 往返持久化；
+ * 9. 任务 26：v2 → v3 迁移后旧值（ip / token / 桌搭 / 三张背景图 / 主题模式）全保留、lastOnlineAt=null；
+ * 10. 任务 26：写「上次在线时间」有 1 分钟防抖，且不会冲掉别的字段。
  *
  * 说明：这里用真实的 DataStore（落在项目内的 `app/build/tmp` 下），不 mock 文件系统，
  * 这样「写进去的东西到底能不能读回来」才是真的被验证过。
@@ -140,7 +144,7 @@ class SettingsStoreTest {
         // 存的是「整块 JSON」：schemaVersion 与嵌套对象都必须在文件里
         val raw = readRawJson()
         assertNotNull("settings_json 应该已经写入", raw)
-        assertTrue("整块 JSON 里应当有 schemaVersion", raw!!.contains("\"schemaVersion\":2"))
+        assertTrue("整块 JSON 里应当有 schemaVersion", raw!!.contains("\"schemaVersion\":3"))
         assertTrue("整块 JSON 里应当有 deskSetup", raw.contains("\"deskSetup\""))
         assertTrue("整块 JSON 里应当有 protectedPackages", raw.contains("\"protectedPackages\""))
         assertTrue("整块 JSON 里应当有 appearance", raw.contains("\"appearance\""))
@@ -192,9 +196,9 @@ class SettingsStoreTest {
     }
 
     /**
-     * 用例 3：schemaVersion 0 → 2 迁移（0→1 分支保持原样，继续走到 2）。
+     * 用例 3：schemaVersion 0 → 3 迁移（0→1、1→2 分支保持原样，再走 2→3）。
      *
-     * 期望：老配置里用户填过的值一个不少，缺的新字段补成默认值，版本号变成 2。
+     * 期望：老配置里用户填过的值一个不少，缺的新字段补成默认值，版本号变成当前版本。
      */
     @Test
     fun migratesSchemaVersionZeroToCurrent() = runTest {
@@ -214,7 +218,7 @@ class SettingsStoreTest {
 
         val migrated = store.load()
 
-        assertEquals("版本号必须迁移到 2", 2, migrated.schemaVersion)
+        assertEquals("版本号必须迁移到当前版本 3", 3, migrated.schemaVersion)
         // 用户填过的值原样保留
         assertEquals("172.16.5.9", migrated.pcHost)
         assertEquals(9443, migrated.pcWsPort)
@@ -233,11 +237,11 @@ class SettingsStoreTest {
         // 写入路径同样要迁移：v0 的对象落盘之后必须是 v2
         assertTrue(store.save(AppSettings(schemaVersion = 0, pcHost = "192.168.1.30")))
         val afterSave = store.load()
-        assertEquals("写盘后版本号必须是 2", 2, afterSave.schemaVersion)
+        assertEquals("写盘后版本号必须是 3", 3, afterSave.schemaVersion)
         assertEquals("192.168.1.30", afterSave.pcHost)
         assertTrue(
-            "落盘的 JSON 里 schemaVersion 必须是 2",
-            readRawJson()!!.contains("\"schemaVersion\":2")
+            "落盘的 JSON 里 schemaVersion 必须是 3",
+            readRawJson()!!.contains("\"schemaVersion\":3")
         )
     }
 
@@ -290,7 +294,7 @@ class SettingsStoreTest {
 
         val migrated = store.load()
 
-        assertEquals("版本号必须迁移到 2", 2, migrated.schemaVersion)
+        assertEquals("版本号必须迁移到当前版本 3", 3, migrated.schemaVersion)
         // 用户填过的旧字段逐项保留
         assertEquals("192.168.1.2", migrated.pcHost)
         assertEquals(8765, migrated.pcWsPort)
@@ -345,7 +349,7 @@ class SettingsStoreTest {
 
         val loaded = store.load()
 
-        assertEquals(2, loaded.schemaVersion)
+        assertEquals("v2 读进来后要升到 3", 3, loaded.schemaVersion)
         assertEquals("10.0.0.9", loaded.pcHost)
         assertEquals("v2-token", loaded.authToken)
         assertEquals(AppearanceConfig(), loaded.appearance)
@@ -420,6 +424,175 @@ class SettingsStoreTest {
         val reloaded = store.load()
         assertEquals("192.168.1.10", reloaded.pcHost)
         assertEquals(SettingsStore.CURRENT_SCHEMA_VERSION, reloaded.schemaVersion)
+    }
+
+    /**
+     * 用例 8：lastOnlineAt 往返持久化（任务 26）。
+     *
+     * 期望：写进去的毫秒时间戳读回来一个不差，整块 JSON 里也有这个键；
+     * 全新配置（没写过磁盘）默认值是 null = 从未连上过。
+     */
+    @Test
+    fun lastOnlineAtRoundTrip() = runTest {
+        val at = 1_700_000_123_456L
+        val original = AppSettings(
+            pcHost = "192.168.1.2",
+            authToken = "token-keep-me",
+            lastOnlineAt = at
+        )
+
+        assertTrue("保存应当成功", store.save(original))
+        assertEquals("上次在线时间必须原样读回来", at, store.load().lastOnlineAt)
+        assertEquals("内存里的值也要同步", at, store.settings.value.lastOnlineAt)
+        assertTrue(
+            "整块 JSON 里必须有 lastOnlineAt",
+            readRawJson()!!.contains("\"lastOnlineAt\":" + at)
+        )
+
+        // 默认值必须是 null（= 从未连上过），不能是 0
+        assertNull("AppSettings 默认值必须是 null", AppSettings().lastOnlineAt)
+    }
+
+    /**
+     * 用例 9：v2 → v3 迁移（任务 26）。
+     *
+     * 构造一份「手机上正在用的 v2 配置」：ip / 端口 / token / 桌搭应用 / 过渡页 / 三张背景图 /
+     * 主题模式 / 减少动效 / debug 全都有，就是没有 lastOnlineAt。
+     * 期望：版本升到 3，**旧值逐项保留**，lastOnlineAt 补成 null，读迁移不改写原文件。
+     */
+    @Test
+    fun migrateV2ToV3KeepsAllFields() = runTest {
+        val v2Json = """
+            {
+              "schemaVersion": 2,
+              "pcHost": "192.168.1.2",
+              "pcWsPort": 8765,
+              "authToken": "v2-token-keep-me",
+              "readyPort": 445,
+              "wolMac": "AA:BB:CC:DD:EE:FF",
+              "wolBroadcast": "192.168.1.255",
+              "deskSetup": {
+                "foregroundApp": "cn.youxiao.flitik",
+                "backgroundApps": ["com.pavostudio.live2dviewerex.floatingviewer"]
+              },
+              "transition": {
+                "imageUri": "content://test/transition-old",
+                "title": "正在唤醒电脑…",
+                "subtitle": "旧配置副标题",
+                "backgroundColorHex": "#FF000000",
+                "effect": "fade",
+                "shutdownDurationMs": 3000
+              },
+              "autoEnterDeskOnBoot": false,
+              "autoShowPanelOnScreenOn": false,
+              "gridSizeDp": 24,
+              "logBufferSize": 600,
+              "appearance": {
+                "themeMode": "light",
+                "reduceMotion": true,
+                "mainBackgroundUri": "content://test/main-image",
+                "panelBackgroundUri": "content://test/panel-image",
+                "transitionBackgroundUri": "content://test/transition-image",
+                "scrimPercent": 65
+              },
+              "debug": { "enabled": true, "verboseLog": true, "mockPcState": "off" }
+            }
+        """.trimIndent()
+        writeRawJson(v2Json)
+
+        val migrated = store.load()
+
+        assertEquals("版本号必须升到 3", 3, migrated.schemaVersion)
+        // —— 连接相关 ——
+        assertEquals("192.168.1.2", migrated.pcHost)
+        assertEquals(8765, migrated.pcWsPort)
+        assertEquals("v2-token-keep-me", migrated.authToken)
+        assertEquals(445, migrated.readyPort)
+        assertEquals("AA:BB:CC:DD:EE:FF", migrated.wolMac)
+        assertEquals("192.168.1.255", migrated.wolBroadcast)
+        // —— 桌搭应用 ——
+        assertEquals(
+            DeskSetup(
+                foregroundApp = PACKAGE_FLIP_CLOCK,
+                backgroundApps = listOf(PACKAGE_LIVE2D)
+            ),
+            migrated.deskSetup
+        )
+        // —— 过渡页与其它开关 ——
+        assertEquals("content://test/transition-old", migrated.transition.imageUri)
+        assertEquals("旧配置副标题", migrated.transition.subtitle)
+        assertFalse(migrated.autoEnterDeskOnBoot)
+        assertFalse(migrated.autoShowPanelOnScreenOn)
+        assertEquals(24, migrated.gridSizeDp)
+        assertEquals(600, migrated.logBufferSize)
+        // —— 外观：主题模式 + 三张背景图 + 减少动效 + 蒙层 ——
+        assertEquals("light", migrated.appearance.themeMode)
+        assertTrue(migrated.appearance.reduceMotion)
+        assertEquals("content://test/main-image", migrated.appearance.mainBackgroundUri)
+        assertEquals("content://test/panel-image", migrated.appearance.panelBackgroundUri)
+        assertEquals(
+            "content://test/transition-image",
+            migrated.appearance.transitionBackgroundUri
+        )
+        assertEquals(65, migrated.appearance.scrimPercent)
+        // —— debug ——
+        assertTrue(migrated.debug.enabled)
+        assertEquals("off", migrated.debug.mockPcState)
+        // —— 新增字段：补默认 null ——
+        assertNull("v2 没有这个字段，迁移后必须是 null（= 从未连上过）", migrated.lastOnlineAt)
+        // 读迁移不写盘：原文件仍是用户那份 v2
+        assertEquals("读操作不允许改写原文件", v2Json, readRawJson())
+
+        // 写路径也要把版本号写成 3，且保留刚迁移出来的时间戳语义（这里是 null）
+        assertTrue(store.save(migrated.copy(pcHost = "192.168.1.99")))
+        val afterSave = store.load()
+        assertEquals(3, afterSave.schemaVersion)
+        assertEquals("192.168.1.99", afterSave.pcHost)
+        assertEquals("v2-token-keep-me", afterSave.authToken)
+        assertNull(afterSave.lastOnlineAt)
+        assertTrue(readRawJson()!!.contains("\"lastOnlineAt\":null"))
+    }
+
+    /**
+     * 用例 10：写「上次在线时间」的防抖与副作用（任务 26）。
+     *
+     * 期望：1 分钟内重复记录只写一次盘；超过 1 分钟才允许再写；
+     * 并且写这个字段不许把用户的 ip / token / 外观冲掉（这是「只改一个字段」的底线）。
+     */
+    @Test
+    fun recordLastOnlineAtDebouncesWithinOneMinute() = runTest {
+        val base = 1_700_000_000_000L
+        assertTrue(
+            store.save(
+                AppSettings(
+                    pcHost = "10.0.0.5",
+                    authToken = "token-keep",
+                    appearance = AppearanceConfig(themeMode = "light")
+                )
+            )
+        )
+
+        assertTrue("第一次记录必须落盘", store.recordLastOnlineAt(base))
+        assertEquals(base, store.load().lastOnlineAt)
+
+        assertFalse(
+            "同一分钟内再记一次必须被防抖掉",
+            store.recordLastOnlineAt(base + 30_000L)
+        )
+        assertEquals("被防抖跳过时磁盘值不许变", base, store.load().lastOnlineAt)
+
+        assertTrue("超过 1 分钟后允许再写", store.recordLastOnlineAt(base + 61_000L))
+        assertEquals(base + 61_000L, store.load().lastOnlineAt)
+
+        // 只该改这一个字段：其它配置一个都不许丢
+        val after = store.load()
+        assertEquals("10.0.0.5", after.pcHost)
+        assertEquals("token-keep", after.authToken)
+        assertEquals("light", after.appearance.themeMode)
+
+        // 非法时间戳（0 / 负数）直接忽略，不写盘
+        assertFalse("0 不是合法时间戳", store.recordLastOnlineAt(0L))
+        assertEquals(base + 61_000L, store.load().lastOnlineAt)
     }
 
     // ------------------------------------------------------------------
