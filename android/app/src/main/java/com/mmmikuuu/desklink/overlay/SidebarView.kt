@@ -8,23 +8,21 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,9 +39,6 @@ private const val STRIP_HEIGHT_DP = 96
 
 /** 小条背景不透明度：0.35，远低于 Android 12+ 的 0.8 遮挡上限（F-05）。 */
 private const val STRIP_ALPHA = 0.35f
-
-/** 小条左侧圆角（dp）；右侧贴边，所以右边不圆。 */
-private const val STRIP_CORNER_DP = 6
 
 /** 旋转后补一次重排的延迟（毫秒）：等系统栏 insets 稳定，避免把导航栏当成可用区域。 */
 private const val RELAYOUT_SETTLE_MS = 400L
@@ -514,13 +509,24 @@ object SidebarOverlay {
 }
 
 /**
- * 小条本体：一条 12dp 宽、0.35 不透明度的黑色竖条，左侧圆角。
+ * 小条本体（任务 24 新视觉）：一条 **12dp 宽**、0.35 不透明度的**切角信号条**。
  *
- * 中间那道很细的白色高光只是「能看见」用的装饰，不是手柄，也不参与任何吸附逻辑。
+ * ### 外观（只换视觉，几何与交互一行没动）
+ * - 形状：左侧上下各 4dp 切角（令牌 Radius.sm），右侧贴屏幕边缘保持直角；
+ * - 底：令牌 Tokens.Dark.page 按 STRIP_ALPHA（0.35）铺一层，保住「不挡住桌面」；
+ * - **双色边**：外侧 1dp 近黑描边 + 内侧 1dp 冷白描边（0.85 alpha）。
+ *   深色壁纸上靠冷白边被看见，浅色壁纸上靠近黑边被看见，两边都不会「消失」；
+ * - 中间 2dp 青色竖线（Tokens.Dark.accent）是方向 A 的信号语言，纯装饰、不是手柄。
  *
- * 两种手势并存，互不抢：
- * - 按住上下拖 = 移动小条（超过触摸阈值才被当成拖动，拖动会吃掉后续事件，点击随之取消）；
- * - 原位轻点（没有超过阈值就松手）= [onTap]（任务 10：弹出悬浮控制面板）。
+ * **明确不做**：不画圆角胶囊、不做渐变、不做发光边（DESIGN.md §七 明确不做高光边）。
+ *
+ * ### 交互（与任务 09 / 10 完全一致）
+ * 点击与拖动用两个独立的 pointerInput：拖动一旦超过触摸阈值并 consume 事件，
+ * detectTapGestures 会因为「事件已被消费」自动判定为取消，所以不会一次手势触发两件事。
+ * - 按住上下拖 = 移动小条；
+ * - 原位轻点 = [onTap]（弹出悬浮控制面板）。
+ *
+ * 画布本身不接收任何其它手势；所有拖动 / 点击的 modifier 与顺序都保持原样。
  */
 @Composable
 private fun SidebarStrip(
@@ -530,20 +536,10 @@ private fun SidebarStrip(
     onDragCancel: () -> Unit,
     onTap: () -> Unit
 ) {
-    Box(
+    Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .clip(
-                RoundedCornerShape(
-                    topStart = STRIP_CORNER_DP.dp,
-                    topEnd = 0.dp,
-                    bottomEnd = 0.dp,
-                    bottomStart = STRIP_CORNER_DP.dp
-                )
-            )
-            .background(Color.Black.copy(alpha = STRIP_ALPHA))
-            // 点击与拖动用两个独立的 pointerInput：拖动一旦超过触摸阈值并 consume 事件，
-            // detectTapGestures 会因为「事件已被消费」自动判定为取消，所以不会一次手势触发两件事
+            // 点击与拖动用两个独立的 pointerInput（与改版前逐字一致）
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { onTap() })
             }
@@ -557,17 +553,55 @@ private fun SidebarStrip(
                         onDrag(dragAmount)
                     }
                 )
-            },
-        contentAlignment = Alignment.Center
+            }
     ) {
-        Box(
-            modifier = Modifier
-                .width(2.dp)
-                .height(28.dp)
-                .background(
-                    color = Color.White.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(1.dp)
-                )
+        val widthPx = size.width
+        val heightPx = size.height
+        // 切角边长直接取令牌 Radius.sm（4dp），不在这里写第二份数值
+        val cutPx = Tokens.Radius.sm.toPx()
+        val outlinePx = 1.dp.toPx()
+
+        // 外侧路径：左侧上下切角，右侧贴边保持直角
+        val bodyPath = Path().apply {
+            moveTo(cutPx, 0f)
+            lineTo(widthPx, 0f)
+            lineTo(widthPx, heightPx)
+            lineTo(cutPx, heightPx)
+            lineTo(0f, heightPx - cutPx)
+            lineTo(0f, cutPx)
+            close()
+        }
+
+        // 底：令牌近黑，0.35 不透明度（沿用 STRIP_ALPHA，不改口径）
+        drawPath(bodyPath, Tokens.Dark.page.copy(alpha = STRIP_ALPHA))
+        // 双色边的外层：近黑，浅色壁纸上负责「看得见」
+        drawPath(bodyPath, Tokens.Dark.page, style = Stroke(width = outlinePx))
+
+        // 双色边的内层：冷白，深色壁纸上负责「看得见」；右侧同样内缩 1px，给外描边让位
+        val innerPath = Path().apply {
+            val inset = outlinePx
+            moveTo(cutPx + inset, inset)
+            lineTo(widthPx - inset, inset)
+            lineTo(widthPx - inset, heightPx - inset)
+            lineTo(cutPx + inset, heightPx - inset)
+            lineTo(inset, heightPx - cutPx - inset)
+            lineTo(inset, cutPx + inset)
+            close()
+        }
+        drawPath(
+            innerPath,
+            Tokens.Dark.ink.copy(alpha = 0.85f),
+            style = Stroke(width = outlinePx)
+        )
+
+        // 中间青色信号线：纯装饰，不参与命中判定
+        val signalHalf = 14.dp.toPx()
+        drawLine(
+            color = Tokens.Dark.accent,
+            start = Offset(widthPx / 2f, heightPx / 2f - signalHalf),
+            end = Offset(widthPx / 2f, heightPx / 2f + signalHalf),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
         )
     }
 }

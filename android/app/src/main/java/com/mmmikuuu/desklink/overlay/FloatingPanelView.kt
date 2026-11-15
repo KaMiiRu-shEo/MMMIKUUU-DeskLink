@@ -4,22 +4,41 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.net.Uri
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.R
+import com.mmmikuuu.desklink.data.AppearanceConfig
+import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
 import com.mmmikuuu.desklink.mode.ModeController
@@ -29,6 +48,7 @@ import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.ui.MainActivity
 import com.mmmikuuu.desklink.ui.TransitionOverlay
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +57,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 /** 日志 tag：adb logcat -s FloatingPanelView。 */
@@ -154,9 +175,11 @@ class FloatingPanelView(
         }
 
         view.setContent {
-            // 只读两个 StateFlow：状态与电脑名都不在内容层重新计算
+            // 只读三个 StateFlow：状态、电脑名与外观配置都不在内容层重新计算
             val state by PcStateProvider.state.collectAsState()
             val pcName by PcStateProvider.pcName.collectAsState()
+            // 任务 24：背景图与蒙层来自 appearance（SAF 持久化 URI），这里只读、不申请权限
+            val settings by SettingsStore.get(ctx).settings.collectAsState()
 
             Box(
                 modifier = Modifier
@@ -172,6 +195,14 @@ class FloatingPanelView(
                 // 面板比窗口矮时居中，看起来像一张浮起来的卡片
                 contentAlignment = Alignment.Center
             ) {
+                // 任务 24：容器背景（图片 + 蒙层 / 令牌半透明底）铺满整个窗口，
+                // 内容层 ControlContent 原样叠在上面；背景层不参与任何手势。
+                PanelBackground(
+                    imageUri = settings.appearance.panelBackgroundUri,
+                    scrimPercent = settings.appearance.scrimPercent,
+                    portrait = portrait,
+                    modifier = Modifier.fillMaxSize()
+                )
                 ControlContent(
                     state = state,
                     pcName = pcName,
@@ -338,6 +369,204 @@ class FloatingPanelView(
         }
         view.post { onRequestClose(reason) }
     }
+}
+
+/**
+ * 悬浮面板容器背景（任务 24）。
+ *
+ * 三种情况，按优先级：
+ * 1. `appearance.panelBackgroundUri` 有图 → 显示图片（铺满、裁剪）+ 一层按 `scrimPercent` 调深的蒙层；
+ * 2. 有图但读不到（URI 失效 / 权限被回收）→ 自动退回第 3 种，绝不崩、也绝不发起权限申请；
+ * 3. 无图 → 令牌 [Tokens.Panel.overlayBackground] 的 75% 半透明底。
+ *
+ * **为什么图片层整体只有 0.75 的 alpha**：面板底下是 Live2D / 桌面，硬性要求是「不许全实心」。
+ * 0.75 直接取自令牌 [Tokens.Panel.overlayBackground].alpha，与原先的面板不透明度语义完全一致；
+ * 蒙层画在 0.75 这一层内部，所以无论蒙层多深，**背景这一层**对下层的遮挡上限仍是 0.75。
+ * 内容卡片自己那层 75% 底由 ControlContent 负责（任务 22 组，本任务不改），
+ * 本任务只保证「没有图时不额外叠底」，避免两层 0.75 叠成 0.94。
+ *
+ * 圆角与描边按 DESIGN.md：面板走 [Tokens.Radius.lg]（16dp），边界走 1dp [Tokens.Dark.line]。
+ * 本层只负责「画画」，不挂任何 pointerInput，拖动 / 点击 / 自动收起计时都不受影响。
+ *
+ * @param imageUri 已持久化的 SAF URI 字符串；null 或空白表示不设图
+ * @param scrimPercent 蒙层强度（0–80），越界会被钳回
+ * @param portrait true = 竖屏；只用来算解码目标尺寸，不参与布局
+ */
+@Composable
+private fun PanelBackground(
+    imageUri: String?,
+    scrimPercent: Int,
+    portrait: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val (widthDp, heightDp) = FloatingPanelGeometry.sizeDp(portrait)
+    // 解码目标 = 面板窗口的真实像素尺寸；Crop 铺满，所以按「盖住」算采样倍数
+    val targetWidthPx = with(density) { widthDp.dp.roundToPx() }
+    val targetHeightPx = with(density) { heightDp.dp.roundToPx() }
+
+    // 只读已持久化的 URI：读失败就保持 null（回退令牌底色），不在这里请求任何权限
+    val decoded by produceState<ImageBitmap?>(
+        null,
+        imageUri,
+        targetWidthPx,
+        targetHeightPx
+    ) {
+        value = if (imageUri.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                decodePanelBackground(context, imageUri, targetWidthPx, targetHeightPx)
+                    ?.asImageBitmap()
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(Tokens.Radius.lg)
+    val bitmap = decoded
+    Box(
+        modifier = modifier
+            .clip(shape)
+            // 只在「没有图」时铺令牌半透明底：有图时不能再垫一层，否则两层 0.75 叠成 0.94，
+            // 就把底下的 Live2D 遮掉了（硬性要求 4）
+            .then(
+                if (bitmap == null) {
+                    Modifier.background(Tokens.Panel.overlayBackground)
+                } else {
+                    Modifier
+                }
+            )
+            .border(width = 1.dp, color = Tokens.Dark.line, shape = shape)
+    ) {
+        if (bitmap != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 整层 0.75 alpha：图片与蒙层合成后对下层的遮挡仍然是 0.75
+                    .graphicsLayer { alpha = PANEL_IMAGE_ALPHA }
+            ) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                // 蒙层：0–80% 由用户在设置里调；颜色用令牌 page，不另写色值
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Tokens.Dark.page.copy(
+                                alpha = scrimPercent.coerceIn(
+                                    AppearanceConfig.SCRIM_PERCENT_MIN,
+                                    AppearanceConfig.SCRIM_PERCENT_MAX
+                                ) / 100f
+                            )
+                        )
+                )
+            }
+        }
+    }
+}
+
+/** 面板图片层的不透明度：直接复用令牌 75%，不在这里写第二个魔数。 */
+private val PANEL_IMAGE_ALPHA: Float = Tokens.Panel.overlayBackground.alpha
+
+/** 极端长图的总像素上限（约 16MB ARGB）：超过就继续翻倍采样，避免一次解码吃掉几十 MB。 */
+private const val MAX_PANEL_IMAGE_PIXELS: Long = 4_000_000L
+
+/** 采样倍数上限：防止异常尺寸把 `sample * 2` 算溢出。 */
+private const val MAX_PANEL_SAMPLE: Int = 1 shl 16
+
+/**
+ * 在 IO 线程解码面板背景图：先读尺寸，再按「铺满窗口」需要的分辨率采样。
+ *
+ * 读不到（URI 失效 / 没有持久化权限 / 图片损坏）返回 null，调用方回退令牌底色。
+ * 这里**只读**，不调用 takePersistableUriPermission —— 权限在选图那一刻已经持久化。
+ */
+private fun decodePanelBackground(
+    context: Context,
+    uriString: String,
+    targetWidthPx: Int,
+    targetHeightPx: Int
+): Bitmap? {
+    val uri = Uri.parse(uriString)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "读取悬浮面板背景图尺寸失败，回退令牌底色：${e.message}")
+        return null
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        Log.w(TAG, "悬浮面板背景图尺寸非法：${bounds.outWidth}x${bounds.outHeight}，回退令牌底色")
+        return null
+    }
+
+    val sampleSize = panelSampleSize(
+        srcWidth = bounds.outWidth,
+        srcHeight = bounds.outHeight,
+        targetWidth = targetWidthPx,
+        targetHeight = targetHeightPx
+    )
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, options)
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "解码悬浮面板背景图失败，回退令牌底色：${e.message}")
+        null
+    }?.also { bitmap ->
+        Log.i(
+            TAG,
+            "悬浮面板背景图已解码：原图 ${bounds.outWidth}x${bounds.outHeight}，" +
+                "目标 ${targetWidthPx}x${targetHeightPx}，inSampleSize=$sampleSize，" +
+                "结果 ${bitmap.width}x${bitmap.height}"
+        )
+    }
+}
+
+/**
+ * 算「铺满（Crop）」用的 inSampleSize（2 的幂）。
+ *
+ * 与过渡页的 fitCenter 算法不同：这里必须保证解码后的图能盖住窗口的两个方向，
+ * 否则放大时会糊。最后再按总像素数兜一层，防止 1000×20000 这类长图解码爆内存。
+ */
+private fun panelSampleSize(
+    srcWidth: Int,
+    srcHeight: Int,
+    targetWidth: Int,
+    targetHeight: Int
+): Int {
+    if (srcWidth <= 0 || srcHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) return 1
+    // Crop 的缩放比取「宽、高各自盖住」里更大的那个
+    val coverScale = maxOf(
+        targetWidth.toDouble() / srcWidth.toDouble(),
+        targetHeight.toDouble() / srcHeight.toDouble()
+    )
+    val neededWidth = (srcWidth * coverScale).coerceAtLeast(1.0)
+    val neededHeight = (srcHeight * coverScale).coerceAtLeast(1.0)
+
+    var sample = 1
+    while (sample < MAX_PANEL_SAMPLE &&
+        (srcWidth / (sample * 2)).toDouble() >= neededWidth &&
+        (srcHeight / (sample * 2)).toDouble() >= neededHeight
+    ) {
+        sample *= 2
+    }
+    while (sample < MAX_PANEL_SAMPLE) {
+        val pixels = (srcWidth.toLong() / sample) * (srcHeight.toLong() / sample)
+        if (pixels <= MAX_PANEL_IMAGE_PIXELS) break
+        sample *= 2
+    }
+    return sample
 }
 
 /**

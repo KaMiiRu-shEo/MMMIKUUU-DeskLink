@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.overlay.OverlayGeometryHelper.BoxDp
@@ -235,6 +236,14 @@ object AlignGuide {
 }
 
 /**
+ * 参考线的线宽（dp）：按 DESIGN.md「六、图标规范」的线条口径 1.5dp。
+ *
+ * 参考线不是图标，但它与图标一样是「细线 + 圆头」的同一套描边语言；
+ * 颜色仍然固定取 [Tokens.guide]（辅助线红，不是 danger），任务 24 只调粗细与端点。
+ */
+private const val GUIDE_STROKE_WIDTH_DP: Float = 1.5f
+
+/**
  * 参考线画布：**一个 Canvas 画完全部参考线**。
  *
  * 默认没有任何调用点。将来性能悬浮窗进入编辑模式时，把它铺满屏幕、
@@ -243,14 +252,14 @@ object AlignGuide {
  * @param guides 要画的线（dp）
  * @param modifier 外部布局修饰符，通常用 fillMaxSize()
  * @param color 线色，默认 Tokens.guide（#FF4D4F 辅助线红，不是错误色）
- * @param strokeWidthDp 线宽（dp）
+ * @param strokeWidthDp 线宽（dp），默认 1.5dp（DESIGN.md 的描边口径）
  */
 @Composable
 fun AlignGuideCanvas(
     guides: List<AlignGuide.Line>,
     modifier: Modifier = Modifier,
     color: Color = Tokens.guide,
-    strokeWidthDp: Int = 1
+    strokeWidthDp: Float = GUIDE_STROKE_WIDTH_DP
 ) {
     Canvas(modifier = modifier) {
         drawAlignGuides(guides, color, strokeWidthDp)
@@ -261,11 +270,15 @@ fun AlignGuideCanvas(
  * 真正画线的逻辑（DrawScope 扩展，方便单测或预览时复用）。
  *
  * 全部线只走一个 DrawScope，不创建子 View。
+ *
+ * 端点：**圆头**（StrokeCap.Round），与 DESIGN.md「端点 / 拐角：圆头、圆角」一致——
+ * 参考线两端不做方角，避免在屏幕边缘出现「被切断」的硬角。
+ * 吸附阈值 [AlignGuide.THRESHOLD_DP] 仍是 12dp，本文件这次只动线宽与端点，不动任何计算。
  */
 fun DrawScope.drawAlignGuides(
     guides: List<AlignGuide.Line>,
     color: Color = Tokens.guide,
-    strokeWidthDp: Int = 1
+    strokeWidthDp: Float = GUIDE_STROKE_WIDTH_DP
 ) {
     if (guides.isEmpty()) return
     val stroke = strokeWidthDp.dp.toPx()
@@ -273,10 +286,22 @@ fun DrawScope.drawAlignGuides(
         val position = line.positionDp.dp.toPx()
         when (line.axis) {
             AlignGuide.Axis.VERTICAL ->
-                drawLine(color, Offset(position, 0f), Offset(position, size.height), stroke)
+                drawLine(
+                    color = color,
+                    start = Offset(position, 0f),
+                    end = Offset(position, size.height),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
 
             AlignGuide.Axis.HORIZONTAL ->
-                drawLine(color, Offset(0f, position), Offset(size.width, position), stroke)
+                drawLine(
+                    color = color,
+                    start = Offset(0f, position),
+                    end = Offset(size.width, position),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
         }
     }
 }

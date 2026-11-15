@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -30,6 +29,8 @@ import androidx.compose.ui.graphics.toArgb
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
+import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
@@ -56,11 +57,16 @@ private const val EXTRA_TITLE = "extra_transition_title"
 /** Intent 里存副标题（来自 TransitionConfig.subtitle）。 */
 private const val EXTRA_SUBTITLE = "extra_transition_subtitle"
 
-/** Intent 里存背景色（来自 TransitionConfig.backgroundColorHex）。 */
-private const val EXTRA_BACKGROUND = "extra_transition_background"
-
-/** Intent 里存背景图 URI（来自 TransitionConfig.imageUri）。 */
+/**
+ * Intent 里存背景图 URI。
+ *
+ * 任务 24 起优先放 `appearance.transitionBackgroundUri`；该字段为空时退回旧的
+ * `TransitionConfig.imageUri`（迁移只做复制、旧字段不删，见台账 21I）。
+ */
 private const val EXTRA_IMAGE_URI = "extra_transition_image_uri"
+
+/** Intent 里存蒙层强度（%，来自 appearance.scrimPercent，0–80）。 */
+private const val EXTRA_SCRIM_PERCENT = "extra_transition_scrim_percent"
 
 /** Intent 里存动效（来自 TransitionConfig.effect；目前只按 fade 播放）。 */
 private const val EXTRA_EFFECT = "extra_transition_effect"
@@ -89,13 +95,24 @@ private const val REASON_SIZE_SP = 16f
 private const val NOTE_SIZE_SP = 14f
 
 /**
+ * 有背景图时，蒙层强度的可读性下限（%）。
+ *
+ * 设置页允许把 appearance.scrimPercent 调到 0；但过渡页是**白字压在图片上**，
+ * 浅色照片 + 0% 蒙层会让标题直接看不见。所以过渡页在实际渲染时至少压 35%，
+ * 用户调得更高就按用户的来（上限仍是 80）。
+ * 无图时不加这一层：令牌底色本身已经够深。
+ */
+private const val MIN_IMAGE_SCRIM_PERCENT = 35
+
+/**
  * 过渡页（任务 13，任务书 §10）。
  *
  * ### 它是什么
  * 用户点「开机」后要等 20–60 秒，这段时间不能只转圈。本 Activity 是一张
  * **透明主题**（`Theme.Translucent.NoTitleBar`）的全屏过场页：
- * - 背景：有 `TransitionConfig.imageUri` 就显示图片（`fitCenter`，留边用 `backgroundColorHex` 填充），
- *   没有就纯色；
+ * - 背景：优先用 `appearance.transitionBackgroundUri`，为空再退回旧的 `transition.imageUri`；
+ *   有图走 `fitCenter`（留边填令牌底色）+ 可读性蒙层，无图则令牌底色 + 标题；
+ *   颜色一律取 `Tokens`，不依赖 Activity 的 MaterialTheme；
  * - 内容：标题 + 副标题（默认「正在唤醒电脑…」）；
  * - 开机：监听 [WakeController] 的终态，成功立刻淡出 `finish()`，失败显示原因 +「重试」「取消」；
  * - 关机：按 `shutdownDurationMs` 到点自动淡出 `finish()`，**没有任何跳过按钮**（任务书 §19）。
@@ -129,6 +146,9 @@ class TransitionOverlay : Activity() {
 
     /** `fitCenter` 的背景图；没有图时保持 GONE。 */
     private var imageView: ImageView? = null
+
+    /** 背景图上的可读性蒙层；无图或图片读取失败时保持 GONE。 */
+    private var scrimView: View? = null
 
     /** 标题：等待时是「正在唤醒电脑…」，失败时是「唤醒失败」。 */
     private var titleView: TextView? = null
@@ -282,6 +302,7 @@ class TransitionOverlay : Activity() {
         imageUri = null
         root = null
         imageView = null
+        scrimView = null
         titleView = null
         subtitleView = null
         imageErrorView = null
@@ -302,23 +323,26 @@ class TransitionOverlay : Activity() {
     /**
      * 建整张过渡页。
      *
-     * 结构固定三层（没有 XML 布局文件、没有 drawable 资源）：
+     * 结构固定四层（没有 XML 布局文件、没有 drawable 资源）：
      * ```
-     * FrameLayout（背景色）
+     * FrameLayout（令牌底色）
      *  ├─ ImageView（fitCenter，有图时才显示）
+     *  ├─ View（可读性蒙层，只有有图时才显示）
      *  └─ LinearLayout（居中：标题 / 副标题 / 说明 / 失败原因 / 按钮）
      * ```
+     * 蒙层是任务 24 新加的：它保证白字压在浅色照片上仍然读得清。
      */
     private fun buildViews(snapshot: TransitionSnapshot): FrameLayout {
         val container = FrameLayout(this).apply {
-            setBackgroundColor(snapshot.backgroundArgb)
+            // 任务 24：底色不再读配置里的十六进制，统一用令牌的方向 A 近黑页底。
+            // fitCenter 的留边也由它填充；颜色取 Tokens，不依赖 Activity 的 MaterialTheme。
+            setBackgroundColor(Tokens.Dark.page.toArgb())
         }
 
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
-            // 图片之外的留边由根布局的背景色填充（不拉伸、不裁剪）
-            setBackgroundColor(Color.TRANSPARENT)
+            // 图片之外的留边由根布局的令牌底色填充（不拉伸、不裁剪）
         }
         container.addView(
             image,
@@ -329,6 +353,25 @@ class TransitionOverlay : Activity() {
         )
         imageView = image
 
+        // 任务 24：图片上压一层可读性蒙层（在图片之上、文字之下）。
+        // 无图时直接 GONE：令牌底色已经够深，不需要再压一层。
+        val scrim = View(this).apply {
+            setBackgroundColor(
+                Tokens.Dark.page
+                    .copy(alpha = snapshot.scrimAlpha)
+                    .toArgb()
+            )
+            visibility = if (snapshot.imageUri == null) View.GONE else View.VISIBLE
+        }
+        container.addView(
+            scrim,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        scrimView = scrim
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -336,7 +379,8 @@ class TransitionOverlay : Activity() {
         }
 
         val title = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            // 主文字色：令牌 ink（深色侧 #F2F6FA），与 DESIGN.md 的主文档一致
+            setTextColor(Tokens.Dark.ink.toArgb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SIZE_SP)
             // 标题字体（任务 19）：28sp 是字阶里的「展示档」，换霞鹜文楷子集；
             // 读不到字体时退回原来的系统粗体，过渡页不能因为字体问题白屏。
@@ -397,7 +441,8 @@ class TransitionOverlay : Activity() {
         )
 
         val reason = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            // 失败原因与标题同档：令牌主文色，压在蒙层 / 令牌底上仍然清晰
+            setTextColor(Tokens.Dark.ink.toArgb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, REASON_SIZE_SP)
             gravity = Gravity.CENTER
             setShadowLayer(6f, 0f, 2f, Tokens.Legacy.textShadow.toArgb())
@@ -456,7 +501,8 @@ class TransitionOverlay : Activity() {
         Button(this).apply {
             this.text = text
             isAllCaps = false
-            setTextColor(Color.WHITE)
+            // 按钮文字：令牌主文色（不写平台 Color.WHITE，颜色只从令牌来）
+            setTextColor(Tokens.Dark.ink.toArgb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
@@ -674,6 +720,8 @@ class TransitionOverlay : Activity() {
                 Log.e(TAG, "背景图读取失败，回退到纯色背景：$uri")
                 RingLog.warn(TAG, "过渡页背景图读取失败，已回退纯色背景")
                 imageErrorView?.visibility = View.VISIBLE
+                // 图没显示出来就没有「压图」的必要，撤掉蒙层回到令牌底色
+                scrimView?.visibility = View.GONE
                 return@launch
             }
 
@@ -803,7 +851,7 @@ class TransitionOverlay : Activity() {
                 Log.w(TAG, "配置不全（PC 地址 / WOL MAC / 就绪端口），不显示开机过渡页；状态机会给中文原因")
                 return false
             }
-            val intent = buildIntent(app, TransitionMode.WAKE, settings.transition)
+            val intent = buildIntent(app, TransitionMode.WAKE, settings)
                 .putExtra(EXTRA_BASELINE_SESSION, WakeController.instance.lastSessionId)
             return launch(app, intent, "开机等待")
         }
@@ -832,22 +880,34 @@ class TransitionOverlay : Activity() {
                 return false
             }
             val settings = SettingsStore.get(app).settings.value
-            val intent = buildIntent(app, TransitionMode.SHUTDOWN, settings.transition)
+            val intent = buildIntent(app, TransitionMode.SHUTDOWN, settings)
                 .putExtra(EXTRA_SHUTDOWN_MS, duration)
             return launch(app, intent, "关机动画")
         }
 
-        /** 组装 Intent：只放显示需要的配置快照，Activity 不直接读 DataStore。 */
+        /**
+         * 组装 Intent：只放显示需要的配置快照，Activity 不直接读 DataStore。
+         *
+         * 任务 24 的背景图口径（台账 21I）：
+         * ① 优先 `appearance.transitionBackgroundUri`；
+         * ② 为空再退回旧的 `transition.imageUri`（迁移只复制、旧字段不删）。
+         * 两者都只传已持久化的 SAF URI 字符串，页面自己不申请权限。
+         */
         private fun buildIntent(
             app: Context,
             mode: TransitionMode,
-            transition: com.mmmikuuu.desklink.data.TransitionConfig
+            settings: AppSettings
         ): Intent = Intent(app, TransitionOverlay::class.java).apply {
+            val appearance = settings.appearance
+            val transition = settings.transition
             putExtra(EXTRA_MODE, mode.value)
             putExtra(EXTRA_TITLE, transition.title)
             putExtra(EXTRA_SUBTITLE, transition.subtitle)
-            putExtra(EXTRA_BACKGROUND, transition.backgroundColorHex)
-            putExtra(EXTRA_IMAGE_URI, transition.imageUri)
+            putExtra(
+                EXTRA_IMAGE_URI,
+                appearance.transitionBackgroundUri ?: transition.imageUri
+            )
+            putExtra(EXTRA_SCRIM_PERCENT, appearance.scrimPercent)
             putExtra(EXTRA_EFFECT, transition.effect)
         }
 
@@ -876,12 +936,25 @@ class TransitionOverlay : Activity() {
 private data class TransitionSnapshot(
     val title: String,
     val subtitle: String,
-    val backgroundArgb: Int,
     val imageUri: String?,
     val effect: String,
     val shutdownDurationMs: Long,
-    val baselineSessionId: Long
+    val baselineSessionId: Long,
+    /** 蒙层强度（%，0–80），来自 appearance.scrimPercent。 */
+    val scrimPercent: Int
 ) {
+
+    /**
+     * 实际绘制用的蒙层 alpha。
+     *
+     * 先按设置钳 0–80，再抬到 [MIN_IMAGE_SCRIM_PERCENT]：过渡页是白字压图，
+     * 没有下限时浅色照片会让标题消失。这个下限只作用于**有图**的情况。
+     */
+    val scrimAlpha: Float
+        get() = scrimPercent
+            .coerceIn(AppearanceConfig.SCRIM_PERCENT_MIN, AppearanceConfig.SCRIM_PERCENT_MAX)
+            .coerceAtLeast(MIN_IMAGE_SCRIM_PERCENT) / 100f
+
     companion object {
 
         /** 从 Intent 解析；标题 / 副标题按模式给默认值。 */
@@ -905,15 +978,17 @@ private data class TransitionSnapshot(
             return TransitionSnapshot(
                 title = title,
                 subtitle = subtitle,
-                backgroundArgb = TransitionRules.resolveBackgroundArgb(
-                    intent.getStringExtra(EXTRA_BACKGROUND)
-                ),
                 imageUri = intent.getStringExtra(EXTRA_IMAGE_URI)?.takeIf { it.isNotBlank() },
                 effect = intent.getStringExtra(EXTRA_EFFECT) ?: TransitionRules.EFFECT_FADE,
                 shutdownDurationMs = TransitionRules.resolveShutdownDuration(
                     intent.getLongExtra(EXTRA_SHUTDOWN_MS, 0L)
                 ),
-                baselineSessionId = intent.getLongExtra(EXTRA_BASELINE_SESSION, 0L)
+                baselineSessionId = intent.getLongExtra(EXTRA_BASELINE_SESSION, 0L),
+                // 默认值取模型里的默认（当前 40），不在本文件重复写魔数
+                scrimPercent = intent.getIntExtra(
+                    EXTRA_SCRIM_PERCENT,
+                    AppearanceConfig().scrimPercent
+                )
             )
         }
     }
