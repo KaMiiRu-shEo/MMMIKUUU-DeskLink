@@ -1,6 +1,6 @@
 # DeskLink 设计规范（DESIGN.md）
 
-> 版本：v0.6 设计系统 · 任务 18 产出（任务 19 补「字体与许可」一节）
+> 版本：v0.6 设计系统 · 任务 18 产出（任务 19 补「字体与许可」一节，任务 20 补「辅助线与 v0.6 遗留色」）
 > 日期：2026-11-15
 > 唯一令牌层：android/app/src/main/java/com/mmmikuuu/desklink/ui/theme/Tokens.kt
 > 主题装配：android/app/src/main/java/com/mmmikuuu/desklink/ui/theme/Design.kt
