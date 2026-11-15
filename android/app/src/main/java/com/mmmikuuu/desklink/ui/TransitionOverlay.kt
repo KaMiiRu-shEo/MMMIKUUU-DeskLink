@@ -336,7 +336,14 @@ class TransitionOverlay : Activity() {
         val title = TextView(this).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SIZE_SP)
-            typeface = Typeface.DEFAULT_BOLD
+            // 标题字体（任务 19）：28sp 是字阶里的「展示档」，换霞鹜文楷子集；
+            // 读不到字体时退回原来的系统粗体，过渡页不能因为字体问题白屏。
+            val customTypeface = titleTypeface()
+            typeface = customTypeface ?: Typeface.DEFAULT_BOLD
+            // 楷体只有 Regular 一档：字体读到后用合成粗体补回「标题压得住」的分量。
+            // 注意这里不能用 Typeface.create(字体, BOLD)——那会把自定义字体丢掉、退回系统黑体
+            // （真机实测：过渡页标题曾经因此仍是黑体）。系统粗体本身已经够粗，不再叠合成粗体。
+            paint.isFakeBoldText = customTypeface != null
             gravity = Gravity.CENTER
             // 图片背景可能是浅色，加一层文字阴影保证白字始终能看清（不额外盖遮罩）
             setShadowLayer(8f, 0f, 3f, 0xB3000000.toInt())
@@ -459,6 +466,23 @@ class TransitionOverlay : Activity() {
 
     /** dp → px 统一走 [Dp]，不在本文件里自己乘 density。 */
     private fun dp(value: Int): Int = Dp.px(this, value)
+
+    /**
+     * 标题字体（任务 19）：霞鹜文楷子集，供 28sp 的过渡页标题使用。
+     *
+     * - 资源是 `res/font/lxgw_title.ttf`（子集，约 248KB），由 `scripts/subset-font.ps1` 生成；
+     * - 只有标题用它；副标题 16sp 属于正文区间，仍然用系统字体（硬性要求 3）；
+     * - `resources.getFont` 需要 API 26，本项目 minSdk = 26 刚好可用；
+     *   万一资源读不到（被裁掉 / 文件损坏），返回 null，调用点退回系统粗体，不让过渡页崩。
+     * - 这里**只取原始字重**，粗体交给调用点的 paint.isFakeBoldText：
+     *   用 Typeface.create(font, BOLD) 会丢掉自定义字体（真机实测会退回系统黑体）。
+     */
+    private fun titleTypeface(): Typeface? = try {
+        resources.getFont(R.font.lxgw_title)
+    } catch (e: Exception) {
+        Log.w(TAG, "标题字体读取失败，本次回退系统字体：${e.message}")
+        null
+    }
 
     // ------------------------------------------------------------------
     // 动画与收尾

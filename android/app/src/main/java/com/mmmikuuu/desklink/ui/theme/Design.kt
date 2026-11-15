@@ -3,23 +3,32 @@ package com.mmmikuuu.desklink.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.mmmikuuu.desklink.R
 
 /*
- * 主题装配层（任务 18）。
+ * 主题装配层（任务 18 建立；任务 19 在这里接入标题字体）。
  *
- * 两个职责：
+ * 三个职责：
  * 1. 决定这一刻用深色还是浅色（ThemeMode），
  * 2. 把选中的那套令牌同时铺给两条路：
  *    - MaterialTheme.colorScheme：给 Material 组件（Button / Switch / TextField / Card）用；
  *    - LocalTokens：给「不经过 Material」的自绘界面用（悬浮面板、面板里的自绘色块）。
+ * 3. 把霞鹜文楷子集交给「20sp / 28sp 两档标题」（TitleFont / TitleTextStyle / DisplayTextStyle）：
+ *    正文 12 / 14 / 16 三档继续用系统字体，这是任务 19 的硬性要求。
  *
- * 唯一的颜色来源是 Tokens.kt，这里只做映射，不出现任何颜色字面量。
+ * 唯一的颜色来源是 Tokens.kt，这里只做映射，不出现任何颜色字面量；
+ * 唯一的字号来源也是 Tokens.Font，这里不写死 sp 数值。
  */
 
 /**
@@ -48,6 +57,55 @@ enum class ThemeMode {
  * 不必每次重装）。
  */
 val DEFAULT_THEME_MODE: ThemeMode = ThemeMode.DARK
+
+/**
+ * 标题字体：霞鹜文楷**子集**（内部家族名 DeskLink WenKai Subset，任务 19 产出）。
+ *
+ * 三个要点，改动前先看：
+ * 1. 打进包里的**不是** 20MB 全量字体，而是 `scripts/subset-font.ps1` 生成的子集
+ *    （只含 strings.xml 用到的 532 个字 + ASCII + 常用中文标点，约 248KB）；
+ * 2. 只给 20sp / 28sp 两档标题用。12 / 14 / 16px 的正文**不许**用楷体——楷体小字在手机上发虚，
+ *    这是任务 19 的硬性要求 3；
+ * 3. 字体来源、版本、许可证见 docs/设计/DESIGN.md 的「六之二、字体与许可」。
+ */
+val TitleFont: FontFamily = FontFamily(Font(R.font.lxgw_title, weight = FontWeight.Normal))
+
+/**
+ * 标题档（20sp）的文字样式：字体 / 字号 / 行高一次给全。
+ *
+ * 字号与行高都来自令牌（Tokens.Font.title 与 lineHeightTight），这里不写死数值——
+ * 将来调字阶只改 Tokens.kt 一处。
+ */
+val TitleTextStyle: TextStyle = TextStyle(
+    fontFamily = TitleFont,
+    fontSize = Tokens.Font.title,
+    lineHeight = Tokens.Font.title * Tokens.Font.lineHeightTight,
+    fontWeight = FontWeight.Bold
+)
+
+/** 展示档（28sp）的文字样式。规则与 [TitleTextStyle] 相同，只是换成 Tokens.Font.display。 */
+val DisplayTextStyle: TextStyle = TextStyle(
+    fontFamily = TitleFont,
+    fontSize = Tokens.Font.display,
+    lineHeight = Tokens.Font.display * Tokens.Font.lineHeightTight,
+    fontWeight = FontWeight.Bold
+)
+
+/**
+ * 全应用排版表：**只有标题两档换字体**。
+ *
+ * Material 角色 ←→ 我们的字阶：
+ * - `titleLarge`（M3 默认 22sp）→ Font.title 20sp，霞鹜文楷；
+ * - `headlineMedium`（M3 默认 28sp）→ Font.display 28sp，霞鹜文楷；
+ * - 其余角色一律不覆盖，沿用 Material 默认（系统字体），也就是 12 / 14 / 16 三档正文。
+ *
+ * 这样后面任务 22–24 写 `MaterialTheme.typography.titleLarge` 就自动拿到标题字体，
+ * 不需要每个界面各自 import 字体文件。
+ */
+val DeskLinkTypography: Typography = Typography(
+    titleLarge = TitleTextStyle,
+    headlineMedium = DisplayTextStyle
+)
 
 /**
  * 令牌的 CompositionLocal 入口。
@@ -88,7 +146,7 @@ fun DeskLinkTheme(
     val scheme: ColorScheme = if (useDark) darkScheme(palette) else lightScheme(palette)
 
     CompositionLocalProvider(LocalTokens.provider provides palette) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, typography = DeskLinkTypography, content = content)
     }
 }
 

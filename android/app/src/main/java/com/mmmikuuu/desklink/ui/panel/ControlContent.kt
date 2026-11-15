@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
+import com.mmmikuuu.desklink.ui.theme.TitleFont
 import com.mmmikuuu.desklink.ui.theme.Tokens
 
 /**
@@ -92,6 +93,9 @@ fun ControlContent(
     val contentPadding = if (compact) 12.dp else 18.dp
     val gap = if (compact) 6.dp else 12.dp
     val titleSize = if (compact) 15.sp else 20.sp
+    // 标题字体（任务 19）：只有 20sp 的标题档用霞鹜文楷；
+    // 悬浮面板的紧凑标题是 15sp，落在 12–16 的正文区间，按硬性要求 3 继续用系统字体。
+    val titleFont = if (compact) null else TitleFont
     val stateSize = if (compact) 18.sp else 24.sp
     val bodySize = if (compact) 11.sp else 13.sp
     val buttonHeight = if (compact) 40.dp else 48.dp
@@ -120,6 +124,7 @@ fun ControlContent(
                 Text(
                     text = stringResource(R.string.control_title),
                     fontSize = titleSize,
+                    fontFamily = titleFont,
                     fontWeight = FontWeight.Bold,
                     color = TEXT_PRIMARY
                 )
@@ -130,6 +135,7 @@ fun ControlContent(
             Text(
                 text = stringResource(R.string.control_title),
                 fontSize = titleSize,
+                fontFamily = titleFont,
                 fontWeight = FontWeight.Bold,
                 color = TEXT_PRIMARY
             )

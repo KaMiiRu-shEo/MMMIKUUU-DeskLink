@@ -1,9 +1,10 @@
 # DeskLink 设计规范（DESIGN.md）
 
-> 版本：v0.6 设计系统 · 任务 18 产出
+> 版本：v0.6 设计系统 · 任务 18 产出（任务 19 补「字体与许可」一节）
 > 日期：2026-11-15
 > 唯一令牌层：android/app/src/main/java/com/mmmikuuu/desklink/ui/theme/Tokens.kt
 > 主题装配：android/app/src/main/java/com/mmmikuuu/desklink/ui/theme/Design.kt
+> 标题字体：android/app/src/main/res/font/lxgw_title.ttf（霞鹜文楷子集，来源与许可见「六之二」）
 > 样片：docs/设计/00-视觉样片.html（方向 A，深 / 浅两套）；选型记录：docs/设计/01-选型说明.md
 >
 > 这份文件是后面 7 个界面任务（19、20、22、23、24、25、90）的**唯一口径**：
@@ -114,15 +115,19 @@ C（街机终端）的等宽字体在中文小字号下笔画会糊，悬停在�
 
 ## 三、字阶表
 
-| 级别 | 令牌 | 字号 | 行高倍数 | 用途 |
-|---|---|---|---|---|
-| 说明 | Font.caption | 12sp | ×1.6 | 脚注、10 秒自动收起提示、小标签 |
-| 正文 | Font.body | 14sp | ×1.6 | 说明文字、次文、逐包结果 |
-| 正文加强 | Font.bodyLarge | 16sp | ×1.6 | 按钮文字、主要说明 |
-| 标题 | Font.title | 20sp | ×1.3 | 卡片标题、状态名 |
-| 展示 | Font.display | 28sp | ×1.3 | 页面主标题（后续版本的主面板标题） |
+| 级别 | 令牌 | 字号 | 行高倍数 | 字体 | 用途 |
+|---|---|---|---|---|---|
+| 说明 | Font.caption | 12sp | ×1.6 | 系统字体 | 脚注、10 秒自动收起提示、小标签 |
+| 正文 | Font.body | 14sp | ×1.6 | 系统字体 | 说明文字、次文、逐包结果 |
+| 正文加强 | Font.bodyLarge | 16sp | ×1.6 | 系统字体 | 按钮文字、主要说明 |
+| 标题 | Font.title | 20sp | ×1.3 | **霞鹜文楷子集** | 卡片标题、状态名 |
+| 展示 | Font.display | 28sp | ×1.3 | **霞鹜文楷子集** | 页面主标题（后续版本的主面板标题） |
 
 行高三个倍数（Tokens.Font）：lineHeightTight = 1.3、lineHeightNormal = 1.6、lineHeightRelaxed = 1.8。
+
+**字体列的硬规则（任务 19）**：只有 20sp / 28sp 两档用霞鹜文楷；12 / 14 / 16 三档
+（含"标题"语义但字号落在 16sp 及以下的栏目标题）**一律系统字体**——楷体在 12–16px 上
+笔画会糊，手机上看起来是"发虚"而不是"手写感"。这条与「不许用第二种字体装饰正文」是同一条规则。
 
 规则：
 
@@ -216,6 +221,87 @@ C（街机终端）的等宽字体在中文小字号下笔画会糊，悬停在�
 
 ---
 
+## 六之二、字体与许可（任务 19）
+
+### 用了什么字体
+
+| 项 | 值 |
+|---|---|
+| 字体名 | 霞鹜文楷（LXGW WenKai）Regular |
+| 版本 | **v1.530**（2026-10-18 发布，`Version 1.530; October 18, 2026`） |
+| 来源（项目主页） | https://github.com/lxgw/LxgwWenKai |
+| 来源（下载地址） | https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-Regular.ttf |
+| 全量文件 | `LXGWWenKai-Regular.ttf`，25,928,940 字节（24.73 MB），47,336 个字形 |
+| 全量文件 SHA-256 | `2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b` |
+| 打包进 APK 的文件 | `android/app/src/main/res/font/lxgw_title.ttf`（**子集**），253,548 字节（247.6 KB），801 个字形 |
+| 子集内部家族名 | `DeskLink WenKai Subset`（见下面「为什么改名字」） |
+
+### 许可证（OFL 1.1）
+
+霞鹜文楷以 **SIL Open Font License 1.1** 发布。许可证全文：https://openfontlicense.org
+
+字体自带的版权行（原样抄自字体 name 表，未改动）：
+
+```
+Copyright 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai), with Reserved Font Name
+'霞鹜', '霞鶩', '落霞孤鹜', '落霞孤鶩' and 'LXGW'.
+Copyright 2020 The Klee Project Authors (https://github.com/fontworks-fonts/Klee)
+```
+
+**为什么子集改了家族名**：OFL 1.1 §3 规定「修改版不得继续使用保留字体名」，而子集化属于修改，
+上面的保留名里就包含 `LXGW`。所以子集文件的家族名改成 `DeskLink WenKai Subset`；
+版权（nameID 0）、版本（5）、许可证（13）、许可证链接（14）四条记录**原样保留在子集里**，
+随 APK 一起分发。改名的实现见 `scripts/font_subset.py` 的 `rename` 子命令。
+
+### 为什么只打包子集
+
+全量 24.73 MB 直接塞进 APK，安装包会从 10 MB 涨到 35 MB 以上——为一个标题字体不值得。
+所以只打包"界面上真正会出现的那几百个字"：
+
+- 字符口径 = `strings.xml` 里全部字符串的字符（532 个，去重）
+  ∪ ASCII 可打印 95 个 ∪ 常用中文标点 46 个（含「」、，。：；！？——……·）= **591 个字符**；
+- 子集 801 个字形（591 个字 + 布局特性需要的替换字形），**247.6 KB**，压缩进 APK 后约 151 KB；
+- 覆盖率由脚本分两步核对：
+  ① `strings.xml` 的 532 个字符是否都进了字符集（100.00%）；
+  ② 子集字体**真实的 cmap** 里是否每个字都有字形（100.00%）——第 ② 步才是"不会出现豆腐块"的证据。
+
+### 字体装在哪、谁在用
+
+| 位置 | 内容 |
+|---|---|
+| `res/font/lxgw_title.ttf` | 子集字体文件本身（唯一被打进包里的字体资源） |
+| `Design.kt` → `TitleFont` | `FontFamily(Font(R.font.lxgw_title))` |
+| `Design.kt` → `TitleTextStyle` | 20sp 标题档：字体 + `Tokens.Font.title` + 行高 ×1.3 + 粗体 |
+| `Design.kt` → `DisplayTextStyle` | 28sp 展示档：同上，字号换 `Tokens.Font.display` |
+| `Design.kt` → `DeskLinkTypography` | Material 角色映射：`titleLarge` ← 20sp 档、`headlineMedium` ← 28sp 档；其余角色不覆盖（= 系统字体） |
+| `ControlContent.kt` | 主面板「控制面板」标题（20sp）用 `TitleFont`；悬浮面板紧凑标题是 15sp，**继续系统字体** |
+| `TransitionOverlay.kt` | 过渡页标题（28sp）用 `resources.getFont(R.font.lxgw_title)`，读不到就退回系统粗体 |
+
+**注意事项（改动前先读）**
+
+1. **不许**把 `TitleFont` 用到 12 / 14 / 16 三档上（硬性要求 3）；
+2. 过渡页标题允许用户在设置里自定义文字。若自定义文字里有子集之外的字，
+   Android 会**逐字回退**到系统字体（不会出豆腐块，但那一两个字会混排）；
+   真要都用楷体，先跑下面的脚本把新字补进子集；
+3. 字体文件不许换成全量 ttf：`res/font` 里只放 `lxgw_title.ttf` 这一个子集。
+
+### 新增文案后必须重跑子集（重要）
+
+只要 `strings.xml` 里**标题会用到的新字**超出了现有子集，标题上就会出现系统字体的混排或方块。
+这时跑一条命令即可（收集字符 → 子集化 → 覆盖率报告 → 放进 `res/font`）：
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\subset-font.ps1
+```
+
+- 全量 ttf 不在本地时加 `-Download`（会从上面那个 GitHub 地址下载到 `.tmp/fonts/`，**不进 git**）；
+- 换了字体版本用 `-FontVersion v1.530` 这种标签；
+- 脚本会在任何一步失败时**停下并且不覆盖** `res/font/lxgw_title.ttf`（覆盖率不是 100% 就不落地）；
+- 每次运行的完整证据（字符数、覆盖率、体积、SHA-256）写在 `.tmp/fonts/report.txt`，提交时不需要带；
+- 原始 20 MB ttf 只放 `.tmp/fonts/`（`.gitignore` 已忽略 `.tmp/`），仓库里只有子集与脚本。
+
+---
+
 ## 七、明确不做
 
 这一节是给后面所有界面任务看的「红线」，谁想加，先改这份文件并经过确认。
@@ -246,8 +332,10 @@ C（街机终端）的等宽字体在中文小字号下笔画会糊，悬停在�
 |---|---|
 | 主强调色要不要微调 | **不调**：保持样片原值，深色 #22D3EE（对底 10.86:1）/ 浅色 #0E7490（对底 4.72:1） |
 | 字号是否整体放大一档 | **不放大**：保持 12 / 14 / 16 / 20 / 28sp |
+| 任务 19：标题要不要再大一号（看过真机截图后） | **不放大**：主面板标题保持 20sp、过渡页标题保持 28sp |
+| 任务 19：标题行高要不要更松（楷体通常需要） | **不调**：标题两档保持 ×1.3；现有标题都是单行，更松的行高只会影响将来换行的长标题 |
 
-两条都不是 AI 代选的，是在收尾问题里由使用者选定后写回本文件的。
+这四条都不是 AI 代选的，是在收尾问题里由使用者选定后写回本文件的。
 
 ## 附录 B：令牌消费清单（谁在用哪套）
 
