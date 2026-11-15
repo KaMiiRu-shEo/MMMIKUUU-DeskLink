@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskLink 控制台</title>
+<link rel="stylesheet" href="/ui/tokens.css">
+<style>
+  /* 骨架页自己的布局样式：颜色、圆角、字号全部引用 tokens.css 的变量，这里不写死任何色值 */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: var(--font-14);
+    line-height: var(--line-height);
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-3);
+    padding: var(--space-6) var(--space-6) var(--space-4);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { font-size: var(--font-20); font-weight: 700; letter-spacing: 0.08em; }
+  .brand .mark { color: var(--accent); }
+  .subtitle { color: var(--text-muted); font-size: var(--font-12); }
+  .local-badge {
+    margin-left: auto;
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: var(--font-12);
+    white-space: nowrap;
+  }
+
+  .tabs {
+    display: flex;
+    gap: var(--space-1);
+    padding: 0 var(--space-6);
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    appearance: none;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    padding: var(--space-3);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--font-16);
+    cursor: pointer;
+  }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab:focus-visible { outline: none; border-radius: var(--radius-sm); box-shadow: var(--focus-ring); }
+
+  main { flex: 1; width: 100%; max-width: 880px; margin: 0 auto; padding: var(--space-6); }
+  .panel[hidden] { display: none; }
+  .empty {
+    padding: var(--space-8) var(--space-6);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: var(--font-14);
+  }
+  .empty strong {
+    display: block;
+    margin-bottom: var(--space-2);
+    color: var(--text);
+    font-size: var(--font-16);
+    font-weight: 600;
+  }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-6);
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: var(--font-12);
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 480px) {
+    .topbar, .tabs, main, footer { padding-left: var(--space-4); padding-right: var(--space-4); }
+    .local-badge { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">DESK<span class="mark">LINK</span></div>
+    <div class="subtitle">电脑端控制台 · 启停服务 / 查看连接 / 修改配置</div>
+    <div class="local-badge">仅本机 127.0.0.1:8766</div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="控制台分页">
+    <button class="tab" id="tab-btn-panel" type="button" role="tab" data-tab="panel"
+            aria-selected="true" aria-controls="tab-panel">面板</button>
+    <button class="tab" id="tab-btn-settings" type="button" role="tab" data-tab="settings"
+            aria-selected="false" aria-controls="tab-settings" tabindex="-1">设置</button>
+  </nav>
+
+  <main>
+    <section class="panel" id="tab-panel" role="tabpanel" aria-labelledby="tab-btn-panel">
+      <!-- 任务 28 填面板 -->
+      <div class="empty">
+        <strong>面板</strong>
+        连接信息、二维码、服务启停与日志会放在这里。
+      </div>
+    </section>
+
+    <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
+      <!-- 任务 29 填设置 -->
+      <div class="empty">
+        <strong>设置</strong>
+        config.json 的全部字段会放在这里。
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>DeskLink PC Agent</span>
+    <span class="mono">127.0.0.1:8766</span>
+    <span><a href="/api/status">/api/status</a></span>
+  </footer>
+
+  <script src="/ui/app.js" defer></script>
+</body>
+</html>

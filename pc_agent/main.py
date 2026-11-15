@@ -8,6 +8,10 @@
     python main.py --no-tray          # 无托盘（排查用）
 
 端口 8765 上同时提供 ``/ws`` 与 ``/status``（F-01：单一 aiohttp 应用，不另起 websockets）。
+
+任务 27 起拆成两个站点：
+- **控制台站点** 127.0.0.1:8766（``/ui`` 与 ``/api/*``）由本文件常驻持有，进程活着它就在；
+- **服务站点** 0.0.0.0:8765（``/ws`` 与 ``/status``）交给 runtime.AgentRuntime，可反复启停。
 """
 
 from __future__ import annotations
@@ -16,7 +20,6 @@ import argparse
 import asyncio
 import logging
 import signal
-import socket
 import sys
 from functools import partial
 from logging.handlers import RotatingFileHandler
@@ -25,11 +28,11 @@ from typing import Any, Sequence
 
 from aiohttp import web
 
-from collectors.afterburner import AfterburnerCollector
 from config import AGENT_VERSION, AgentConfig, ConfigError, load_config, resolve_config_path
 from debug import DebugChannel
 from http_server import status as status_handler
-from power import ShutdownWatcher
+from runtime import AgentRuntime, AgentStartError, local_ipv4
+from ui_routes import CONSOLE_HOST, CONSOLE_PORT, build_ui_app
 from ws_server import ConnectionHub, handle_client
 
 log = logging.getLogger("desklink")
@@ -52,22 +55,6 @@ def build_app(config: AgentConfig, hub: ConnectionHub, debug_channel: DebugChann
     )
     app.router.add_get("/status", partial(status_handler, hub=hub, token=config.token))
     return app
-
-
-def local_ipv4() -> str:
-    """取本机用于局域网通信的地址；取不到就退回主机名。"""
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect(("8.8.8.8", 80))
-            return sock.getsockname()[0]
-        finally:
-            sock.close()
-    except OSError:
-        try:
-            return socket.gethostbyname(socket.gethostname())
-        except OSError:
-            return "127.0.0.1"
 
 
 class SingleInstance:
@@ -102,9 +89,9 @@ class SingleInstance:
 class TrayController:
     """pystray 托盘：状态 / 复制连接信息 / 退出。失败只告警，不拖垮服务。"""
 
-    def __init__(self, config: AgentConfig, hub: ConnectionHub, request_stop: Any) -> None:
+    def __init__(self, config: AgentConfig, runtime: AgentRuntime, request_stop: Any) -> None:
         self._config = config
-        self._hub = hub
+        self._runtime = runtime
         self._request_stop = request_stop
         self._icon: Any = None
 
@@ -136,11 +123,13 @@ class TrayController:
             log.warning("复制连接信息失败：%s", exc)
 
     def _show_status(self) -> None:
+        status = self._runtime.status()
         log.info(
-            "状态：pcName=%s 连接数=%d power=%s 端口=%d",
-            self._hub.pc_name,
-            self._hub.count,
-            self._hub.power_state,
+            "状态：pcName=%s 运行=%s 连接数=%d power=%s 端口=%d",
+            self._config.effective_pc_name,
+            "是" if status["running"] else "否",
+            status["peers"],
+            status["powerState"],
             self._config.port,
         )
 
@@ -174,70 +163,74 @@ class TrayController:
 
 
 async def run_agent(config: AgentConfig, *, use_tray: bool = True) -> int:
+    """薄壳：先起常驻的控制台站点，再起可启停的服务站点，最后等退出信号。
+
+    顺序不能反：控制台必须先于服务站点起来，页面才有地方展示「启动失败」的原因；
+    控制台也不归 AgentRuntime 管，所以「停止服务」之后刷新 /ui 仍然能打开。
+    """
     loop = asyncio.get_running_loop()
-    hub = ConnectionHub(AGENT_VERSION, config.effective_pc_name)
-    collectors = [AfterburnerCollector(config.afterburner)]
-    debug_channel = DebugChannel(config.debug.enabled, config.debug.mock_perf_interval_ms, collectors)
-
-    app = build_app(config, hub, debug_channel)
-    runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, host="0.0.0.0", port=config.port)
-    try:
-        await site.start()
-    except OSError as exc:
-        log.error("监听 0.0.0.0:%d 失败：%s（端口被占用？用 netstat -ano | findstr :%d 查）", config.port, exc, config.port)
-        await runner.cleanup()
-        return 2
-
-    host = local_ipv4()
-    log.info("DeskLink PC Agent v%s 已启动，pcName=%s", AGENT_VERSION, hub.pc_name)
-    log.info("  WS      ws://%s:%d/ws", host, config.port)
-    log.info("  HTTP    http://%s:%d/status", host, config.port)
-    if not config.token:
-        log.warning("token 为空：本机对局域网完全开放，仅限调试；请在 config.json 设置 token")
-    if not config.debug.enabled:
-        log.info("Debug 通道关闭（debug.enabled=false）")
-    if not collectors[0].enabled:
-        log.info("采集器 afterburner 未启用，跳过 perf 推送")
-
     stop_event = asyncio.Event()
+    runtime = AgentRuntime()
 
-    async def shutdown(reason: str) -> None:
+    async def request_exit(reason: str) -> None:
+        """收到退出信号 / 托盘退出：只置退出事件，真正的收尾在下面按顺序做。"""
         if stop_event.is_set():
             return
         log.info("准备退出：%s", reason)
-        if hub.power_state != "off":
-            hub.set_power("off")
-            await hub.broadcast("power", {"state": "off"})
-            await asyncio.sleep(0.2)
         stop_event.set()
 
-    watcher = ShutdownWatcher(loop, lambda: shutdown("Event ID 1074"))
-    if not watcher.start():
-        log.warning("关机事件监听未生效：关机时手机端将依靠 8s 断链自愈")
+    # 1) 控制台站点（127.0.0.1:8766）——进程活着它就在
+    config_path = config.source or resolve_config_path(None)
+    console_app = build_ui_app(runtime=runtime, config_path=config_path, log_path=LOG_FILE, config=config)
+    console_runner = web.AppRunner(console_app, access_log=None)
+    await console_runner.setup()
+    console_site = web.TCPSite(console_runner, host=CONSOLE_HOST, port=CONSOLE_PORT)
+    try:
+        await console_site.start()
+    except OSError as exc:
+        log.error("控制台监听 %s:%d 失败：%s（端口被占用？）", CONSOLE_HOST, CONSOLE_PORT, exc)
+        await console_runner.cleanup()
+        return 2
+    log.info("控制台已启动：http://%s:%d/ui（只允许本机访问）", CONSOLE_HOST, CONSOLE_PORT)
 
+    # 2) 服务站点（0.0.0.0:<port>）——交给 AgentRuntime，GUI 里可反复启停
+    try:
+        await runtime.start(config, on_shutdown=stop_event.set)
+    except AgentStartError as exc:
+        log.error("%s", exc)
+        await console_runner.cleanup()
+        return 2
+
+    host = local_ipv4()
+    log.info("DeskLink PC Agent v%s 已启动，pcName=%s", AGENT_VERSION, config.effective_pc_name)
+    log.info("  WS      ws://%s:%d/ws", host, config.port)
+    log.info("  HTTP    http://%s:%d/status", host, config.port)
+    log.info("  控制台  http://%s:%d/ui", CONSOLE_HOST, CONSOLE_PORT)
+
+    # 3) 托盘（可选能力，失败只告警）
     tray: TrayController | None = None
     if use_tray:
-        tray = TrayController(config, hub, lambda: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(shutdown("托盘退出"))))
+        tray = TrayController(
+            config,
+            runtime,
+            lambda: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(request_exit("托盘退出"))),
+        )
         tray.start()
 
+    # 4) Ctrl+C / SIGTERM 也走同一条退出路径（Windows 上 add_signal_handler 不可用，失败忽略）
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, lambda: asyncio.ensure_future(shutdown("收到退出信号")))
+            loop.add_signal_handler(sig, lambda: asyncio.ensure_future(request_exit("收到退出信号")))
         except (NotImplementedError, RuntimeError):
             pass
 
     await stop_event.wait()
 
-    watcher.stop()
+    # 5) 收尾：先停托盘，再停服务（退出时保持旧行为，先广播 power.off），最后停控制台
     if tray is not None:
         tray.stop()
-    await debug_channel.close()
-    for collector in collectors:
-        await collector.close()
-    await hub.close_all()
-    await runner.cleanup()
+    await runtime.stop(announce_power_off=True)
+    await console_runner.cleanup()
     log.info("已退出")
     return 0
 
