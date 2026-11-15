@@ -6,7 +6,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -358,7 +357,7 @@ class TransitionOverlay : Activity() {
         val scrim = View(this).apply {
             setBackgroundColor(
                 Tokens.Dark.page
-                    .copy(alpha = snapshot.scrimAlpha)
+                    .copy(alpha = snapshot.scrimAlphaValue)
                     .toArgb()
             )
             visibility = if (snapshot.imageUri == null) View.GONE else View.VISIBLE
@@ -740,42 +739,20 @@ class TransitionOverlay : Activity() {
      * 全程最多同时持有一张「采样后」的 Bitmap；原图从来不会被整张解码。
      */
     private fun decodeSampledBitmap(uri: Uri, viewWidth: Int, viewHeight: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, bounds)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "读取背景图尺寸失败：${e.message}", e)
-            return null
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            Log.e(TAG, "背景图尺寸非法：${bounds.outWidth}x${bounds.outHeight}")
-            return null
-        }
-
+        // 任务 25 去重：读尺寸 / 二次解码的公共部分在 BackgroundBitmap.kt；
+        // 这里只保留过渡页自己的 fitCenter 采样（TransitionRules）与 EXIF 摆正。
+        val bounds = readImageBounds(this, uri, TAG) ?: return null
         val sampleSize = TransitionRules.calculateInSampleSize(
-            bounds.outWidth,
-            bounds.outHeight,
+            bounds.width,
+            bounds.height,
             viewWidth,
             viewHeight
         )
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, options)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "解码背景图失败：${e.message}", e)
-            return null
-        } ?: return null
+        val decoded = decodeImageWithSample(this, uri, sampleSize, TAG) ?: return null
 
         Log.i(
             TAG,
-            "背景图解码：原图 ${bounds.outWidth}x${bounds.outHeight}，目标 ${viewWidth}x${viewHeight}，" +
+            "背景图解码：原图 ${bounds.width}x${bounds.height}，目标 ${viewWidth}x${viewHeight}，" +
                 "inSampleSize=$sampleSize，解码后 ${decoded.width}x${decoded.height}"
         )
         return rotateByExif(decoded, readExifRotation(uri))
@@ -950,10 +927,10 @@ private data class TransitionSnapshot(
      * 先按设置钳 0–80，再抬到 [MIN_IMAGE_SCRIM_PERCENT]：过渡页是白字压图，
      * 没有下限时浅色照片会让标题消失。这个下限只作用于**有图**的情况。
      */
-    val scrimAlpha: Float
-        get() = scrimPercent
-            .coerceIn(AppearanceConfig.SCRIM_PERCENT_MIN, AppearanceConfig.SCRIM_PERCENT_MAX)
-            .coerceAtLeast(MIN_IMAGE_SCRIM_PERCENT) / 100f
+    val scrimAlphaValue: Float
+        // 任务 25：与主面板 / 悬浮面板共用 ui.scrimAlpha；第二个参数就是过渡页
+        // 「白字压图至少 35%」的可读性下限，不再在本文件里重复写一遍钳位。
+        get() = scrimAlpha(scrimPercent, floorPercent = MIN_IMAGE_SCRIM_PERCENT)
 
     companion object {
 

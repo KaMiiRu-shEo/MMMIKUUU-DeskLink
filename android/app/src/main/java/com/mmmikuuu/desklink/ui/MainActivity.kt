@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -54,7 +53,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -163,8 +161,8 @@ class MainActivity : ComponentActivity() {
             val appearance = settings.appearance
 
             // 任务 22：主题跟随「外观配置」里的 themeMode；
-            // 解析规则（system / light / dark、坏值回落深色）在 MainPanelLogic.themeModeOf 里，有单测口径。
-            DeskLinkTheme(mode = panelThemeModeOf(appearance.themeMode)) {
+            // 解析规则（system / light / dark、坏值回落深色）在 ThemeModeLogic.themeModeOf 里，有单测口径。
+            DeskLinkTheme(mode = themeModeOf(appearance.themeMode)) {
                 MainPanelScreen(appearance = appearance)
             }
         }
@@ -524,8 +522,14 @@ class MainActivity : ComponentActivity() {
         // 页面底色：令牌里的 page（深色近黑 / 浅色冷白），既当无图时的底，也当蒙层色
         val pageColor = PAGE_BACKGROUND
         // 只在 uri 变化时重新解码；解码在 Dispatchers.IO，主线程不碰磁盘（StrictMode 红线）
-        val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = uri) {
-            value = if (uri.isNullOrBlank()) {
+        // 用「remember 保存结果 + LaunchedEffect 解码」而不是 produceState：
+        // 两者行为等价（uri 变化时取消上一次解码），但 Compose lint 的
+        // ProduceStateDoesNotAssignValue 在「赋值右侧是 withContext 挂起调用」时
+        // 会误报（主面板与悬浮面板两处都被判成错误），换成这个写法可以让
+        // `lint` 保持 0 error，同时不改变任何运行时行为。
+        var bitmap by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(uri) {
+            bitmap = if (uri.isNullOrBlank()) {
                 null
             } else {
                 withContext(Dispatchers.IO) { decodeBackground(context, uri)?.asImageBitmap() }
@@ -1128,34 +1132,19 @@ private data class MainPanelActions(
  * @return 解码好的 Bitmap；读不出来返回 null
  */
 private fun decodeBackground(context: Context, uri: String): Bitmap? {
-    return try {
-        val parsed = Uri.parse(uri)
-        val resolver = context.contentResolver
+    val parsed = Uri.parse(uri)
+    // 任务 25 去重：两遍解码的公共部分在 BackgroundBitmap.kt；
+    // 这里只保留主面板自己的尺寸策略（最长边不超过 1920）。
+    val bounds = readImageBounds(context, parsed, BACKGROUND_TAG) ?: return null
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(parsed)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            Log.w(BACKGROUND_TAG, "主面板背景图读不出尺寸（URI 可能已失效）：$uri")
-            return null
-        }
-
-        var sampleSize = 1
-        while (bounds.outWidth / sampleSize > MAX_BACKGROUND_EDGE ||
-            bounds.outHeight / sampleSize > MAX_BACKGROUND_EDGE
-        ) {
-            sampleSize *= 2
-        }
-
-        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        resolver.openInputStream(parsed)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, options)
-        }
-    } catch (e: Exception) {
-        Log.w(BACKGROUND_TAG, "主面板背景图读取失败，改用令牌底色。原因：${e.message}")
-        null
+    var sampleSize = 1
+    while (bounds.width / sampleSize > MAX_BACKGROUND_EDGE ||
+        bounds.height / sampleSize > MAX_BACKGROUND_EDGE
+    ) {
+        sampleSize *= 2
     }
+
+    return decodeImageWithSample(context, parsed, sampleSize, BACKGROUND_TAG)
 }
 
 /*

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
 import android.util.Log
@@ -22,9 +21,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.R
-import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
@@ -48,7 +49,10 @@ import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.ui.MainActivity
 import com.mmmikuuu.desklink.ui.TransitionOverlay
+import com.mmmikuuu.desklink.ui.decodeImageWithSample
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import com.mmmikuuu.desklink.ui.readImageBounds
+import com.mmmikuuu.desklink.ui.scrimAlpha
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
@@ -254,7 +258,11 @@ class FloatingPanelView(
                             }
                             requestClose("点「回到主面板」")
                         },
-                        compact = true
+                        compact = true,
+                        // 任务 25 接口对齐：减少动效是写进 appearance 的全局外观开关，
+                        // 悬浮面板也是「同一份 ControlContent」，不能因为调用点少传一个参数
+                        // 就在悬浮面板里继续播按下缩放 / 状态色过渡。
+                        reduceMotion = settings.appearance.reduceMotion
                     )
                 }
             }
@@ -424,14 +432,14 @@ private fun PanelBackground(
     val targetWidthPx = with(density) { widthDp.dp.roundToPx() }
     val targetHeightPx = with(density) { heightDp.dp.roundToPx() }
 
-    // 只读已持久化的 URI：读失败就保持 null（回退令牌底色），不在这里请求任何权限
-    val decoded by produceState<ImageBitmap?>(
-        null,
-        imageUri,
-        targetWidthPx,
-        targetHeightPx
-    ) {
-        value = if (imageUri.isNullOrBlank()) {
+    // 只读已持久化的 URI：读失败就保持 null（回退令牌底色），不在这里请求任何权限。
+    // 与主面板一样用「remember 保存 + LaunchedEffect 解码」而非 produceState：
+    // 行为等价，同时避开 ProduceStateDoesNotAssignValue 的已知误报。
+    var decoded by remember(imageUri, targetWidthPx, targetHeightPx) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(imageUri, targetWidthPx, targetHeightPx) {
+        decoded = if (imageUri.isNullOrBlank()) {
             null
         } else {
             withContext(Dispatchers.IO) {
@@ -468,12 +476,9 @@ private fun PanelBackground(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Tokens.Dark.page.copy(
-                                alpha = scrimPercent.coerceIn(
-                                    AppearanceConfig.SCRIM_PERCENT_MIN,
-                                    AppearanceConfig.SCRIM_PERCENT_MAX
-                                ) / 100f
-                            )
+                            // 全 App 唯一的蒙层换算：与主面板共用 scrimAlpha，
+                            // 悬浮面板不设可读性下限（卡片本身还有 0.75 令牌底）
+                            Tokens.Dark.page.copy(alpha = scrimAlpha(scrimPercent))
                         )
                 )
             }
@@ -503,41 +508,20 @@ private fun decodePanelBackground(
     targetHeightPx: Int
 ): Bitmap? {
     val uri = Uri.parse(uriString)
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    try {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, bounds)
-        }
-    } catch (e: Exception) {
-        Log.w(TAG, "读取悬浮面板背景图尺寸失败，回退令牌底色：${e.message}")
-        return null
-    }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-        Log.w(TAG, "悬浮面板背景图尺寸非法：${bounds.outWidth}x${bounds.outHeight}，回退令牌底色")
-        return null
-    }
+    // 任务 25 去重：读尺寸 / 二次解码的公共部分在 ui/BackgroundBitmap.kt；
+    // 这里只保留面板自己的「按窗口铺满 + 4MP 上限」采样策略。
+    val bounds = readImageBounds(context, uri, TAG) ?: return null
 
     val sampleSize = panelSampleSize(
-        srcWidth = bounds.outWidth,
-        srcHeight = bounds.outHeight,
+        srcWidth = bounds.width,
+        srcHeight = bounds.height,
         targetWidth = targetWidthPx,
         targetHeight = targetHeightPx
     )
-    val options = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    return try {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, options)
-        }
-    } catch (e: Exception) {
-        Log.w(TAG, "解码悬浮面板背景图失败，回退令牌底色：${e.message}")
-        null
-    }?.also { bitmap ->
+    return decodeImageWithSample(context, uri, sampleSize, TAG)?.also { bitmap ->
         Log.i(
             TAG,
-            "悬浮面板背景图已解码：原图 ${bounds.outWidth}x${bounds.outHeight}，" +
+            "悬浮面板背景图已解码：原图 ${bounds.width}x${bounds.height}，" +
                 "目标 ${targetWidthPx}x${targetHeightPx}，inSampleSize=$sampleSize，" +
                 "结果 ${bitmap.width}x${bitmap.height}"
         )

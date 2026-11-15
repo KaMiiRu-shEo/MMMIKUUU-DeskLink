@@ -21,37 +21,37 @@ import org.junit.Test
 class MainPanelRefreshTest {
 
     // ------------------------------------------------------------------
-    // 一、主题字符串解析（panelThemeModeOf）
+    // 一、主题字符串解析（themeModeOf）
     // ------------------------------------------------------------------
 
     /** 三个合法值分别映射到三种模式。 */
     @Test
-    fun panelThemeModeOf_mapsThreeValidValues() {
-        assertEquals(ThemeMode.LIGHT, panelThemeModeOf("light"))
-        assertEquals(ThemeMode.DARK, panelThemeModeOf("dark"))
-        assertEquals(ThemeMode.SYSTEM, panelThemeModeOf("system"))
+    fun themeModeOf_mapsThreeValidValues() {
+        assertEquals(ThemeMode.LIGHT, themeModeOf("light"))
+        assertEquals(ThemeMode.DARK, themeModeOf("dark"))
+        assertEquals(ThemeMode.SYSTEM, themeModeOf("system"))
     }
 
     /** 大小写与首尾空格不影响解析（数据层写盘时可能带空格，手改配置也可能写成大写）。 */
     @Test
-    fun panelThemeModeOf_ignoresCaseAndWhitespace() {
-        assertEquals(ThemeMode.LIGHT, panelThemeModeOf("  LIGHT  "))
-        assertEquals(ThemeMode.SYSTEM, panelThemeModeOf("\tSystem "))
+    fun themeModeOf_ignoresCaseAndWhitespace() {
+        assertEquals(ThemeMode.LIGHT, themeModeOf("  LIGHT  "))
+        assertEquals(ThemeMode.SYSTEM, themeModeOf("\tSystem "))
     }
 
     /** null / 空串：回到默认主题（深色），不能崩、也不能变成浅色。 */
     @Test
-    fun panelThemeModeOf_nullOrBlankFallsBackToDefault() {
-        assertEquals(DEFAULT_THEME_MODE, panelThemeModeOf(null))
-        assertEquals(DEFAULT_THEME_MODE, panelThemeModeOf(""))
-        assertEquals(DEFAULT_THEME_MODE, panelThemeModeOf("   "))
+    fun themeModeOf_nullOrBlankFallsBackToDefault() {
+        assertEquals(DEFAULT_THEME_MODE, themeModeOf(null))
+        assertEquals(DEFAULT_THEME_MODE, themeModeOf(""))
+        assertEquals(DEFAULT_THEME_MODE, themeModeOf("   "))
     }
 
     /** 手改坏的未知值（例如旧版本没见过的 "auto"）也回到默认主题。 */
     @Test
-    fun panelThemeModeOf_unknownValueFallsBackToDefault() {
-        assertEquals(DEFAULT_THEME_MODE, panelThemeModeOf("auto"))
-        assertEquals(DEFAULT_THEME_MODE, panelThemeModeOf("sepia"))
+    fun themeModeOf_unknownValueFallsBackToDefault() {
+        assertEquals(DEFAULT_THEME_MODE, themeModeOf("auto"))
+        assertEquals(DEFAULT_THEME_MODE, themeModeOf("sepia"))
     }
 
     // ------------------------------------------------------------------
@@ -78,6 +78,16 @@ class MainPanelRefreshTest {
     fun scrimAlpha_negativeIsClamped() {
         assertEquals(0f, scrimAlpha(-20), 0.0001f)
         assertEquals(0f, scrimAlpha(Int.MIN_VALUE), 0.0001f)
+    }
+
+    /** 过渡页的可读性下限：用户调到 0 也至少 35%；调得更高就按用户的来。 */
+    @Test
+    fun scrimAlpha_floorRaisesLowValuesOnly() {
+        assertEquals(0.35f, scrimAlpha(0, floorPercent = 35), 0.0001f)
+        assertEquals(0.35f, scrimAlpha(20, floorPercent = 35), 0.0001f)
+        assertEquals(0.6f, scrimAlpha(60, floorPercent = 35), 0.0001f)
+        // 下限本身也被钳进 0–80，传 200 不会让蒙层变成完全不透明
+        assertEquals(0.8f, scrimAlpha(0, floorPercent = 200), 0.0001f)
     }
 
     // ------------------------------------------------------------------

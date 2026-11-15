@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -61,10 +62,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,9 +85,9 @@ import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.service.KeepAlive
+import com.mmmikuuu.desklink.ui.icons.BackIcon
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
-import com.mmmikuuu.desklink.ui.theme.ThemeMode
 import com.mmmikuuu.desklink.ui.theme.TitleTextStyle
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
@@ -978,8 +984,9 @@ class SettingsActivity : ComponentActivity() {
                 color = if (debug.enabled) t.inkSecondary else t.disabled
             )
             ListTextButton(
-                text = "打开 ›",
+                text = "打开",
                 enabled = debug.enabled,
+                trailingChevron = true,
                 onClick = {
                     startActivity(Intent(this@SettingsActivity, DebugActivity::class.java))
                 },
@@ -1288,7 +1295,12 @@ internal val ListCaptionStyle = TextStyle(
 
 /**
  * 顶部返回栏：与旧 ScreenTopBar 的结构一致，但颜色全部跟随 LocalTokens。
- * 标题用 20sp 标题档（霞鹜文楷），返回按钮用 14sp 正文档。
+ * 标题用 20sp 标题档（霞鹜文楷）。
+ *
+ * 返回按钮在任务 25 从「← 返回」文本换成任务 22 的 [BackIcon]：
+ * 四个列表页与主面板、悬浮面板现在共用同一套 Canvas 图标，不再出现
+ * 「有的地方是画出来的箭头、有的地方是字符箭头」的两套视觉。
+ * 触摸框仍是 44dp（DESIGN.md §六），左槽位仍占 88dp 保证标题居中。
  */
 @Composable
 internal fun ListTopBar(title: String, onBack: () -> Unit) {
@@ -1302,8 +1314,21 @@ internal fun ListTopBar(title: String, onBack: () -> Unit) {
                     .padding(horizontal = Tokens.Space.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack, modifier = Modifier.width(88.dp)) {
-                    Text(text = "← 返回", style = ListBodyStyle, color = t.accent)
+                Box(
+                    modifier = Modifier.width(88.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(Tokens.Radius.sm))
+                            .clickable(role = Role.Button, onClick = onBack)
+                            .semantics { contentDescription = "返回" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // 图标自身是装饰：按钮已经有「返回」描述，避免读屏念两遍
+                        BackIcon(color = t.accent, contentDescription = null)
+                    }
                 }
                 Text(
                     text = title,
@@ -1556,9 +1581,13 @@ internal fun ListNavRow(
                 )
             }
         }
-        TextButton(onClick = onClick) {
-            Text(text = "选择 ›", style = ListBodyStyle, color = t.accent)
-        }
+        // 右侧「选择 + 右箭头」：箭头复用任务 22 的 BackIcon 旋转 180°，
+        // 与主面板三点抽屉每一行的「›」是同一份绘制代码。
+        ListTextButton(
+            text = "选择",
+            onClick = onClick,
+            trailingChevron = true
+        )
     }
 }
 
@@ -1654,26 +1683,46 @@ internal fun ListChipRow(
     }
 }
 
-/** 文字按钮：链接式动作统一用 accent；禁用 / 危险动作各用对应令牌。 */
+/**
+ * 文字按钮：链接式动作统一用 accent；禁用 / 危险动作各用对应令牌。
+ *
+ * @param trailingChevron true = 文字右侧再画一个「›」。它不是字符，而是把
+ *   [BackIcon] 旋转 180° 复用（同主面板抽屉每一行），这样箭头粗细、端点、
+ *   深浅主题取色都只有一份实现。
+ */
 @Composable
 internal fun ListTextButton(
     text: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
     danger: Boolean = false,
+    trailingChevron: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val t = LocalTokens.current
+    val contentColor = when {
+        !enabled -> t.disabled
+        danger -> t.danger
+        else -> t.accent
+    }
     TextButton(onClick = onClick, enabled = enabled, modifier = modifier) {
-        Text(
-            text = text,
-            style = ListBodyStyle,
-            color = when {
-                !enabled -> t.disabled
-                danger -> t.danger
-                else -> t.accent
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = text,
+                style = ListBodyStyle,
+                color = contentColor
+            )
+            if (trailingChevron) {
+                Spacer(modifier = Modifier.width(Tokens.Space.xs))
+                // 纯装饰：右侧箭头不承担信息，读屏时跳过
+                BackIcon(
+                    color = contentColor,
+                    contentDescription = null,
+                    modifier = Modifier.rotate(180f),
+                    visualSize = 16.dp
+                )
             }
-        )
+        }
     }
 }
 
@@ -1933,12 +1982,14 @@ internal fun ListScrimRow(value: Int, onValueChange: (Int) -> Unit) {
                         }
                     }
                 }
-                // 蒙层本身：底色取 Panel.opaqueBackground（深色令牌），按百分比调透明度
+                // 蒙层本身：底色取 Panel.opaqueBackground（深色令牌）。
+                // 透明度换算走全 App 唯一的 scrimAlpha（任务 25 合并），
+                // 保证「预览看到的压暗程度」与实际主面板 / 悬浮面板一致。
                 Box(
                     modifier = Modifier
                         .matchParentSize()
                         .background(
-                            Tokens.Panel.opaqueBackground.copy(alpha = local / 100f)
+                            Tokens.Panel.opaqueBackground.copy(alpha = scrimAlpha(local))
                         )
                 )
             }
@@ -1974,18 +2025,21 @@ internal enum class AppearanceThemeOption(val value: String, val labelRes: Int) 
     DARK("dark", R.string.settings_theme_dark);
 
     companion object {
-        /** 认不出来按默认深色处理（DESIGN 的选中方向），不崩也不闪白。 */
-        fun fromValue(value: String?): AppearanceThemeOption =
-            entries.firstOrNull { it.value == value } ?: DARK
+        /**
+         * 认不出来按默认深色处理（DESIGN 的选中方向），不崩也不闪白。
+         *
+         * 与 [themeModeOf] 一样先 trim + 小写：手改配置或旧版本写入的值带空格时，
+         * 主题芯片的选中态与实际生效的主题必须是同一个结果。
+         */
+        fun fromValue(value: String?): AppearanceThemeOption {
+            val normalized = value?.trim()?.lowercase()
+            return entries.firstOrNull { it.value == normalized } ?: DARK
+        }
     }
 }
 
-/** 配置字符串 → 主题枚举；四个 Activity 共用这一处映射。 */
-internal fun themeModeOf(value: String?): ThemeMode = when (AppearanceThemeOption.fromValue(value)) {
-    AppearanceThemeOption.SYSTEM -> ThemeMode.SYSTEM
-    AppearanceThemeOption.LIGHT -> ThemeMode.LIGHT
-    AppearanceThemeOption.DARK -> ThemeMode.DARK
-}
+// 配置字符串 → ThemeMode 的唯一实现在 ThemeModeLogic.kt（任务 25 合并了
+// 本文件原来的 themeModeOf 与主面板组的 panelThemeModeOf）。五个页面都调那一个。
 
 /**
  * 把「当前这一槽位的 URI」写进外观配置。

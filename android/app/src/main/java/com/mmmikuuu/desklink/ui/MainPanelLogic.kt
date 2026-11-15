@@ -1,8 +1,7 @@
 package com.mmmikuuu.desklink.ui
 
+import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.mode.ModeController
-import com.mmmikuuu.desklink.ui.theme.DEFAULT_THEME_MODE
-import com.mmmikuuu.desklink.ui.theme.ThemeMode
 
 /**
  * 主面板的排版方向。
@@ -48,35 +47,30 @@ internal fun isEmergencyResult(lastEvent: String?): Boolean =
 // 这也符合台账 66D：主面板的逻辑放进 MainPanelLogic.kt，不塞进 Composable。
 
 /**
- * 把配置里的主题字符串解析成 [ThemeMode]。
+ * 背景图蒙层的不透明度：0–80 的百分比 → 0f–0.8f（全 App 唯一实现）。
  *
- * 数据层（AppearanceConfig.themeMode）存的是字符串，取值只有 "system" / "light" / "dark"。
- * 老版本配置、手改坏的值、空串一律回到 [DEFAULT_THEME_MODE]（深色），
- * 这样「配置坏了」不会变成「界面变白看不清」，也不会在启动时崩掉。
- *
- * 为什么叫 panelThemeModeOf 而不是 themeModeOf：设置页组（任务 23）在同一个 `ui` 包里
- * 也写了一个 `themeModeOf(String?)`（配合它自己的 AppearanceThemeOption），
- * 同名同签名会「conflicting overloads」编译失败。两边都在并行的独立会话里改，
- * 谁也不能改对方的文件，所以主面板组这个用带前缀的名字避开冲突；
- * 等任务 25 组装验收时再由收口人合并成一个公共函数。
- *
- * @param raw 配置里的原始字符串（可能为 null、可能带空格、可能大小写不一致）
- */
-internal fun panelThemeModeOf(raw: String?): ThemeMode = when (raw?.trim()?.lowercase()) {
-    "light" -> ThemeMode.LIGHT
-    "dark" -> ThemeMode.DARK
-    "system" -> ThemeMode.SYSTEM
-    else -> DEFAULT_THEME_MODE
-}
-
-/**
- * 背景图蒙层的不透明度：0–80 的百分比 → 0f–0.8f。
+ * 并行开发时这里被写了三份：主面板、悬浮面板各自把百分比除以 100，过渡页还多一个
+ * 「白字压图至少 35%」的下限。任务 25 收口成这一处，通过 [floorPercent] 表达过渡页的
+ * 可读性下限，其它两处直接调默认参数。
  *
  * 数据层在读写时已经把 scrimPercent 钳进 0–80（见 AppearanceConfig.sanitized），
  * 这里再钳一次是为了防御「绕过数据层直接构造」的调用：多钳一次不会出错，
  * 少钳一次就可能出现「蒙层全黑、背景图完全看不见」或者「负数让图片反而被提亮」。
+ *
+ * @param scrimPercent 设置里的蒙层强度（%），越界会被钳进 0–80
+ * @param floorPercent 可读性下限（%），0 表示不抬升；过渡页传 35
  */
-internal fun scrimAlpha(scrimPercent: Int): Float = scrimPercent.coerceIn(0, 80) / 100f
+internal fun scrimAlpha(scrimPercent: Int, floorPercent: Int = 0): Float {
+    val clamped = scrimPercent.coerceIn(
+        AppearanceConfig.SCRIM_PERCENT_MIN,
+        AppearanceConfig.SCRIM_PERCENT_MAX
+    )
+    val floor = floorPercent.coerceIn(
+        AppearanceConfig.SCRIM_PERCENT_MIN,
+        AppearanceConfig.SCRIM_PERCENT_MAX
+    )
+    return maxOf(clamped, floor) / 100f
+}
 
 /**
  * 底部抽屉里的一项，**声明顺序就是显示顺序**（任务 22 要求顺序固定）。
