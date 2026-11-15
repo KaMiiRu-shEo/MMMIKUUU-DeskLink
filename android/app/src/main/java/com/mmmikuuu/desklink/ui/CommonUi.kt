@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mmmikuuu.desklink.ui.theme.Tokens
 
 /*
  * 设置页 / 应用选择器 / 日志页共用的外观小块（任务 12）。
@@ -45,32 +46,50 @@ import androidx.compose.ui.unit.sp
  * 三个 Activity 只负责把这些小块拼起来。
  */
 
-/** 页面底色：与主面板一致（浅灰白）。 */
-internal val PAGE_BG: Color = Color(0xFFF5F7FA)
+/*
+ * 下面 9 个颜色常量（任务 18 起）全部指向唯一令牌层 Tokens.kt，
+ * 本文件不再写任何 Color(0x…) 字面量。
+ *
+ * 为什么保留旧常量名而不直接改名：设置页 / 应用选择器 / 日志页 / Debug 页有几十处引用
+ * 这些名字，一次性改名会把改动面扩到 4 个文件；保留别名 = 只换色值，调用点零改动。
+ *
+ * 为什么固定取 Tokens.Light：这三个页面现在仍由 MaterialTheme(lightColorScheme()) 包着
+ * （它们不在任务 18 的「主面板」范围内），配深色令牌会出现浅底配浅字的反色事故。
+ * 任务 20 把它们一起收进 DeskLinkTheme 时，这里再改成跟随主题。
+ */
 
-/** 卡片底色：纯白，靠边框与底色区分层次。 */
-internal val CARD_BG: Color = Color(0xFFFFFFFF)
+/** 页面底色：与主面板同一口径。令牌 Tokens.Light.page #EDF1F6，对主文 15.64:1。 */
+internal val PAGE_BG: Color = Tokens.Light.page
 
-/** 卡片边框 / 分隔线。 */
-internal val CARD_BORDER: Color = Color(0xFFE4E7EC)
+/** 卡片底色：靠边框与页面底拉开层次。令牌 Tokens.Light.surface #F8FAFD。 */
+internal val CARD_BG: Color = Tokens.Light.surface
 
-/** 主文字色。 */
-internal val TEXT_MAIN: Color = Color(0xFF101828)
+/** 卡片边框 / 分隔线。令牌 Tokens.Light.line #C8D1DE（装饰用，不承担信息）。 */
+internal val CARD_BORDER: Color = Tokens.Light.line
 
-/** 次要文字色（说明、包名、时间）。 */
-internal val TEXT_MUTED: Color = Color(0xFF475467)
+/** 主文字色：标题与正文。令牌 Tokens.Light.ink #111827，对底 15.64:1、对面 16.97:1。 */
+internal val TEXT_MAIN: Color = Tokens.Light.ink
 
-/** 行内校验错误的红色（硬性要求 5：校验错误一律红字，不弹 Toast）。 */
-internal val ERROR_RED: Color = Color(0xFFB42318)
+/** 次要文字色（说明、包名、时间）。令牌 Tokens.Light.inkSecondary #475467，对底 6.78:1。 */
+internal val TEXT_MUTED: Color = Tokens.Light.inkSecondary
 
-/** 强调蓝：选中态、链接式按钮。 */
-internal val ACCENT_BLUE: Color = Color(0xFF1D4ED8)
+/** 行内校验错误的红色（硬性要求 5：校验错误一律红字，不弹 Toast）。令牌 Tokens.Light.danger #B42318，对底 5.80:1。 */
+internal val ERROR_RED: Color = Tokens.Light.danger
 
-/** 预留项 / 禁用项的灰色。 */
-internal val DISABLED_GRAY: Color = Color(0xFF98A2B3)
+/**
+ * 强调色：选中态、链接式按钮。
+ *
+ * 令牌 Tokens.Light.accent #0E7490（方向 A 的深青），对底 4.72:1、对面 5.12:1。
+ * 名字里的 BLUE 是 v0.6 的历史名，按任务 18 硬性要求 3「语义名不许改」保留原样，
+ * 只换了色值；新代码请直接用 Tokens 里的 accent。
+ */
+internal val ACCENT_BLUE: Color = Tokens.Light.accent
 
-/** 警告琥珀（预留标签用）。 */
-internal val WARN_AMBER: Color = Color(0xFFB54708)
+/** 预留项 / 禁用项的灰。令牌 Tokens.Light.disabled #5F6B7D，对底 4.76:1（旧值 #98A2B3 只有 2.4:1）。 */
+internal val DISABLED_GRAY: Color = Tokens.Light.disabled
+
+/** 警告琥珀（预留标签用）。令牌 Tokens.Light.warning #92400E，对底 6.25:1。 */
+internal val WARN_AMBER: Color = Tokens.Light.warning
 
 /**
  * 顶部返回栏：左边「← 返回」，中间标题，右边留同样宽度保证标题真正居中。

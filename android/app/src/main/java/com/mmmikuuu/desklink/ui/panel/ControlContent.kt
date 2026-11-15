@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
+import com.mmmikuuu.desklink.ui.theme.Tokens
 
 /**
  * 控制面板的**唯一一份**内容（任务书 §11.1 / §11.2）。
@@ -57,7 +58,8 @@ import com.mmmikuuu.desklink.net.PcState
  * - 不放设置 / 日志入口：那是主面板底部的事，悬浮面板保持整洁。
  *
  * 本 Composable 自己画背景（悬浮面板的窗口是透明的，内容不画背景就是一片全透明），
- * 颜色全部写死在这里，不依赖外层有没有套 MaterialTheme —— 悬浮窗里没有 Activity 那套主题。
+ * 颜色一律直接读令牌层 [com.mmmikuuu.desklink.ui.theme.Tokens]，**不读 MaterialTheme、也不读 LocalTokens**：
+ * 悬浮窗跑在 WindowManager 里，没有 Activity 那套主题，读主题就会拿到默认值或崩掉。
  *
  * 未用到的回调留了默认空实现：主面板不传 [onToggleMode] / [onOpenMainPanel]，
  * 悬浮面板不传 [onEnterDesktop] / [onEnterDesk]，这样调用点不用写一堆空 lambda。
@@ -328,39 +330,46 @@ internal fun isWakeDisabled(state: PcState): Boolean =
     state is PcState.Error && state.reason == LinkError.ConfigMissing
 
 /**
- * 面板背景色：#C01A1A1A（alpha = 0.75）。
+ * 面板背景色：令牌 Tokens.Panel.overlayBackground #C00E1119（alpha = 0.75）。
  *
  * 透明度的硬上限见 FEASIBILITY.md F-05：Android 12+ 对「非可触摸窗口」的遮挡透明度，
  * 大于 0.8 就会阻断下层触摸；#CC000000 的 alpha 恰好 0.8、零余量。
  * 本面板虽然是可触摸窗口、不受这条限制，但为了与侧边小条观感一致、也不给以后改窗口属性留坑，
- * 这里取 0.75（比 #CC1A1A1A 再低一档），符合任务书「建议 ≤0.75」的口径。
+ * 这里取 0.75，符合任务书「建议 ≤0.75」的口径。
+ *
+ * 令牌取值后仍然是 0.75：色相从旧的 #1A1A1A 换成方向 A 的 --panel-bg，#0E1119。
  */
-private val PANEL_BACKGROUND = Color(0xC01A1A1A)
+private val PANEL_BACKGROUND = Tokens.Panel.overlayBackground
 
-/** 主文字色：接近纯白，放在 0x1A1A1A 背景上对比度足够。 */
-private val TEXT_PRIMARY = Color(0xFFF2F4F7)
+/** 主文字色：令牌 Tokens.Dark.ink #F2F6FA，对面板底（不透明时）17.38:1。 */
+private val TEXT_PRIMARY = Tokens.Dark.ink
 
-/** 次要文字色（电脑名、说明）。 */
-private val TEXT_SECONDARY = Color(0xFFCBD5E1)
+/** 次要文字色（电脑名、说明）：令牌 Tokens.Dark.inkSecondary #AFB9C9，对面板底 9.53:1。 */
+private val TEXT_SECONDARY = Tokens.Dark.inkSecondary
 
-/** 更弱的文字色（10 秒自动收起这类提示）。 */
-private val TEXT_TERTIARY = Color(0xFF94A3B8)
+/** 更弱的文字色（10 秒自动收起这类提示）：令牌 Tokens.Dark.inkTertiary #8D99AC，对面板底 6.55:1。 */
+private val TEXT_TERTIARY = Tokens.Dark.inkTertiary
 
-/** 「开机」按钮底色。 */
-private val WAKE_BUTTON = Color(0xFF1F7A4D)
+/** 「开机」按钮底色：令牌 Tokens.Panel.wakeButton #1F7A4D，配主文 4.90:1。 */
+private val WAKE_BUTTON = Tokens.Panel.wakeButton
 
-/** 「桌面 / 桌搭切换」按钮底色。 */
-private val DESK_BUTTON = Color(0xFF2B5C8A)
+/** 「桌面 / 桌搭切换」按钮底色：令牌 Tokens.Panel.modeButton #2B5C8A，配主文 6.44:1。 */
+private val DESK_BUTTON = Tokens.Panel.modeButton
 
-/** 需要用户处理的提示（未配置 PC 地址）用的警示色。 */
-private val WARN_TEXT = Color(0xFFFBBF24)
+/** 需要用户处理的提示（未配置 PC 地址）：令牌 Tokens.Dark.warning #FBBF24，对面板底 11.30:1。 */
+private val WARN_TEXT = Tokens.Dark.warning
 
-/** 四态对应的颜色：在线绿、离线灰、连接中橙、错误红（与主界面同一套语义）。 */
+/**
+ * 四态对应的颜色：在线绿、离线灰、连接中橙、错误红（与主界面同一套语义）。
+ *
+ * 四个值都是深色令牌，不随主面板主题反相：悬浮面板底下是什么内容不可控，
+ * 状态色必须在任何桌面背景上都能被认出来（见 DESIGN.md 第二节「面板恒深色」）。
+ */
 private fun stateColor(state: PcState): Color = when (state) {
-    PcState.Online -> Color(0xFF4ADE80)
-    PcState.Offline -> Color(0xFF94A3B8)
-    PcState.Connecting -> Color(0xFFFBBF24)
-    is PcState.Error -> Color(0xFFF87171)
+    PcState.Online -> Tokens.Dark.success
+    PcState.Offline -> Tokens.Dark.disabled
+    PcState.Connecting -> Tokens.Dark.warning
+    is PcState.Error -> Tokens.Dark.danger
 }
 
 /** 四态的中文文字；文案全部在 strings.xml，与主界面共用同一批 key。 */

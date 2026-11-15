@@ -35,9 +35,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +72,10 @@ import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
 import com.mmmikuuu.desklink.service.KeepAlive
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import com.mmmikuuu.desklink.ui.theme.DEFAULT_THEME_MODE
+import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
+import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,8 +126,10 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         setContent {
-            // 固定使用浅色配色，不跟随系统深色主题（本任务边界：不做深色主题）
-            MaterialTheme(colorScheme = lightColorScheme()) {
+            // 任务 18：主面板套上全应用唯一的主题外壳（方向 A「深夜霓虹」，默认深色）。
+            // ThemeMode 的数据字段到任务 21 才加进 AppSettings，这里先读常量，
+            // 之后只要把 DEFAULT_THEME_MODE 换成设置里的值，这一行不用再动。
+            DeskLinkTheme(mode = DEFAULT_THEME_MODE) {
                 MainPanelScreen()
             }
         }
@@ -547,7 +553,8 @@ class MainActivity : ComponentActivity() {
                         .height(52.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = EMERGENCY_BUTTON,
-                        contentColor = Color.White
+                        // 字色跟着错误填充走：深色下深字配亮红、浅色下白字配深红，两边都 ≥6.4:1
+                        contentColor = LocalTokens.current.onDanger
                     )
                 ) {
                     Text(
@@ -779,33 +786,110 @@ private data class MainPanelActions(
     val onVersionTap: (() -> Unit)?
 )
 
-/** 页面底色：浅灰白，让深色的控制面板与红色应急卡片都能看清。 */
-private val PAGE_BACKGROUND = Color(0xFFF5F7FA)
+/*
+ * 主面板的颜色常量（任务 18 起）：全部改成令牌引用，深/浅两套各自取自己的值。
+ *
+ * 写法说明：这些是 @Composable 属性的 getter，取值发生在组合期间，
+ * 所以同一份代码在深色下取 Tokens.Dark、在浅色下取 Tokens.Light，不需要传参。
+ * 常量名保持不变，调用点（下面 300 多行）一个都没改 —— 布局与文案零改动。
+ */
+
+/** 页面底色：主文压上去 深 18.08:1 / 浅 15.64:1。 */
+private val PAGE_BACKGROUND: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.page
 
 /**
- * 控制面板的不透明底色。
+ * 控制面板的不透明底色：令牌 Tokens.Panel.opaqueBackground #0E1119。
  *
- * ControlContent 自己画的是 #C01A1A1A（75% 黑）；放在浅色页面上会透成灰。
- * 这里垫一层同色相的纯黑，最终观感就与悬浮面板里的 #1A1A1A 一致。
+ * ControlContent 自己画的是 75% 不透明的面板底；放在浅色页面上会透成灰。
+ * 这里垫一层同色相的不透明底，最终观感就与悬浮面板里那块一致，
+ * 也让「同一份内容」在主面板与悬浮面板上永远是同一个颜色。
  */
-private val CONTROL_CONTENT_BASE = Color(0xFF1A1A1A)
+private val CONTROL_CONTENT_BASE: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = Tokens.Panel.opaqueBackground
 
-/** 应急卡的浅红底 / 红边 / 红字 / 红按钮。 */
-private val EMERGENCY_BACKGROUND = Color(0xFFFFF1F0)
-private val EMERGENCY_BORDER = Color(0xFFFDA29B)
-private val EMERGENCY_BUTTON = Color(0xFFB42318)
-private val EMERGENCY_TEXT = Color(0xFFB42318)
+/**
+ * 应急卡：底用「面」，边 / 字 / 按钮用错误色。
+ *
+ * 为什么底不用 dangerSoft 而用 surface：结果列表里要同时出现成功色与错误色的小字，
+ * 而浅色下成功色压在 dangerSoft 上只有 4.16:1（低于正文 4.5），压在面上是 4.80:1。
+ * 红身份由红边 + 红标题 + 红按钮承担，观感仍是「应急」。
+ */
+private val EMERGENCY_BACKGROUND: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.surface
 
-/** 错误横幅的底色与边线。 */
-private val ERROR_BACKGROUND = Color(0xFFFFF1F0)
-private val ERROR_BORDER = Color(0xFFFDA29B)
+/** 应急卡边线：错误色，深 6.89:1 / 浅 6.29:1（对各自的面对比度）。 */
+private val EMERGENCY_BORDER: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.danger
 
-/** 保活提示条的琥珀底 / 边 / 字（任务 15）：它是"提醒"，不是"报错"，所以不用红色。 */
-private val KEEP_ALIVE_BACKGROUND = Color(0xFFFFFAEB)
-private val KEEP_ALIVE_BORDER = Color(0xFFFEC84B)
-private val KEEP_ALIVE_TEXT = Color(0xFFB54708)
+/** 应急按钮底：错误色的填充（深色下是亮红、浅色下是深红），字色配 onDanger。 */
+private val EMERGENCY_BUTTON: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.danger
 
-/** 成功绿、失败红、次要灰。 */
-private val SUCCESS_TEXT = Color(0xFF166534)
-private val ERROR_TEXT = Color(0xFFB42318)
-private val MUTED_TEXT = Color(0xFF475467)
+/** 应急卡的红字 / 红标题：深 6.89:1 / 浅 6.29:1。 */
+private val EMERGENCY_TEXT: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.danger
+
+/** 错误横幅的底 / 边：软底 + 错误色边，错误色压软底 深 6.47:1 / 浅 5.45:1。 */
+private val ERROR_BACKGROUND: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.dangerSoft
+
+/** 错误横幅边线。 */
+private val ERROR_BORDER: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.danger
+
+/** 保活提示条的琥珀软底 / 边 / 字（任务 15）：它是「提醒」，不是「报错」，所以不用红色。 */
+private val KEEP_ALIVE_BACKGROUND: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.warningSoft
+
+/** 保活提示条边线：警告色压软底 深 9.47:1 / 浅 6.37:1。 */
+private val KEEP_ALIVE_BORDER: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.warning
+
+/** 保活提示条文字：警告色，对页面底 深 11.76:1 / 浅 6.25:1。 */
+private val KEEP_ALIVE_TEXT: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.warning
+
+/**
+ * 成功绿、失败红、次要灰。
+ *
+ * 逐包结果列表在应急卡里，压在「面」上：成功 深 10.64:1 / 浅 4.80:1，错误 深 6.89:1 / 浅 6.29:1。
+ */
+private val SUCCESS_TEXT: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.success
+
+/** 失败红：与错误语义同一口径。 */
+private val ERROR_TEXT: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.danger
+
+/** 次要灰：说明、条数、占位提示。面上 深 9.36:1 / 浅 7.35:1。 */
+private val MUTED_TEXT: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalTokens.current.inkSecondary
