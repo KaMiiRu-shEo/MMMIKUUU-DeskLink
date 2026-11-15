@@ -7,7 +7,6 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -392,32 +391,21 @@ class SidebarView(
     /**
      * 读安全区。
      *
-     * Android 11+ 用 WindowMetrics + 忽略瞬时隐藏的系统栏（这样全屏应用里也能拿到稳定值）；
-     * 更低版本用 displayMetrics 减系统栏高度兜底（本项目 minSdk 26）。
+     * **任务 16 去重**：这里原来自己写了一遍 WindowMetrics + displayMetrics 兜底，
+     * 与 OverlayGeometryHelper.safeAreaPx 是两份实现。现在统一转调那一个入口，
+     * 小条只负责把 Rect 换成自己的 SidebarSafeArea（单位仍是 px，语义完全不变）。
+     *
+     * 唯一保留的额外逻辑是下面的 [mergeSafeArea]：窗口 attach 之后用 rootWindowInsets 再校准一次，
+     * 这一条是任务 09 实测出来的真机补偿，不是重复实现。
      */
     private fun readSafeArea(): SidebarSafeArea {
-        val wm = windowManager ?: appContext.getSystemService(WindowManager::class.java).also {
-            windowManager = it
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val metrics = wm.currentWindowMetrics
-                val bounds = metrics.bounds
-                val types = WindowInsets.Type.statusBars() or
-                    WindowInsets.Type.navigationBars() or
-                    WindowInsets.Type.displayCutout()
-                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(types)
-                return SidebarSafeArea(
-                    left = bounds.left + insets.left,
-                    top = bounds.top + insets.top,
-                    right = bounds.right - insets.right,
-                    bottom = bounds.bottom - insets.bottom
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "读取 WindowMetrics 失败，退回 displayMetrics", e)
-            }
-        }
-        return readLegacySafeArea()
+        val area = OverlayGeometryHelper.safeAreaPx(appContext)
+        return SidebarSafeArea(
+            left = area.left,
+            top = area.top,
+            right = area.right,
+            bottom = area.bottom
+        )
     }
 
     /**
@@ -455,13 +443,9 @@ class SidebarView(
     private fun readSafeAreaFromWindow(view: View): SidebarSafeArea? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val insets = view.rootWindowInsets ?: return null
-        val wm = windowManager ?: return null
-        val bounds = try {
-            wm.currentWindowMetrics.bounds
-        } catch (e: Exception) {
-            Log.w(TAG, "读取 currentWindowMetrics 失败：${e.message}")
-            return null
-        }
+        // 任务 16 去重：整屏矩形也走 OverlayGeometryHelper 的唯一入口（原来这里自己读了一次
+        // currentWindowMetrics，是同一份代码的第三次复制）。
+        val bounds = OverlayGeometryHelper.screenBoundsPx(appContext)
         val left = insets.systemWindowInsetLeft
         val top = insets.systemWindowInsetTop
         val right = insets.systemWindowInsetRight
@@ -476,32 +460,6 @@ class SidebarView(
             right = bounds.right - right,
             bottom = bounds.bottom - bottom
         )
-    }
-
-    /** 低版本兜底：屏幕尺寸减状态栏/导航栏高度（从系统资源里取）。 */
-    private fun readLegacySafeArea(): SidebarSafeArea {
-        val metrics = appContext.resources.displayMetrics
-        val statusBar = systemDimenPx("status_bar_height")
-        val navigationBar = systemDimenPx("navigation_bar_height")
-        return SidebarSafeArea(
-            left = 0,
-            top = statusBar,
-            right = metrics.widthPixels,
-            bottom = (metrics.heightPixels - navigationBar).coerceAtLeast(statusBar)
-        )
-    }
-
-    /**
-     * 读系统资源里的尺寸（px）；读不到返回 0。
-     *
-     * 只有 Android 10 及以下的兜底分支会走到这里（11+ 用 WindowMetrics），
-     * 系统栏高度没有公开的稳定 API，只能用资源名反射，故忽略 lint 的 DiscouragedApi。
-     */
-    @Suppress("DiscouragedApi")
-    private fun systemDimenPx(name: String): Int {
-        val resources = appContext.resources
-        val id = resources.getIdentifier(name, "dimen", "android")
-        return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 }
 

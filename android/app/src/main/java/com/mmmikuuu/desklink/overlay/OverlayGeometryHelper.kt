@@ -12,13 +12,26 @@ import kotlin.math.roundToInt
  * 悬浮窗几何工具（任务书 §9.3，任务 14 的骨架）。
  *
  * 这个文件只做三件事，全部是纯计算，**不创建任何窗口、不注册任何监听**：
- * 1. 安全区：用 WindowManager.currentWindowMetrics 的窗口矩形扣掉状态栏 / 导航栏 / 刘海；
+ * 1. 安全区 / 整屏矩形：用 WindowManager.currentWindowMetrics 读窗口矩形，
+ *    安全区再扣掉状态栏 / 导航栏 / 刘海；
  * 2. dp 与 px 互相换算：生产环境一律走 util/Dp.kt 这个唯一入口，另外提供不依赖 Context 的纯函数给单测；
  * 3. 边界钳制：最小 80×48dp，最大不超安全区。
  *
- * 为什么要把「安全区」和「钳制」单独抽出来：
- * 侧边小条（任务 09）只关心一条竖条的 y；将来的性能悬浮窗是四边可拖的矩形，
- * 两者都需要同一份「屏幕哪里能放窗口」的答案。放在这里，以后换实现不用改调用方。
+ * ### 任务 16 去重结论（这里是**唯一**入口）
+ * 合并前「读屏幕尺寸」这件事有三份代码：
+ * - 本文件的 [safeAreaPx] / [safeAreaDp]（任务 14 新建）；
+ * - SidebarView.readSafeArea + readLegacySafeArea（任务 09）；
+ * - FloatingPanelView.readScreenBounds（任务 10）。
+ *
+ * 合并后的分工：
+ * - [safeAreaPx]：唯一的安全区实现（含 API 30 以下的 displayMetrics 兜底）。
+ *   SidebarView 的安全区读数已经改为转调本方法，不再自己写一遍 WindowMetrics；
+ * - [screenBoundsPx]：唯一的「整屏矩形」实现。FloatingPanelView 要「屏幕居中」，
+ *   用的是整屏矩形（面板居中天然避开系统栏），不是安全区，所以是另一个语义、但共用同一套读取代码；
+ * - **保留** SidebarView.mergeSafeArea / readSafeAreaFromWindow：这不是重复实现，而是
+ *   「窗口 attach 之后用 rootWindowInsets 再校准一次」的真机补偿 —— 本机 HyperOS 在旋转瞬间
+ *   从 applicationContext 读到的 insets 可能还是上一个方向的（任务 09 实测记录），
+ *   rootWindowInsets 才是系统按当前方向派发给这个窗口的。它只做「两路取更保守的一边」，见那边注释。
  */
 // 预留：默认关闭，启用见 README
 object OverlayGeometryHelper {
@@ -67,8 +80,23 @@ object OverlayGeometryHelper {
     }
 
     // ------------------------------------------------------------------
-    // 安全区
+    // 整屏矩形 / 安全区
     // ------------------------------------------------------------------
+
+    /**
+     * 读「整块屏幕」的矩形（像素），**不扣任何系统栏**。
+     *
+     * 这是任务 16 去重后的唯一「整屏尺寸」入口：任务 10 的悬浮控制面板要「屏幕居中」，
+     * 用的是整屏矩形（面板居中天然避开状态栏与导航栏），不是安全区。
+     *
+     * Android 11（API 30）起用 WindowManager.currentWindowMetrics.bounds；
+     * 取不到（低版本 / 个别 ROM 抛异常 / 返回 0×0）时退回 displayMetrics。
+     */
+    fun screenBoundsPx(context: Context): Rect {
+        val snapshot = readMetricsSnapshot(context)
+        if (snapshot != null) return Rect(snapshot.bounds)
+        return displayBoundsPx(context)
+    }
 
     /**
      * 读当前屏幕的安全区（像素）。
@@ -78,32 +106,82 @@ object OverlayGeometryHelper {
      * - getInsetsIgnoringVisibility 把「暂时隐藏的系统栏」也算进来，
      *   这样下拉通知栏 / 全屏手势临时隐藏导航栏时安全区不会跳来跳去。
      *
+     * 扣的是 statusBars + navigationBars + displayCutout（与任务 09 原来的口径逐项一致；
+     * 这里不用 systemBars()，因为它还包含 captionBar，多窗口/自由窗口下会让安全区凭空缩一截）。
+     *
      * API 30 以下没有 WindowMetrics，退回 DisplayMetrics + 系统资源里的栏高度。
      * 最低支持 API 26，所以这条兜底路径必须真实可用，不能只写 TODO。
      */
     fun safeAreaPx(context: Context): Rect {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val wm = context.getSystemService(WindowManager::class.java)
-            if (wm != null) {
-                try {
-                    val metrics = wm.currentWindowMetrics
-                    val bounds = Rect(metrics.bounds)
-                    val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                    )
-                    bounds.left += insets.left
-                    bounds.top += insets.top
-                    bounds.right -= insets.right
-                    bounds.bottom -= insets.bottom
-                    if (bounds.width() > 0 && bounds.height() > 0) {
-                        return bounds
-                    }
-                } catch (e: Exception) {
-                    // 个别 ROM 的 WindowMetrics 会抛异常：不能因此让悬浮窗整块不可用，走旧接口兜底
-                }
+        val snapshot = readMetricsSnapshot(context)
+        if (snapshot != null) {
+            val bounds = Rect(snapshot.bounds)
+            bounds.left += snapshot.insetLeft
+            bounds.top += snapshot.insetTop
+            bounds.right -= snapshot.insetRight
+            bounds.bottom -= snapshot.insetBottom
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return bounds
             }
         }
         return legacySafeAreaPx(context)
+    }
+
+    /**
+     * 一次 WindowMetrics 读取的结果（像素）。
+     *
+     * 为什么不直接把 WindowMetrics 返回出去：WindowMetrics 是 API 30 才有的类，
+     * 出现在方法签名里会让 lint 的 NewApi 在 API 26 的最低版本上直接报错。
+     * 这里只把要用的四个 insets 与矩形搬出来，类型不越过版本判断。
+     */
+    private class MetricsSnapshot(
+        val bounds: Rect,
+        val insetLeft: Int,
+        val insetTop: Int,
+        val insetRight: Int,
+        val insetBottom: Int
+    )
+
+    /**
+     * 读 WindowMetrics（整屏矩形 + 忽略可见性的系统栏 insets）。
+     *
+     * **只有**「API 30+ 且真的读到了非空矩形」才返回非 null。必须区分「读到 WindowMetrics」
+     * 和「退回 displayMetrics」：displayMetrics 在 API 30 以下本身就是去掉系统栏之后的可用区域，
+     * 如果再减一次 insets 就会减两遍，安全区会莫名少一整条状态栏。所以调用方要先确认
+     * 拿到的是真正的 WindowMetrics，再决定要不要扣 insets。
+     */
+    private fun readMetricsSnapshot(context: Context): MetricsSnapshot? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val wm = context.getSystemService(WindowManager::class.java) ?: return null
+        return try {
+            val metrics = wm.currentWindowMetrics
+            val bounds = Rect(metrics.bounds)
+            if (bounds.width() <= 0 || bounds.height() <= 0) {
+                null
+            } else {
+                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.statusBars() or
+                        WindowInsets.Type.navigationBars() or
+                        WindowInsets.Type.displayCutout()
+                )
+                MetricsSnapshot(
+                    bounds = bounds,
+                    insetLeft = insets.left,
+                    insetTop = insets.top,
+                    insetRight = insets.right,
+                    insetBottom = insets.bottom
+                )
+            }
+        } catch (e: Exception) {
+            // 个别 ROM 的 WindowMetrics 会抛异常：不能因此让悬浮窗整块不可用，交给调用方兜底
+            null
+        }
+    }
+
+    /** displayMetrics 兜底：整屏像素（API 30 以下，或 WindowMetrics 不可用）。 */
+    private fun displayBoundsPx(context: Context): Rect {
+        val metrics = context.resources.displayMetrics
+        return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
     }
 
     /** API 30 以下的安全区兜底：屏幕尺寸减去从系统资源读到的状态栏 / 导航栏高度。 */

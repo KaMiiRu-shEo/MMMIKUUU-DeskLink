@@ -5,11 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
-import android.os.Build
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -111,8 +109,6 @@ class FloatingPanelView(
     /** 宿主加进 WindowManager 的那个视图；收起时要往它上面 post，保证不在事件分发里拆窗口。 */
     private var composeView: ComposeView? = null
 
-    private var windowManager: WindowManager? = null
-
     /** 当前方向；windowParams() 会先于 onCreate() 被调用，所以构造时就要按真实配置初始化。 */
     private var portrait: Boolean =
         appContext.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
@@ -139,7 +135,6 @@ class FloatingPanelView(
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(ctx: Context): ComposeView {
-        windowManager = ctx.getSystemService(WindowManager::class.java)
         portrait = ctx.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
 
         // 面板一出现就允许 /status 轮询（§11.3：离线时靠它判断电脑开没开）
@@ -244,7 +239,6 @@ class FloatingPanelView(
         autoHideJob = null
         scope.cancel()
         composeView = null
-        windowManager = null
         // 兜底：即使收起路径没走到（比如服务销毁、addView 失败），轮询也必须停
         PcStateProvider.setPanelVisible(false)
         Log.i(TAG, "悬浮控制面板已销毁：/status 轮询已关闭")
@@ -288,23 +282,13 @@ class FloatingPanelView(
     /**
      * 读整屏 bounds（px）。
      *
-     * Android 11+ 用 WindowMetrics（含刘海区域，因为窗口带 LAYOUT_IN_SCREEN）；
-     * 更低版本退回 displayMetrics（本项目 minSdk 26）。
+     * **任务 16 去重**：这里原来自己读了一遍 currentWindowMetrics（含 API 30 以下的
+     * displayMetrics 兜底），是「读屏幕尺寸」的第三份实现。现在统一走
+     * OverlayGeometryHelper.screenBoundsPx —— 注意它返回的是**整屏**矩形、不是安全区：
+     * 面板是屏幕居中的，居中天然避开状态栏与导航栏，扣掉系统栏反而会让它偏上。
+     * 窗口带 FLAG_LAYOUT_IN_SCREEN，坐标系就是整屏坐标，两者一致。
      */
-    private fun readScreenBounds(): Rect {
-        val wm = windowManager ?: appContext.getSystemService(WindowManager::class.java).also {
-            windowManager = it
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                return wm.currentWindowMetrics.bounds
-            } catch (e: Exception) {
-                Log.w(TAG, "读取 currentWindowMetrics 失败，退回 displayMetrics：${e.message}")
-            }
-        }
-        val metrics = appContext.resources.displayMetrics
-        return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
-    }
+    private fun readScreenBounds(): Rect = OverlayGeometryHelper.screenBoundsPx(appContext)
 
     // ------------------------------------------------------------------
     // 10 秒自动收起
