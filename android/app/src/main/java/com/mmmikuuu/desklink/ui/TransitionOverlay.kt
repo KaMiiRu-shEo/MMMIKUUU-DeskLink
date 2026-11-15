@@ -26,6 +26,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
@@ -33,6 +34,7 @@ import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -346,7 +348,7 @@ class TransitionOverlay : Activity() {
             paint.isFakeBoldText = customTypeface != null
             gravity = Gravity.CENTER
             // 图片背景可能是浅色，加一层文字阴影保证白字始终能看清（不额外盖遮罩）
-            setShadowLayer(8f, 0f, 3f, 0xB3000000.toInt())
+            setShadowLayer(8f, 0f, 3f, Tokens.Legacy.textShadow.toArgb())
             setLineSpacing(0f, 1.15f)
             text = snapshot.title
         }
@@ -360,10 +362,10 @@ class TransitionOverlay : Activity() {
         )
 
         val subtitle = TextView(this).apply {
-            setTextColor(0xCCFFFFFF.toInt())
+            setTextColor(Tokens.Legacy.overlayText.toArgb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, SUBTITLE_SIZE_SP)
             gravity = Gravity.CENTER
-            setShadowLayer(6f, 0f, 2f, 0xB3000000.toInt())
+            setShadowLayer(6f, 0f, 2f, Tokens.Legacy.textShadow.toArgb())
             setLineSpacing(0f, 1.15f)
             text = snapshot.subtitle
             visibility = if (snapshot.subtitle.isBlank()) View.GONE else View.VISIBLE
@@ -378,10 +380,10 @@ class TransitionOverlay : Activity() {
         )
 
         val imageError = TextView(this).apply {
-            setTextColor(0xCCFFFFFF.toInt())
+            setTextColor(Tokens.Legacy.overlayText.toArgb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, NOTE_SIZE_SP)
             gravity = Gravity.CENTER
-            setShadowLayer(6f, 0f, 2f, 0xB3000000.toInt())
+            setShadowLayer(6f, 0f, 2f, Tokens.Legacy.textShadow.toArgb())
             text = getString(R.string.transition_image_load_failed)
             visibility = View.GONE
         }
@@ -398,7 +400,7 @@ class TransitionOverlay : Activity() {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, REASON_SIZE_SP)
             gravity = Gravity.CENTER
-            setShadowLayer(6f, 0f, 2f, 0xB3000000.toInt())
+            setShadowLayer(6f, 0f, 2f, Tokens.Legacy.textShadow.toArgb())
             setLineSpacing(0f, 1.2f)
             visibility = View.GONE
         }
@@ -917,8 +919,8 @@ private data class TransitionSnapshot(
     }
 }
 
-/** 失败态主按钮（重试）的底色：与主面板「开机」同一套绿色语义。 */
-private const val PRIMARY_BUTTON: Int = 0xFF1F7A4D.toInt()
+/** 失败态主按钮（重试）的底色：与主面板「开机」同一套绿色语义，直接取面板令牌。 */
+private val PRIMARY_BUTTON: Int = Tokens.Panel.wakeButton.toArgb()
 
 /** 失败态次按钮（取消）的底色：半透明黑，压在浅色图片上也看得清白字。 */
-private const val SECONDARY_BUTTON: Int = 0x99000000.toInt()
+private val SECONDARY_BUTTON: Int = Tokens.Legacy.secondaryButton.toArgb()

@@ -46,6 +46,7 @@ import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.LogEntry
 import com.mmmikuuu.desklink.data.LogLevel
 import com.mmmikuuu.desklink.data.RingLog
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -356,9 +357,9 @@ class LogActivity : ComponentActivity() {
         private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
         /** 「信息」级别用的蓝色。 */
-        private val INFO_BLUE = Color(0xFF175CD3)
+        private val INFO_BLUE = Tokens.Legacy.info
     }
 }
 
 /** 成功绿（与设置页保持一致）。 */
-private val SUCCESS_GREEN = Color(0xFF166534)
+private val SUCCESS_GREEN = Tokens.Legacy.successText

@@ -1,7 +1,9 @@
 package com.mmmikuuu.desklink.ui
 
 import android.content.Intent
+import androidx.compose.ui.graphics.toArgb
 import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -58,7 +60,7 @@ internal object TransitionRules {
      *
      * 用 Int 而不是字符串，是为了让「解析失败就用它」只有一个出口。
      */
-    const val DEFAULT_BACKGROUND_ARGB: Int = 0xFF000000.toInt()
+    val DEFAULT_BACKGROUND_ARGB: Int = Tokens.Legacy.defaultBackground.toArgb()
 
     /**
      * 唤醒结果等待上限（毫秒）。

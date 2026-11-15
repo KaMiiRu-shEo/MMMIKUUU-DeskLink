@@ -86,6 +86,28 @@ C（街机终端）的等宽字体在中文小字号下笔画会糊，悬停在�
 | Panel.wakeButton | #1F7A4D | 「开机」按钮底 | 配主文 4.90:1 |
 | Panel.modeButton | #2B5C8A | 「进入桌面 / 桌搭」按钮底 | 配主文 6.44:1 |
 
+**辅助线与 v0.6 遗留色（任务 20 逐个定名；不是 v0.7 的新设计色）**
+
+任务 20 清理硬编码时，下面这些值在原有 20 个语义令牌里找不到逐字节相等的项。
+2026-11-15 由使用者拍板「逐个定名」：原值搬进令牌层，调用点不再写十六进制，
+因此**外观与 v0.6 完全一致**。v0.7 换皮时若要把它们并回 success / accent / inkSecondary
+等语义，只改 Tokens.kt 这一处。
+
+| 令牌 | 值 | 用途 |
+|---|---|---|
+| guide | #FF4D4F | 对齐参考线（辅助线，不是 error） |
+| Legacy.errorBanner | #FFF3F2 | Debug 关闭提示的浅红底 |
+| Legacy.online | #067647 | Debug 在线状态 / WS 入站事件 |
+| Legacy.stateChange | #6941C6 | Debug 状态变更事件 |
+| Legacy.info | #175CD3 | Debug WS 出站 / 日志「信息」级 |
+| Legacy.command | #344054 | Debug root 命令 |
+| Legacy.overlayEvent | #026AA2 | Debug 悬浮事件 |
+| Legacy.successText | #166534 | 日志 / 设置页成功提示 |
+| Legacy.overlayText | #CCFFFFFF | 过渡页副标题 / 图片失败说明（80% 白） |
+| Legacy.textShadow | #B3000000 | 过渡页文字阴影（70% 黑） |
+| Legacy.secondaryButton | #99000000 | 过渡页失败态次按钮（60% 黑） |
+| Legacy.defaultBackground | #FF000000 | 过渡页默认纯黑底 |
+
 ### 备注一：对比度是怎么算出来的（可复核）
 
 用 WCAG 2.1 的相对亮度，先把每个通道线性化：

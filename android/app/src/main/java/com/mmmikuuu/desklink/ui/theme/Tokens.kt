@@ -268,6 +268,58 @@ object Tokens {
     }
 
     /**
+     * 参考线：对齐辅助线专用色 #FF4D4F。
+     *
+     * 语义是「辅助线」，**不是错误色**：它只用于 AlignGuideCanvas 画的吸附参考线，
+     * 与 danger（连接失败 / 校验不通过）无关，所以不复用 danger。
+     * 参考线画在悬浮窗里，没有 Activity 主题，固定一套，不随深 / 浅主题变化。
+     */
+    val guide: Color = Color(0xFFFF4D4F)
+
+    /**
+     * v0.6 遗留状态色：Debug / 日志 / 设置 / 过渡页在任务 20 清理时，
+     * 找不到与 20 个语义令牌**逐字节相等**的项。
+     *
+     * 2026-11-15 由使用者拍板「逐个定名」：这些值原样搬进令牌层，调用点不再写十六进制，
+     * 因此外观与 v0.6 完全一致。它们不是新设计色，v0.7 换皮时如果要并回 success / accent /
+     * inkSecondary 等语义，只改这里，不要在界面文件里另写色值。
+     */
+    object Legacy {
+        // Debug 关闭提示的浅红底 #FFF3F2（不是 dangerSoft #FEE4E2，不能混用）
+        val errorBanner: Color = Color(0xFFFFF3F2)
+
+        // Debug 在线状态 / WS 入站事件的绿 #067647（不是 success #15803D）
+        val online: Color = Color(0xFF067647)
+
+        // Debug 状态变更事件的紫 #6941C6（没有对应语义色）
+        val stateChange: Color = Color(0xFF6941C6)
+
+        // Debug WS 出站 / 日志「信息」级的蓝 #175CD3（不是 accent #0E7490）
+        val info: Color = Color(0xFF175CD3)
+
+        // Debug root 命令的深灰 #344054（不是 inkSecondary #475467）
+        val command: Color = Color(0xFF344054)
+
+        // Debug 悬浮事件的青蓝 #026AA2（没有对应语义色）
+        val overlayEvent: Color = Color(0xFF026AA2)
+
+        // 日志 / 设置页成功提示的深绿 #166534（不是 success #15803D）
+        val successText: Color = Color(0xFF166534)
+
+        // 过渡页副标题 / 图片加载失败说明的 80% 白 #CCFFFFFF
+        val overlayText: Color = Color(0xCCFFFFFF)
+
+        // 过渡页文字阴影的 70% 黑 #B3000000
+        val textShadow: Color = Color(0xB3000000)
+
+        // 过渡页失败态次按钮的 60% 黑 #99000000
+        val secondaryButton: Color = Color(0x99000000)
+
+        // 过渡页默认纯黑底 #FF000000
+        val defaultBackground: Color = Color(0xFF000000)
+    }
+
+    /**
      * 字阶：5 级，单位 sp。
      *
      * 行高用倍数（不是固定 sp），换字号时行距自动跟着走：

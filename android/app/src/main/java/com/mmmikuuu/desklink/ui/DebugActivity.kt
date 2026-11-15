@@ -50,6 +50,7 @@ import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.ui.theme.Tokens
 
 /**
  * Debug 只读面板（任务书 §17.4，任务 14）。
@@ -140,7 +141,7 @@ class DebugActivity : ComponentActivity() {
                         InlineBanner(
                             text = "Debug 模式未开启：请先到「设置 → 开发者选项」打开「Debug 模式」总开关。关闭状态下事件列表恒为空。",
                             color = ERROR_RED,
-                            background = Color(0xFFFFF3F2)
+                            background = Tokens.Legacy.errorBanner
                         )
                     }
                 }
@@ -391,7 +392,7 @@ private fun pcStateText(state: PcState): String = when (state) {
 
 /** PcState 对应的颜色：在线绿、错误红、离线/连接中灰。 */
 private fun pcStateColor(state: PcState): Color = when (state) {
-    PcState.Online -> Color(0xFF067647)
+    PcState.Online -> Tokens.Legacy.online
     is PcState.Error -> ERROR_RED
     PcState.Offline, PcState.Connecting -> TEXT_MUTED
 }
@@ -434,9 +435,9 @@ private fun linkErrorText(error: LinkError): String = when (error) {
 private fun eventColor(event: DebugEvent): Color = when (event) {
     is DebugEvent.Error -> ERROR_RED
     is DebugEvent.FreezeAction -> WARN_AMBER
-    is DebugEvent.StateChange -> Color(0xFF6941C6)
-    is DebugEvent.WsIn -> Color(0xFF067647)
-    is DebugEvent.WsOut -> Color(0xFF175CD3)
-    is DebugEvent.RootCmd -> Color(0xFF344054)
-    is DebugEvent.OverlayEvent -> Color(0xFF026AA2)
+    is DebugEvent.StateChange -> Tokens.Legacy.stateChange
+    is DebugEvent.WsIn -> Tokens.Legacy.online
+    is DebugEvent.WsOut -> Tokens.Legacy.info
+    is DebugEvent.RootCmd -> Tokens.Legacy.command
+    is DebugEvent.OverlayEvent -> Tokens.Legacy.overlayEvent
 }

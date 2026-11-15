@@ -54,6 +54,7 @@ import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.service.KeepAlive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -1087,7 +1088,7 @@ class SettingsActivity : ComponentActivity() {
 }
 
 /** 成功绿（保存成功那行）。 */
-private val SUCCESS_GREEN = Color(0xFF166534)
+private val SUCCESS_GREEN = Tokens.Legacy.successText
 
 /**
  * 设置表单：界面上「正在编辑的那一份配置」。

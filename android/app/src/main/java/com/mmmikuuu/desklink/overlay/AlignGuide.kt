@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.overlay.OverlayGeometryHelper.BoxDp
 import com.mmmikuuu.desklink.overlay.OverlayGeometryHelper.SafeAreaDp
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlin.math.abs
 
 /**
@@ -241,14 +242,14 @@ object AlignGuide {
  *
  * @param guides 要画的线（dp）
  * @param modifier 外部布局修饰符，通常用 fillMaxSize()
- * @param color 线色，默认红色
+ * @param color 线色，默认 Tokens.guide（#FF4D4F 辅助线红，不是错误色）
  * @param strokeWidthDp 线宽（dp）
  */
 @Composable
 fun AlignGuideCanvas(
     guides: List<AlignGuide.Line>,
     modifier: Modifier = Modifier,
-    color: Color = Color(0xFFFF4D4F),
+    color: Color = Tokens.guide,
     strokeWidthDp: Int = 1
 ) {
     Canvas(modifier = modifier) {
@@ -263,7 +264,7 @@ fun AlignGuideCanvas(
  */
 fun DrawScope.drawAlignGuides(
     guides: List<AlignGuide.Line>,
-    color: Color = Color(0xFFFF4D4F),
+    color: Color = Tokens.guide,
     strokeWidthDp: Int = 1
 ) {
     if (guides.isEmpty()) return
