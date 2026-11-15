@@ -25,6 +25,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
@@ -150,6 +151,20 @@ class SettingsStore(
     }
 
     /**
+     * 只改「外观配置」的便捷入口（任务 21）。
+     *
+     * 走的是同一个 [save] → [writeToDisk] 路径，不另开写盘口子：
+     * 版本检查、迁移、蒙层钳位、Log.e 与 RingLog 全部照旧生效。
+     *
+     * 会先把外观合并进当前内存配置，再整份落盘；如果还没读过磁盘，
+     * 先 [load] 一次，避免拿全默认值把用户其它设置覆盖掉。
+     */
+    suspend fun saveAppearance(appearance: AppearanceConfig): Boolean {
+        if (!hasLoadedFromDisk) load()
+        return save(_settings.value.copy(appearance = appearance))
+    }
+
+    /**
      * 带 500ms 防抖的保存入口（任务书 §16.5：设置页 debounce(500ms)）。
      *
      * 语义：先等 500ms；如果这期间又有更新的保存请求进来，本次直接放弃，
@@ -251,8 +266,18 @@ class SettingsStore(
         } else {
             element
         }
-        return json.decodeFromJsonElement(AppSettings.serializer(), compatible)
+        // 蒙层强度属于「存进来就可能越界」的字段：读的时候再钳一次，
+        // 保证手工改过 JSON、或旧版本写进 200 的值不会原样流到界面
+        return json.decodeFromJsonElement(AppSettings.serializer(), compatible).normalized()
     }
+
+    /**
+     * 把可能越界的值收进合法范围（目前只有蒙层强度需要）。
+     *
+     * 只在读盘 / 写盘边界调用：数据类本身不抛异常，坏 JSON 才不会把整份配置打成默认值。
+     */
+    private fun AppSettings.normalized(): AppSettings =
+        copy(appearance = appearance.normalized())
 
     /**
      * 把损坏的原始 JSON 备份到 `settings_json_bak`。
@@ -292,11 +317,13 @@ class SettingsStore(
         }
 
         val prepared = try {
-            if (incomingVersion < CURRENT_SCHEMA_VERSION) {
+            val migrated = if (incomingVersion < CURRENT_SCHEMA_VERSION) {
                 migrateSettings(settings, incomingVersion)
             } else {
                 settings
             }
+            // 写盘前钳一次：保证磁盘上永远不会出现 200 / -5 这种越界值
+            migrated.normalized()
         } catch (e: Exception) {
             logError("写入前的版本迁移失败，本次不写入。原因：${e.message}", e, TOAST_KEY_WRITE)
             return false
@@ -368,6 +395,7 @@ class SettingsStore(
             changes += "亮屏弹面板=" + updated.autoShowPanelOnScreenOn
         }
         if (before.transition != updated.transition) changes += "过渡动画已更新"
+        if (before.appearance != updated.appearance) changes += "外观配置已更新"
         if (before.debug != updated.debug) changes += "Debug 设置已更新（总开关=" + updated.debug.enabled + "）"
         if (changes.isEmpty()) return "内容无变化"
         return changes.joinToString("；")
@@ -403,6 +431,7 @@ class SettingsStore(
         while (version < CURRENT_SCHEMA_VERSION) {
             current = when (version) {
                 0 -> migrateV0ToV1(current)
+                1 -> migrateV1ToV2(current)
                 else -> throw IllegalStateException("缺少 schemaVersion=$version 的迁移函数")
             }
             version += 1
@@ -435,6 +464,44 @@ class SettingsStore(
         }
 
         fields["schemaVersion"] = JsonPrimitive(CURRENT_SCHEMA_VERSION)
+        return JsonObject(fields)
+    }
+
+    /**
+     * v1 → v2 迁移。
+     *
+     * 只做一件事：v1 的过渡页背景图存在 `transition.imageUri`，v2 把它复制到
+     * `appearance.transitionBackgroundUri`；两个字段都保留，旧版本降级读取时不会缺字段。
+     * 其余 5 个外观字段一律取 [AppearanceConfig] 的默认值。
+     *
+     * 注意：这是纯「读时迁移」，不写盘；原 JSON 在用户主动保存前保持原样。
+     */
+    private fun migrateV1ToV2(source: JsonObject): JsonObject {
+        val fields = source.toMutableMap()
+
+        // 老字段可能不存在、也可能显式是 null，两种情况都按「没有图」处理
+        val legacyImageUri = (fields["transition"] as? JsonObject)
+            ?.get("imageUri")
+            ?.let { it as? JsonPrimitive }
+            ?.contentOrNull
+
+        val existing = fields["appearance"] as? JsonObject
+        val appearance = if (existing != null) {
+            json.decodeFromJsonElement(AppearanceConfig.serializer(), existing)
+        } else {
+            AppearanceConfig()
+        }
+        // 已经有值就不覆盖；只有缺省（null）时才接上旧图，避免把手工改过的配置冲掉
+        val withLegacyImage = if (appearance.transitionBackgroundUri == null && legacyImageUri != null) {
+            appearance.copy(transitionBackgroundUri = legacyImageUri)
+        } else {
+            appearance
+        }
+        fields["appearance"] = json.encodeToJsonElement(
+            AppearanceConfig.serializer(),
+            withLegacyImage
+        )
+        fields["schemaVersion"] = JsonPrimitive(2)
         return JsonObject(fields)
     }
 
@@ -473,7 +540,7 @@ class SettingsStore(
         const val TAG: String = "SettingsStore"
 
         /** 当前支持的配置结构版本。改结构时必须 +1 并补一个迁移函数。 */
-        const val CURRENT_SCHEMA_VERSION: Int = 1
+        const val CURRENT_SCHEMA_VERSION: Int = 2
 
         /** 任务 15：配置"读失败"（DataStore 坏 / JSON 坏）的提示去重 key。 */
         const val TOAST_KEY_READ: String = "settings_store_read"

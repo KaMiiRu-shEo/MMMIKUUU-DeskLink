@@ -21,11 +21,14 @@ import org.junit.Test
 import java.io.File
 
 /**
- * SettingsStore 的四条核心契约测试（对应 PLAN.md §7.1 与任务 04 的验收）：
+ * SettingsStore 的核心契约测试（对应 PLAN.md §7.1、任务 04 与任务 21 的验收）：
  * 1. 写读往返一致；
  * 2. JSON 损坏时回退全默认值，且原值备份存在、原文件不被覆盖；
- * 3. schemaVersion 0 → 1 迁移后字段值正确；
- * 4. schemaVersion 比当前大时拒绝写入。
+ * 3. schemaVersion 0 → 当前版本迁移后字段值正确；
+ * 4. schemaVersion 比当前大时拒绝写入；
+ * 5. v1 → v2 只复制过渡页背景图，旧字段一个不丢；
+ * 6. v2 缺 appearance 时用默认值；
+ * 7. 蒙层强度读写都钳进 0–80。
  *
  * 说明：这里用真实的 DataStore（落在项目内的 `app/build/tmp` 下），不 mock 文件系统，
  * 这样「写进去的东西到底能不能读回来」才是真的被验证过。
@@ -105,6 +108,14 @@ class SettingsStoreTest {
                 effect = "slide",
                 shutdownDurationMs = 8000L
             ),
+            appearance = AppearanceConfig(
+                themeMode = "light",
+                reduceMotion = true,
+                mainBackgroundUri = "content://test/main",
+                panelBackgroundUri = "content://test/panel",
+                transitionBackgroundUri = "content://test/transition",
+                scrimPercent = 65
+            ),
             debug = DebugConfig(
                 enabled = true,
                 verboseLog = true,
@@ -129,9 +140,10 @@ class SettingsStoreTest {
         // 存的是「整块 JSON」：schemaVersion 与嵌套对象都必须在文件里
         val raw = readRawJson()
         assertNotNull("settings_json 应该已经写入", raw)
-        assertTrue("整块 JSON 里应当有 schemaVersion", raw!!.contains("\"schemaVersion\":1"))
+        assertTrue("整块 JSON 里应当有 schemaVersion", raw!!.contains("\"schemaVersion\":2"))
         assertTrue("整块 JSON 里应当有 deskSetup", raw.contains("\"deskSetup\""))
         assertTrue("整块 JSON 里应当有 protectedPackages", raw.contains("\"protectedPackages\""))
+        assertTrue("整块 JSON 里应当有 appearance", raw.contains("\"appearance\""))
 
         // 另一个入口 saveDebounced 也要能正常落盘（会先等 500ms 防抖窗口）
         val updated = original.copy(pcHost = "192.168.1.3", wolMac = "11:22:33:44:55:66")
@@ -180,12 +192,12 @@ class SettingsStoreTest {
     }
 
     /**
-     * 用例 3：schemaVersion 0 → 1 迁移。
+     * 用例 3：schemaVersion 0 → 2 迁移（0→1 分支保持原样，继续走到 2）。
      *
-     * 期望：老配置里用户填过的值一个不少，缺的新字段补成默认值，版本号变成 1。
+     * 期望：老配置里用户填过的值一个不少，缺的新字段补成默认值，版本号变成 2。
      */
     @Test
-    fun migratesSchemaVersionZeroToOne() = runTest {
+    fun migratesSchemaVersionZeroToCurrent() = runTest {
         // 模拟旧版本 App 写下的 v0 配置：没有 deskSetup，也没有 protectedPackages
         val legacyJson = """
             {
@@ -202,7 +214,7 @@ class SettingsStoreTest {
 
         val migrated = store.load()
 
-        assertEquals("版本号必须迁移到 1", 1, migrated.schemaVersion)
+        assertEquals("版本号必须迁移到 2", 2, migrated.schemaVersion)
         // 用户填过的值原样保留
         assertEquals("172.16.5.9", migrated.pcHost)
         assertEquals(9443, migrated.pcWsPort)
@@ -213,22 +225,174 @@ class SettingsStoreTest {
         // v0 没有的两块由迁移补上
         assertEquals(DEFAULT_DESK_SETUP, migrated.deskSetup)
         assertEquals(DEFAULT_PROTECTED, migrated.protectedPackages)
+        // v2 的 appearance 没有历史值可继承，六项全取默认值
+        assertEquals(AppearanceConfig(), migrated.appearance)
         // 读的时候只返回迁移结果，不偷偷写盘，文件仍是用户原来那份 v0
         assertEquals("读操作不允许改写原文件", legacyJson, readRawJson())
 
-        // 写入路径同样要迁移：v0 的对象落盘之后必须是 v1
+        // 写入路径同样要迁移：v0 的对象落盘之后必须是 v2
         assertTrue(store.save(AppSettings(schemaVersion = 0, pcHost = "192.168.1.30")))
         val afterSave = store.load()
-        assertEquals("写盘后版本号必须是 1", 1, afterSave.schemaVersion)
+        assertEquals("写盘后版本号必须是 2", 2, afterSave.schemaVersion)
         assertEquals("192.168.1.30", afterSave.pcHost)
         assertTrue(
-            "落盘的 JSON 里 schemaVersion 必须是 1",
-            readRawJson()!!.contains("\"schemaVersion\":1")
+            "落盘的 JSON 里 schemaVersion 必须是 2",
+            readRawJson()!!.contains("\"schemaVersion\":2")
         )
     }
 
     /**
-     * 用例 4：schemaVersion 比当前大（比如用户装回了旧版 App）。
+     * 用例 4：schemaVersion 1 → 2 迁移。
+     *
+     * 构造一份「手机上正在用的 v1 配置」（PC 地址/token/桌搭应用/过渡页背景图/debug 全有），
+     * 期望：旧字段一个不少，且过渡页背景图自动复制到 appearance.transitionBackgroundUri。
+     */
+    @Test
+    fun migrateV1ToV2KeepsOldFields() = runTest {
+        val legacyImageUri = "content://com.android.providers.media.documents/document/image%3A1001"
+        val v1Json = """
+            {
+              "schemaVersion": 1,
+              "pcHost": "192.168.1.2",
+              "pcWsPort": 8765,
+              "authToken": "v1-token-keep-me",
+              "readyPort": 3389,
+              "wolMac": "AA:BB:CC:DD:EE:FF",
+              "wolBroadcast": "192.168.1.255",
+              "deskSetup": {
+                "foregroundApp": "cn.youxiao.flitik",
+                "backgroundApps": ["com.pavostudio.live2dviewerex.floatingviewer"]
+              },
+              "transition": {
+                "imageUri": "content://com.android.providers.media.documents/document/image%3A1001",
+                "title": "正在唤醒电脑…",
+                "subtitle": "旧配置副标题",
+                "backgroundColorHex": "#FF000000",
+                "effect": "fade",
+                "shutdownDurationMs": 3000
+              },
+              "autoEnterDeskOnBoot": false,
+              "autoShowPanelOnScreenOn": false,
+              "gridSizeDp": 24,
+              "logBufferSize": 600,
+              "debug": {
+                "enabled": true,
+                "verboseLog": true,
+                "showDebugOverlay": false,
+                "mockPerfData": false,
+                "mockPcState": "offline",
+                "skipWolProbe": true,
+                "logWsMessages": true
+              }
+            }
+        """.trimIndent()
+        writeRawJson(v1Json)
+
+        val migrated = store.load()
+
+        assertEquals("版本号必须迁移到 2", 2, migrated.schemaVersion)
+        // 用户填过的旧字段逐项保留
+        assertEquals("192.168.1.2", migrated.pcHost)
+        assertEquals(8765, migrated.pcWsPort)
+        assertEquals("v1-token-keep-me", migrated.authToken)
+        assertEquals(3389, migrated.readyPort)
+        assertEquals("AA:BB:CC:DD:EE:FF", migrated.wolMac)
+        assertEquals("192.168.1.255", migrated.wolBroadcast)
+        assertEquals(
+            DeskSetup(
+                foregroundApp = PACKAGE_FLIP_CLOCK,
+                backgroundApps = listOf(PACKAGE_LIVE2D)
+            ),
+            migrated.deskSetup
+        )
+        assertEquals(legacyImageUri, migrated.transition.imageUri)
+        assertEquals("旧配置副标题", migrated.transition.subtitle)
+        assertEquals(
+            DebugConfig(
+                enabled = true,
+                verboseLog = true,
+                mockPcState = "offline",
+                skipWolProbe = true,
+                logWsMessages = true
+            ),
+            migrated.debug
+        )
+        // 只新增外观：过渡页背景图接上旧 imageUri，其余 5 个字段是默认值
+        assertEquals(
+            AppearanceConfig(transitionBackgroundUri = legacyImageUri),
+            migrated.appearance
+        )
+        // 读迁移不写盘，旧文件保持原样（用户没点保存就不改文件）
+        assertEquals("读操作不允许改写原文件", v1Json, readRawJson())
+    }
+
+    /**
+     * 用例 5：v2 配置里没有 appearance 字段。
+     *
+     * 期望：不崩，appearance 取六项默认值（深色 / 不动效 / 三图 null / 40%），其它字段照常读取。
+     */
+    @Test
+    fun appearanceDefaultsWhenMissing() = runTest {
+        val v2Json = """
+            {
+              "schemaVersion": 2,
+              "pcHost": "10.0.0.9",
+              "authToken": "v2-token",
+              "transition": { "imageUri": "content://test/old-transition" }
+            }
+        """.trimIndent()
+        writeRawJson(v2Json)
+
+        val loaded = store.load()
+
+        assertEquals(2, loaded.schemaVersion)
+        assertEquals("10.0.0.9", loaded.pcHost)
+        assertEquals("v2-token", loaded.authToken)
+        assertEquals(AppearanceConfig(), loaded.appearance)
+    }
+
+    /**
+     * 用例 6：蒙层强度越界。
+     *
+     * 期望：写 200 落盘成 80，写 -5 落盘成 0；读盘时同样钳位，界面永远拿不到越界值。
+     */
+    @Test
+    fun scrimClampedToRange() = runTest {
+        assertTrue(
+            store.save(
+                AppSettings(
+                    pcHost = "192.168.1.2",
+                    appearance = AppearanceConfig(scrimPercent = 200)
+                )
+            )
+        )
+        assertEquals(80, store.load().appearance.scrimPercent)
+        assertTrue(
+            "落盘的 JSON 里必须是钳位后的 80",
+            readRawJson()!!.contains("\"scrimPercent\":80")
+        )
+
+        // 便捷入口 saveAppearance 也走同一条写盘路径，并且不能把其它字段冲掉
+        assertTrue(store.saveAppearance(AppearanceConfig(scrimPercent = -5)))
+        val after = store.load()
+        assertEquals(0, after.appearance.scrimPercent)
+        assertEquals("192.168.1.2", after.pcHost)
+        assertTrue(
+            "落盘的 JSON 里必须是钳位后的 0",
+            readRawJson()!!.contains("\"scrimPercent\":0")
+        )
+
+        // 范围内的值原样保留
+        assertTrue(store.saveAppearance(AppearanceConfig(scrimPercent = 60)))
+        assertEquals(60, store.load().appearance.scrimPercent)
+
+        // 读路径也要钳位：手工把文件改成 200 后，界面仍然拿到 80
+        writeRawJson(readRawJson()!!.replace("\"scrimPercent\":60", "\"scrimPercent\":200"))
+        assertEquals(80, store.load().appearance.scrimPercent)
+    }
+
+    /**
+     * 用例 7：schemaVersion 比当前大（比如用户装回了旧版 App）。
      *
      * 期望：拒绝写入、记日志、磁盘上的旧配置原封不动。
      */

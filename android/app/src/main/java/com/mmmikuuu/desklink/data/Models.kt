@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
  * 手机端数据模型（对应《任务书.md》§6）。
  *
  * 硬性约束（改一个字母后面联调就会炸）：
- * 1. 下面七个 @Serializable 类的字段名、类型、默认值与《任务书.md》§6 逐字一致；
+ * 1. 下面八个 @Serializable 类的字段名、类型、默认值与《任务书.md》§6 逐字一致；
  * 2. 不许新增 §6 没有的字段 —— 「perf 推送间隔」「性能悬浮窗列表」是预留项，
  *    见 FEASIBILITY.md F-17，首版不加；
  * 3. 所有字段都必须有默认值，这样旧版本 JSON 缺字段时也能反序列化成功。
@@ -93,6 +93,53 @@ data class DebugConfig(
 )
 
 /**
+ * 外观配置（v2 新增，任务 21）。
+ *
+ * 六个字段全部带默认值：旧版 JSON 没有 appearance 时也能直接反序列化，
+ * 不会因为缺字段抛异常（这是 @Serializable 类的硬性要求）。
+ *
+ * 三处背景图都存 SAF 持久化 URI 字符串，null 表示不设图、走纯色底；
+ * 真正读图/渲染是任务 22–24 的事，本类只负责把选择存下来。
+ */
+@Serializable
+data class AppearanceConfig(
+    /** 主题模式：system / light / dark。默认深色是任务 17 的选型。 */
+    val themeMode: String = "dark",
+    /** 关闭动效（过渡动画、悬浮面板动画统一降级，规则见 DESIGN.md §五）。 */
+    val reduceMotion: Boolean = false,
+    /** 主面板背景图 URI；null = 纯色底。 */
+    val mainBackgroundUri: String? = null,
+    /** 悬浮面板背景图 URI；null = 纯色底。 */
+    val panelBackgroundUri: String? = null,
+    /** 过渡页背景图 URI；v1 迁移时会自动接上 TransitionConfig.imageUri。 */
+    val transitionBackgroundUri: String? = null,
+    /** 背景图上的蒙层强度，百分比 0–80；默认 40（用户在任务 21 收尾时拍板）。 */
+    val scrimPercent: Int = 40
+) {
+
+    /**
+     * 把蒙层强度钳进合法范围。
+     *
+     * 为什么不写在 init 里：init 抛异常会让「读到一份 200 的 JSON」直接反序列化失败，
+     * 反而把整份配置打成默认值；钳位应该发生在读盘/写盘边界上，见 SettingsStore。
+     */
+    fun normalized(): AppearanceConfig =
+        if (scrimPercent in SCRIM_PERCENT_MIN..SCRIM_PERCENT_MAX) {
+            this
+        } else {
+            copy(scrimPercent = scrimPercent.coerceIn(SCRIM_PERCENT_MIN, SCRIM_PERCENT_MAX))
+        }
+
+    companion object {
+        /** 蒙层强度下限（%）。 */
+        const val SCRIM_PERCENT_MIN: Int = 0
+
+        /** 蒙层强度上限（%）。 */
+        const val SCRIM_PERCENT_MAX: Int = 80
+    }
+}
+
+/**
  * 全部配置的根对象：整块 JSON 存进 DataStore 的单个 key（settings_json）。
  *
  * schemaVersion 是迁移依据：读到比自己旧的版本要走迁移函数，比自己新的版本拒绝写入，
@@ -100,7 +147,7 @@ data class DebugConfig(
  */
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val pcHost: String = "",
     val pcWsPort: Int = 8765,
     val authToken: String = "",
@@ -120,6 +167,8 @@ data class AppSettings(
     val gridSizeDp: Int = 16,
     val logBufferSize: Int = 300,
     val protectedPackages: List<String> = DEFAULT_PROTECTED,
+    // v2 新增：外观配置。默认深色 + 40% 蒙层，是用户在任务 21 收尾问题里拍板的。
+    val appearance: AppearanceConfig = AppearanceConfig(),
     val debug: DebugConfig = DebugConfig()
 )
 

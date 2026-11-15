@@ -324,6 +324,23 @@ powershell -ExecutionPolicy Bypass -File scripts\subset-font.ps1
 
 ---
 
+## 六之三、外观配置字段（任务 21）
+
+`AppearanceConfig` 在 `schemaVersion = 2` 引入，六个字段全部带默认值；旧版（v1）配置迁移时只把 `transition.imageUri` 复制到 `transitionBackgroundUri`，其余取默认值。本任务只落数据层，界面接线在任务 22/23/24。
+
+| 字段 | 类型 / 取值 | 默认值 | 说明 |
+|---|---|---|---|
+| `themeMode` | `"system"` / `"light"` / `"dark"` | `"dark"` | 主题模式。默认深色是任务 17「方向 A 深夜霓虹」的拍板结果 |
+| `reduceMotion` | `Boolean` | `false` | 关闭过渡 / 悬浮动效，降级规则见 §五 |
+| `mainBackgroundUri` | SAF 持久化 URI 或 `null` | `null` | 主面板背景图；`null` = 纯色底 |
+| `panelBackgroundUri` | SAF 持久化 URI 或 `null` | `null` | 悬浮面板背景图；`null` = 纯色底 |
+| `transitionBackgroundUri` | SAF 持久化 URI 或 `null` | `null` | 过渡页背景图；v1 迁移时自动接上旧 `TransitionConfig.imageUri` |
+| `scrimPercent` | `Int`，0–80 | `40` | 背景图上的蒙层强度（%）；读盘 / 写盘都会钳进 0–80 |
+
+> 三处 URI 只存字符串，不复制图片；读取权限仍由 SAF 的 `takePersistableUriPermission` 保证。`TransitionConfig.imageUri` 继续保留（v2 不删），避免旧版本降级读取时缺字段。
+
+---
+
 ## 七、明确不做
 
 这一节是给后面所有界面任务看的「红线」，谁想加，先改这份文件并经过确认。
