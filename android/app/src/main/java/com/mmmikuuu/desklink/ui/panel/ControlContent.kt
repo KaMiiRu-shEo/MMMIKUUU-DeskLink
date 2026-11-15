@@ -280,12 +280,6 @@ fun ControlContent(
                         .fillMaxHeight()
                 )
             }
-
-            Text(
-                text = stringResource(R.string.control_compact_hint),
-                fontSize = Tokens.Font.caption,
-                color = TEXT_TERTIARY
-            )
         }
         return
     }
@@ -474,13 +468,6 @@ fun ControlContent(
                         color = WARN_TEXT
                     )
                 }
-
-                // 主面板给一句「两个模式分别做什么」
-                Text(
-                    text = stringResource(R.string.control_mode_hint),
-                    fontSize = detailSize,
-                    color = TEXT_SECONDARY
-                )
             }
         }
 

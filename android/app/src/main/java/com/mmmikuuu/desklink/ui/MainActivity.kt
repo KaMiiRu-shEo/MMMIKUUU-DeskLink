@@ -784,6 +784,26 @@ class MainActivity : ComponentActivity() {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ShowLabelsRow(checked = showLabels, onCheckedChange = onShowLabelsChange)
 
+                // 任务 25A：主面板上不再写「两个模式分别做什么」「面板 10 秒自动收起」这类说明，
+                // 统一收进这里（二级菜单），主面板只留状态与按钮
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    text = stringResource(R.string.main_sheet_notes_title),
+                    fontSize = Tokens.Font.caption,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.control_mode_hint),
+                    fontSize = Tokens.Font.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.control_compact_hint),
+                    fontSize = Tokens.Font.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 // 任务 25A：版本号不再常显在底部，按使用者要求收进抽屉最下面。
                 // 两个连点手势（7 下解锁开发者选项 / debug 包 5 下自检）跟着这一行走，
                 // 所以它的点击回调仍是 MainPanelActions.onVersionTap，逻辑零改动。

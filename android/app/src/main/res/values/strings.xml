@@ -439,6 +439,8 @@
     <string name="main_sheet_debug">Debug</string>
     <!-- 任务 25A：横屏右栏「入口」卡片的标题（设置 / 日志 两个入口） -->
     <string name="main_section_entries">入口</string>
+    <!-- 任务 25A：主面板上不放功能说明，说明统一收进三点抽屉的这一小节 -->
+    <string name="main_sheet_notes_title">说明</string>
     <!-- 抽屉底部的「按钮显示文字标签」开关（使用者拍板：短标签做成可切换） -->
     <string name="main_sheet_labels_title">按钮显示文字标签</string>
     <string name="main_sheet_labels_note">关闭后按钮只显示图标；读屏描述不受影响，随时可以再打开。</string>
