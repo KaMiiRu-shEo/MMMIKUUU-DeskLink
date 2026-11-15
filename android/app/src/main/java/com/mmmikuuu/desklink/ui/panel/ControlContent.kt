@@ -5,15 +5,19 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,11 +32,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,38 +56,86 @@ import com.mmmikuuu.desklink.ui.icons.BackIcon
 import com.mmmikuuu.desklink.ui.icons.DeskIcon
 import com.mmmikuuu.desklink.ui.icons.DesktopIcon
 import com.mmmikuuu.desklink.ui.icons.IconSpec
+import com.mmmikuuu.desklink.ui.icons.MoreDotsIcon
 import com.mmmikuuu.desklink.ui.icons.PowerIcon
 import com.mmmikuuu.desklink.ui.theme.TitleFont
 import com.mmmikuuu.desklink.ui.theme.Tokens
 
+/*
+ * ============================================================================
+ * 任务 25A：满屏构图的三条「只有一处定义」的东西
+ * ============================================================================
+ */
+
 /**
- * 控制面板的**唯一一份**内容（任务书 §11.1 / §11.2；任务 22 换成图标 + 短标签的视觉）。
+ * 「更多」入口的插槽（任务 25A）。
+ *
+ * 为什么用 CompositionLocal 而不再加一个参数：硬性要求 3 写明「不许改 [ControlContent] 的
+ * 对外签名」——主面板与悬浮面板共用同一个函数，加参数就要两边一起改，以后还可能被误传。
+ * 用插槽的好处是：谁提供谁才出现，悬浮面板不提供，操作区里自然没有这一格，内容层不需要
+ * 知道调用方是谁。默认值是 null（= 不画「更多」格），所以悬浮面板的调用点一行都不用改。
+ *
+ * 主面板在 ui/MainActivity.kt 里 provides 它自己的「更多」入口（打开三点抽屉）。
+ */
+val LocalMoreEntryAction = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * [ControlContent] 的两种排法。
+ *
+ * - [TALL]：可用区竖长（竖屏主面板）—— 状态区在上占大头、操作区在下排两行；
+ * - [WIDE]：可用区宽扁（横屏主面板 / 悬浮窗）—— 状态区只占自然高度、按钮排一行。
+ */
+internal enum class ControlLayout {
+    /** 竖长：两行网格。 */
+    TALL,
+
+    /** 宽扁：一行网格。 */
+    WIDE
+}
+
+/**
+ * 按可用宽高选排法（纯函数，见 ControlContentLogicTest）。
+ *
+ * 判据与主面板方向判定同口径（宽 > 高 = 宽扁），正方形按竖长处理：
+ * 正方形区域里两行网格比一行三格更不容易把中文短标签挤成两行。
+ */
+internal fun controlLayoutOf(widthDp: Float, heightDp: Float): ControlLayout =
+    if (widthDp > heightDp) ControlLayout.WIDE else ControlLayout.TALL
+
+
+/**
+ * 控制面板的**唯一一份**内容（任务书 §11.1 / §11.2；任务 22 图标化；任务 25A 按样片重排）。
  *
  * 为什么只有这一份：悬浮面板（[compact] = true）与主面板（[compact] = false）
  * 必须显示同一套东西。只要出现第二份布局，以后改一处忘一处，两边就一定会不一致。
  *
  * ### 两种形态的差别
  * - 主面板（compact = false）：这是「控制台」，三种状态里的起点。
- *   三个图标按钮 ——「开机」「桌面模式」「桌搭模式」，图标在上、短标签在下；
+ *   三枚操作 ——「开机」「桌面模式」「桌搭模式」，图标在上、短标签在下；
  *   两个模式各给一个明确入口，不做「点一下不知道切到哪」的含糊切换键。
- * - 悬浮面板（compact = true）：只有两个图标按钮 ——「开机」「模式切换」（桌面 / 桌搭来回切），
+ * - 悬浮面板（compact = true）：只有两个 ——「开机」「模式切换」（桌面 / 桌搭来回切），
  *   右上角是一个返回箭头「回到主面板」；设置、日志这些低频功能只留在主面板的三点抽屉里。
  *
  * ### 内容（顺序固定）
- * 1. 连接状态四态文字 + 电脑名；
- * 2. 图标按钮组（开机 / 桌面模式 / 桌搭模式，紧凑版是 开机 / 模式切换）；
- * 3. 未配置地址时的一行提示；主面板额外给一句模式说明；紧凑版给「10 秒自动收起」提示。
+ * 1. 状态块「连接状态」：连接状态四态文字 + 电脑名（+ 主面板的「当前模式」）；
+ * 2. 操作块「主操作」：操作按钮组（主面板的「更多」入口画在块头右侧）。
  *
  * 明确**不做**的两件事（防误触 / 防越权）：
  * - 不放「全部解冻（应急）」：那根安全绳只在主面板的三点抽屉最上方；
- * - 不放设置 / 日志入口：那是主面板抽屉里的事，悬浮面板保持整洁。
+ * - 不放设置 / 日志入口：那是主面板抽屉里的事（使用者任务 25A 明确要求「收入二级菜单」）。
  *
  * 本 Composable 自己画背景（悬浮面板的窗口是透明的，内容不画背景就是一片全透明），
  * 颜色一律直接读令牌层 [com.mmmikuuu.desklink.ui.theme.Tokens]，**不读 MaterialTheme、也不读 LocalTokens**：
  * 悬浮窗跑在 WindowManager 里，没有 Activity 那套主题，读主题就会拿到默认值或崩掉。
  *
- * 未用到的回调留了默认空实现：主面板不传 [onToggleMode] / [onOpenMainPanel]，
- * 悬浮面板不传 [onEnterDesktop] / [onEnterDesk]，这样调用点不用写一堆空 lambda。
+ * ### 任务 25A：满屏构图（样式见 docs/设计/00-视觉样片.html 方向 A + 深色）
+ * 1. 本组件**铺满调用方给的空间**（主面板给权重、悬浮窗给固定窗口）；
+ * 2. 内容拆成两块「区块」（[BlockCard]）：区块头是「■ 标题 + 右侧说明」+ 一条发丝线，与样片一致；
+ * 3. 竖长：状态块按内容高度、操作块吃掉剩余高度 —— **不按固定比例分**
+ *    （使用者明确否掉了 6:4 / 5:5 / 4:6 三档，样片的区块本来就是按内容定高的）；
+ *    宽扁（横屏 / 悬浮窗）：两块并排，各自铺满高度；
+ * 4. 整块不滚动；只有「操作块确实放不下按钮」时才在操作块内部滚动；
+ * 5. 主面板的「更多」入口通过 [LocalMoreEntryAction] 递进来，签名不变（硬性要求 3）。
  *
  * @param state 电脑四态（唯一来源：[com.mmmikuuu.desklink.net.PcStateProvider.state]）
  * @param pcName 电脑名（唯一来源：PcStateProvider.pcName）；空串时显示占位符
@@ -96,8 +150,8 @@ import com.mmmikuuu.desklink.ui.theme.Tokens
  * @param showLabels true = 按钮显示「图标下方的短标签」（默认，防猜不出功能）；
  *   false = 只显示图标（短标签开关在三点抽屉底部，任务 22 由使用者拍板做成可切换）。
  *   两种情况下 contentDescription 都照旧，读屏体验不受影响。
- * @param uiMode 当前界面模式（只读），用来给「桌面模式 / 桌搭模式」按钮加填充高亮；
- *   传 null（悬浮面板的默认调用）时两个模式按钮都不高亮。
+ * @param uiMode 当前界面模式（只读），用来给「桌面模式 / 桌搭模式」按钮加高亮边框，
+ *   并在状态块头右侧显示「当前模式」；传 null（悬浮面板的默认调用）时两处都不显示。
  */
 @Composable
 fun ControlContent(
@@ -118,17 +172,14 @@ fun ControlContent(
     // （内容层不碰存储，主面板与悬浮面板才能共用同一套判断）。
     val wakeDisabled = isWakeDisabled(state)
 
-    // 紧凑版的间距、图标、字号都小一档；两档都只用令牌里的值（4 的倍数）
+    // 紧凑版的间距、字号都小一档；两档都只用令牌里的值（4 的倍数）
     val contentPadding = if (compact) Tokens.Space.md else Tokens.Space.lg
     val gap = if (compact) Tokens.Space.sm else Tokens.Space.md
     val titleSize = if (compact) Tokens.Font.bodyLarge else Tokens.Font.title
-    // 标题字体（任务 19）：只有 20sp 的标题档用霞鹜文楷；
-    // 紧凑版标题是 16sp，落在正文区间，按硬性要求 3 继续用系统字体。
     val titleFont = if (compact) null else TitleFont
-    val stateSize = if (compact) Tokens.Font.bodyLarge else Tokens.Font.title
     val detailSize = if (compact) Tokens.Font.caption else Tokens.Font.body
-    val buttonHeight = if (compact) 56.dp else 72.dp
-    val buttonGap = if (compact) Tokens.Space.sm else Tokens.Space.md
+    val buttonHeight = if (compact) 56.dp else 64.dp
+    val buttonGap = Tokens.Space.sm
 
     // 状态色过渡：减少动效打开时时长为 0，颜色直接跳到新值，不做补间
     val statusColor by animateColorAsState(
@@ -137,20 +188,31 @@ fun ControlContent(
         label = "连接状态颜色过渡"
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(Tokens.Radius.lg))
-            .background(PANEL_BACKGROUND)
-            .padding(contentPadding)
-            // 紧凑版的高度由窗口写死（竖屏 280dp / 横屏 220dp），内容再长也要能看全
-            .then(
-                if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier
-            ),
-        verticalArrangement = Arrangement.spacedBy(gap)
-    ) {
-        if (compact) {
-            // 紧凑版把「回到主面板」放在标题右边：横屏窗口只有 220dp 高，省一行是一行。
+    // 电脑名整句：两种排法共用，避免两处各拼一遍文案
+    val pcNameText = stringResource(
+        R.string.control_pc_name,
+        pcName.ifBlank { stringResource(R.string.connection_value_unknown) }
+    )
+
+    // 「更多」入口由主面板通过 CompositionLocal 递进来（任务 25A）；
+    // 悬浮面板不提供 → 操作块头右侧就没有这一枚，内容层不需要知道调用方是谁。
+    val onMore = LocalMoreEntryAction.current
+
+    // 紧凑版（悬浮窗）必须自己画 0.75 的面板底：窗口是透明的，不画就是一片透明。
+    val compactPanelModifier = Modifier
+        .clip(RoundedCornerShape(Tokens.Radius.sm))
+        .background(PANEL_BACKGROUND)
+
+    if (compact) {
+        // ── 紧凑版（悬浮窗 320x280 / 380x220dp）：没有区块头，一行状态 + 两格按钮 ──
+        // 窗口只有 220dp 高，区块头（每组 36dp）在这里是纯浪费：标题行已经说明这是「控制面板」
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(compactPanelModifier)
+                .padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(gap)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -165,160 +227,297 @@ fun ControlContent(
                 )
                 ReturnMainIconButton(onClick = onOpenMainPanel, reduceMotion = reduceMotion)
             }
-        } else {
-            Text(
-                text = stringResource(R.string.control_title),
-                fontSize = titleSize,
-                fontFamily = titleFont,
-                fontWeight = FontWeight.Bold,
-                color = TEXT_PRIMARY
-            )
-        }
 
-        // ── 第 1 项：连接状态四态文字 + 电脑名 ──────────────────────────────
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 一个纯装饰的小圆点：颜色与状态文字一致，扫一眼就能看出在不在线
-            Box(
-                modifier = Modifier
-                    .size(if (compact) 8.dp else 10.dp)
-                    .background(statusColor, CircleShape)
-            )
-            Spacer(modifier = Modifier.width(Tokens.Space.sm))
-            Text(
-                text = stateLabel(state),
-                fontSize = stateSize,
-                fontWeight = FontWeight.Bold,
-                color = statusColor
-            )
-        }
-
-        Text(
-            text = stringResource(
-                R.string.control_pc_name,
-                pcName.ifBlank { stringResource(R.string.connection_value_unknown) }
-            ),
-            fontSize = detailSize,
-            color = TEXT_SECONDARY
-        )
-
-        // ── 第 2 项：图标按钮组（图标在上、短标签在下） ─────────────────────
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(buttonGap)
-        ) {
-            // 「开机」：主操作，用面板专用的开机绿底；没配置地址时禁用（但仍显示短标签）
-            IconActionButton(
-                label = stringResource(R.string.control_wake),
-                description = stringResource(R.string.control_wake),
-                enabled = !wakeDisabled,
-                compact = compact,
-                reduceMotion = reduceMotion,
-                // 「开机」是主操作：图标背面垫一层填充高亮（使用者拍板的「线框 + 填充高亮」风格）
-                highlight = true,
-                showLabel = showLabels,
-                containerColor = WAKE_BUTTON,
-                contentColor = TEXT_PRIMARY,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(buttonHeight),
-                onClick = onWake,
-                icon = { tint, visualSize ->
-                    PowerIcon(color = tint, contentDescription = null, visualSize = visualSize)
-                }
-            )
-
-            if (compact) {
-                // 悬浮面板：一个键在两个模式之间切换（用电脑时手边只有这一块）
-                IconActionButton(
-                    label = stringResource(R.string.control_short_toggle),
-                    description = stringResource(R.string.control_toggle_desk),
-                    enabled = true,
-                    compact = compact,
-                    reduceMotion = reduceMotion,
-                    // 悬浮面板只有一个「切换」动作：它既不是桌面也不是桌搭，不套模式高亮
-                    highlight = false,
-                    showLabel = showLabels,
-                    containerColor = DESK_BUTTON,
-                    contentColor = TEXT_PRIMARY,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(buttonHeight),
-                    onClick = onToggleMode,
-                    icon = { tint, visualSize ->
-                        DeskIcon(color = tint, contentDescription = null, visualSize = visualSize)
-                    }
+                        .size(8.dp)
+                        .background(statusColor, CircleShape)
                 )
-            } else {
-                // 主面板（控制台）：「进入桌面模式」「进入桌搭模式」各一个明确入口
-                IconActionButton(
-                    label = stringResource(R.string.freeze_desktop_mode),
-                    description = stringResource(R.string.control_enter_desktop),
-                    enabled = true,
-                    compact = compact,
-                    reduceMotion = reduceMotion,
-                    // 当前就处在桌面模式时，这一枚带填充高亮（模式 = 已选中的状态）
-                    highlight = uiMode == UiMode.DESKTOP,
-                    showLabel = showLabels,
-                    containerColor = DESK_BUTTON,
-                    contentColor = TEXT_PRIMARY,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(buttonHeight),
-                    onClick = onEnterDesktop,
-                    icon = { tint, visualSize ->
-                        DesktopIcon(color = tint, contentDescription = null, visualSize = visualSize)
-                    }
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                Text(
+                    text = stateLabel(state),
+                    fontSize = Tokens.Font.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = statusColor
                 )
-                IconActionButton(
-                    label = stringResource(R.string.freeze_desk_mode),
-                    description = stringResource(R.string.control_enter_desk),
-                    enabled = true,
-                    compact = compact,
-                    reduceMotion = reduceMotion,
-                    // 当前就处在桌搭模式时，这一枚带填充高亮
-                    highlight = uiMode == UiMode.DESK,
-                    showLabel = showLabels,
-                    containerColor = DESK_BUTTON,
-                    contentColor = TEXT_PRIMARY,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(buttonHeight),
-                    onClick = onEnterDesk,
-                    icon = { tint, visualSize ->
-                        DeskIcon(color = tint, contentDescription = null, visualSize = visualSize)
-                    }
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                Text(
+                    text = pcNameText,
+                    modifier = Modifier.weight(1f),
+                    fontSize = detailSize,
+                    color = TEXT_SECONDARY,
+                    maxLines = 1
                 )
             }
-        }
 
-        if (wakeDisabled) {
-            Text(
-                text = stringResource(R.string.control_wake_disabled_hint),
-                fontSize = detailSize,
-                color = WARN_TEXT
-            )
-        }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(buttonGap)
+            ) {
+                WakeCell(
+                    compact = true,
+                    enabled = !wakeDisabled,
+                    reduceMotion = reduceMotion,
+                    showLabels = showLabels,
+                    onWake = onWake,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+                ToggleModeButton(
+                    compact = true,
+                    reduceMotion = reduceMotion,
+                    showLabels = showLabels,
+                    onClick = onToggleMode,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
 
-        // 主面板给一句「两个模式分别做什么」；悬浮面板装不下这句，只保留自动收起提示
-        if (!compact) {
-            Text(
-                text = stringResource(R.string.control_mode_hint),
-                fontSize = detailSize,
-                color = TEXT_SECONDARY
-            )
-        } else {
             Text(
                 text = stringResource(R.string.control_compact_hint),
                 fontSize = Tokens.Font.caption,
                 color = TEXT_TERTIARY
             )
         }
+        return
+    }
 
+    // ── 完整版（主面板）：两块区块，竖长上下排 / 宽扁并排 ──────────────────
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+
+        // 可用区的宽高比决定排法：宽扁（横屏）两块并排，竖长两块上下排
+        val wide = controlLayoutOf(maxWidth.value, maxHeight.value) == ControlLayout.WIDE
+
+        // 操作块里网格的最小高度：宽扁是一行按钮，竖长是两行按钮
+        val gridMin = if (wide) buttonHeight else buttonHeight * 2 + buttonGap
+
+        // ① 状态块：连接四态 + 电脑名（块头右侧给「当前模式」）
+        val statusBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+            BlockCard(
+                title = stringResource(R.string.control_section_status),
+                meta = uiMode?.let { stringResource(R.string.mode_current, uiModeText(it)) },
+                modifier = blockModifier,
+                fillBody = wide
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(statusColor, CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                    Text(
+                        text = stateLabel(state),
+                        fontSize = Tokens.Font.title,
+                        fontFamily = TitleFont,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor
+                    )
+                }
+                Text(
+                    text = pcNameText,
+                    fontSize = detailSize,
+                    color = TEXT_SECONDARY
+                )
+            }
+        }
+
+        // ② 操作块：三个主操作成网格，「更多」在块头右侧
+        val actionBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+            BlockCard(
+                title = stringResource(R.string.control_section_actions),
+                modifier = blockModifier,
+                fillBody = true,
+                headTrailing = if (onMore == null) {
+                    null
+                } else {
+                    @Composable { MoreEntryButton(onClick = onMore, reduceMotion = reduceMotion) }
+                }
+            ) {
+                // 网格：放得下就让按钮靠权重拉满整块；确实放不下（字体放大 / 极矮屏）才在块内滚动。
+                // 滚动只发生在这里 —— 整页永远不滚，所以不会出现「上半屏内容 + 下半屏空白」
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    val roomy = maxHeight >= gridMin
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (roomy) {
+                                    Modifier
+                                } else {
+                                    Modifier.verticalScroll(rememberScrollState())
+                                }
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(buttonGap)
+                    ) {
+                        if (wide) {
+                            // 宽扁：一行到底
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (roomy) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.height(buttonHeight)
+                                        }
+                                    ),
+                                horizontalArrangement = Arrangement.spacedBy(buttonGap)
+                            ) {
+                                WakeCell(
+                                    compact = false,
+                                    enabled = !wakeDisabled,
+                                    reduceMotion = reduceMotion,
+                                    showLabels = showLabels,
+                                    onWake = onWake,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                DesktopModeButton(
+                                    compact = false,
+                                    reduceMotion = reduceMotion,
+                                    showLabels = showLabels,
+                                    highlight = uiMode == UiMode.DESKTOP,
+                                    onClick = onEnterDesktop,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                DeskModeButton(
+                                    compact = false,
+                                    reduceMotion = reduceMotion,
+                                    showLabels = showLabels,
+                                    highlight = uiMode == UiMode.DESK,
+                                    onClick = onEnterDesk,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                        } else {
+                            // 竖长：第一行「开机」独占（主操作更大），第二行是模式按钮
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (roomy) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.height(buttonHeight)
+                                        }
+                                    )
+                            ) {
+                                WakeCell(
+                                    compact = false,
+                                    enabled = !wakeDisabled,
+                                    reduceMotion = reduceMotion,
+                                    showLabels = showLabels,
+                                    onWake = onWake,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (roomy) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.height(buttonHeight)
+                                        }
+                                    ),
+                                horizontalArrangement = Arrangement.spacedBy(buttonGap)
+                            ) {
+                                DesktopModeButton(
+                                    compact = false,
+                                    reduceMotion = reduceMotion,
+                                    showLabels = showLabels,
+                                    highlight = uiMode == UiMode.DESKTOP,
+                                    onClick = onEnterDesktop,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                DeskModeButton(
+                                    compact = false,
+                                    reduceMotion = reduceMotion,
+                                    showLabels = showLabels,
+                                    highlight = uiMode == UiMode.DESK,
+                                    onClick = onEnterDesk,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 未配置地址时把原因摆在按钮下面（与按钮同一屏，不靠滚动才能看到）
+                if (wakeDisabled) {
+                    Text(
+                        text = stringResource(R.string.control_wake_disabled_hint),
+                        fontSize = detailSize,
+                        color = WARN_TEXT
+                    )
+                }
+
+                // 主面板给一句「两个模式分别做什么」
+                Text(
+                    text = stringResource(R.string.control_mode_hint),
+                    fontSize = detailSize,
+                    color = TEXT_SECONDARY
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(contentPadding)
+        ) {
+            if (wide) {
+                // 宽扁：两块并排，各自铺满高度（横屏就是这两栏）
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    statusBlock(Modifier.weight(1f).fillMaxHeight())
+                    actionBlock(Modifier.weight(1.35f).fillMaxHeight())
+                }
+            } else {
+                // 竖长：状态块按内容高度、操作块吃掉剩余高度（不按固定比例分）
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    statusBlock(Modifier.fillMaxWidth())
+                    actionBlock(Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+        }
     }
 }
 
 /**
- * 「图标在上、短标签在下」的动作按钮（任务 22 的主视觉）。
+ * 操作格：图标在上、短标签在下（任务 22 的主视觉；任务 25A 换成样片的「细描边格子」）。
  *
  * 三个要点：
  * 1. **短标签**必须保留：纯图标有「猜不出功能」的风险，而且 DESIGN.md §六 也要求
@@ -328,8 +527,12 @@ fun ControlContent(
  *    标签文字用 clearAndSetSemantics 隐藏，避免读屏时把同一句话念两遍；
  * 3. 按下缩放用 [Tokens.Motion.resolve] 取时长：减少动效打开时是 0ms，直接到终态。
  *
- * @param highlight true = 图标背面垫一层同色半透明填充（「线框 + 填充高亮」风格）；
- *   用来强调主操作（开机）与当前所处的模式（桌面 / 桌搭）。
+ * 视觉（任务 25A 按样片改）：不再是饱和色块，改成「面 + 1dp 描边 + 彩色线框图标」——
+ * 与样片 actions 区「细描边、颜色只落在图标与状态字上」的写法一致。
+ *
+ * @param iconColor 图标的颜色（开机 = 成功绿、桌面 = 强调青、桌搭 = 强调次色品红）
+ * @param highlight true = 当前正处在这个模式：边框换成强调色、底色叠一层很淡的强调色
+ * @param strong true = 这一格是主操作（开机）：边框用强描边，比其它格更显眼
  * @param showLabel true = 显示短标签；false = 只留图标（无障碍描述不变）。
  * @param icon 图标槽：参数是（当前色，视觉尺寸）。图标自己的 contentDescription 固定传 null。
  */
@@ -342,18 +545,26 @@ private fun IconActionButton(
     reduceMotion: Boolean,
     highlight: Boolean,
     showLabel: Boolean,
-    containerColor: Color,
-    contentColor: Color,
+    iconColor: Color,
     modifier: Modifier,
     onClick: () -> Unit,
+    strong: Boolean = false,
     icon: @Composable (tint: Color, visualSize: Dp) -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val scale = pressScale(interactionSource = interactionSource, reduceMotion = reduceMotion)
-    val iconSize = if (compact) IconSpec.CompactVisualSize else IconSpec.VisualSize
-    // 禁用时：底色按 35% 透明、字色换成次级文（与旧版「开机」按钮的禁用观感一致）
-    val effectiveContainer = if (enabled) containerColor else containerColor.copy(alpha = 0.35f)
-    val effectiveContent = if (enabled) contentColor else TEXT_SECONDARY
+    // 主面板的格子很高（操作块吃掉整块剩余高度），图标给大一档，格子才不像空盘子；
+    // 紧凑版（悬浮窗）保持 20dp，320x280 的窗口里 32dp 会顶到标签
+    val iconSize = if (compact) IconSpec.CompactVisualSize else 32.dp
+    // 边框三档：当前模式 = 强调色；主操作 = 强描边；其它 = 普通描边
+    val borderColor = when {
+        highlight -> Tokens.Dark.accent
+        strong -> Tokens.Dark.lineStrong
+        else -> Tokens.Dark.line
+    }
+    // 禁用时图标与标签一起降为三级文色（与旧版「开机」的禁用观感一致）
+    val tint = if (enabled) iconColor else TEXT_TERTIARY
+    val labelColor = if (enabled) TEXT_PRIMARY else TEXT_TERTIARY
 
     Box(
         // 按下缩放的变换挂在最外层；缩放中心默认是控件中心
@@ -362,8 +573,20 @@ private fun IconActionButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(Tokens.Radius.md))
-            .background(effectiveContainer)
+            .clip(RoundedCornerShape(Tokens.Radius.sm))
+            .background(Tokens.Dark.surfaceAlt)
+            .then(
+                if (highlight) {
+                    Modifier.background(Tokens.Dark.accent.copy(alpha = HIGHLIGHT_ALPHA))
+                } else {
+                    Modifier
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(Tokens.Radius.sm)
+            )
             // 点击语义在前、描述语义在后：这样描述会被合并进同一个节点，
             // 读屏软件一次就能读到「点了会发生什么」+「这是按钮」
             .clickable(
@@ -383,31 +606,14 @@ private fun IconActionButton(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // 图标外面套一层固定大小的圆：不开高亮时它完全透明（不占视觉），
-            // 开了高亮就是「线框 + 填充高亮」里那层填充，图标本身仍然是线框。
-            Box(
-                modifier = Modifier
-                    .size(if (compact) 30.dp else 38.dp)
-                    .then(
-                        if (highlight) {
-                            Modifier
-                                .clip(CircleShape)
-                                .background(effectiveContent.copy(alpha = HIGHLIGHT_ALPHA))
-                        } else {
-                            Modifier
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                icon(effectiveContent, iconSize)
-            }
+            icon(tint, iconSize)
             if (showLabel) {
                 Spacer(modifier = Modifier.height(Tokens.Space.xs))
                 Text(
                     text = label,
-                    fontSize = if (compact) Tokens.Font.caption else Tokens.Font.body,
+                    fontSize = if (compact) Tokens.Font.caption else Tokens.Font.bodyLarge,
                     fontWeight = FontWeight.Medium,
-                    color = effectiveContent,
+                    color = labelColor,
                     // 无障碍名称由按钮上的 contentDescription 承担，这里不再重复念一遍
                     modifier = Modifier.clearAndSetSemantics { }
                 )
@@ -415,6 +621,246 @@ private fun IconActionButton(
         }
     }
 }
+
+/**
+ * 一个「区块」：样片里的 block（任务 25A 的视觉核心之一）。
+ *
+ * 结构固定：① 区块头（■ 强调方块 + 标题 + 右侧说明 / 右侧操作）② 一条发丝线 ③ 内容。
+ * 之前实现是一整块 16dp 大圆角卡片，而样片是**小圆角、1dp 描边、带块头与发丝线**的若干区块 ——
+ * 这就是「风格与样片不符」里最显眼的一条。
+ *
+ * @param meta 块头右侧的说明文字（例如「当前模式：桌搭模式」）
+ * @param headTrailing 块头右侧的可交互元素（主面板的「更多」），与 [meta] 二选一
+ * @param fillBody true = 内容区吃掉剩余高度（操作块 / 宽扁布局的状态块）；
+ *   false = 内容区按内容高度（竖屏的状态块，它不参与撑满）
+ */
+@Composable
+private fun BlockCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    meta: String? = null,
+    headTrailing: (@Composable () -> Unit)? = null,
+    fillBody: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(Tokens.Radius.sm))
+            .background(Tokens.Dark.surface)
+            .border(width = 1.dp, color = Tokens.Dark.line, shape = RoundedCornerShape(Tokens.Radius.sm))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 样片 block-head 前面的 8dp 强调方块
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(Tokens.Dark.accent)
+            )
+            Spacer(modifier = Modifier.width(Tokens.Space.sm))
+            Text(
+                text = title,
+                fontSize = Tokens.Font.body,
+                fontWeight = FontWeight.Bold,
+                color = TEXT_PRIMARY
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (meta != null) {
+                Text(
+                    text = meta,
+                    fontSize = Tokens.Font.caption,
+                    color = TEXT_TERTIARY
+                )
+            }
+            if (headTrailing != null) {
+                headTrailing()
+            }
+        }
+        // 发丝线：样片 block-head 的 border-bottom
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Tokens.Dark.line)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (fillBody) Modifier.weight(1f) else Modifier)
+                .padding(Tokens.Space.md),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm),
+            content = content
+        )
+    }
+}
+
+/**
+ * 操作块头右侧的「更多」：一枚小图标按钮（触摸框 36dp）。
+ *
+ * 它是主面板专有的入口（悬浮面板不提供 [LocalMoreEntryAction]），
+ * 位置照样片：actions 块的块头右侧，而不是一条单独占高度的顶栏。
+ */
+@Composable
+private fun MoreEntryButton(onClick: () -> Unit, reduceMotion: Boolean) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = pressScale(interactionSource = interactionSource, reduceMotion = reduceMotion)
+    val description = stringResource(R.string.main_more)
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(Tokens.Radius.sm))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .semantics { this.contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        MoreDotsIcon(
+            color = TEXT_SECONDARY,
+            contentDescription = null,
+            visualSize = IconSpec.CompactVisualSize
+        )
+    }
+}
+
+/**
+ * 「开机」格：主操作，图标用成功绿（样片里「在线」用的就是这一档绿）。
+ *
+ * 单独抽出来是因为它在两种排法（宽扁 / 竖长）里都要用，
+ * 而「图标颜色 + 强描边 + 禁用判断」这三件事必须两处一致。
+ */
+@Composable
+private fun WakeCell(
+    compact: Boolean,
+    enabled: Boolean,
+    reduceMotion: Boolean,
+    showLabels: Boolean,
+    onWake: () -> Unit,
+    modifier: Modifier
+) {
+    IconActionButton(
+        label = stringResource(R.string.control_wake),
+        description = stringResource(R.string.control_wake),
+        enabled = enabled,
+        compact = compact,
+        reduceMotion = reduceMotion,
+        highlight = false,
+        showLabel = showLabels,
+        iconColor = WAKE_ICON,
+        strong = true,
+        modifier = modifier,
+        onClick = onWake,
+        icon = { tint, visualSize ->
+            PowerIcon(color = tint, contentDescription = null, visualSize = visualSize)
+        }
+    )
+}
+
+
+/**
+ * 悬浮面板的「桌面 / 桌搭切换」。
+ *
+ * 它既不是桌面模式也不是桌搭模式（是两者之间来回切），所以不套模式高亮 ——
+ * 高亮的语义是「当前正处在这个模式」，套在切换键上会误导。
+ */
+@Composable
+private fun ToggleModeButton(
+    compact: Boolean,
+    reduceMotion: Boolean,
+    showLabels: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier
+) {
+    IconActionButton(
+        label = stringResource(R.string.control_short_toggle),
+        description = stringResource(R.string.control_toggle_desk),
+        enabled = true,
+        compact = compact,
+        reduceMotion = reduceMotion,
+        highlight = false,
+        showLabel = showLabels,
+        iconColor = DESK_ICON,
+        modifier = modifier,
+        onClick = onClick,
+        icon = { tint, visualSize ->
+            DeskIcon(color = tint, contentDescription = null, visualSize = visualSize)
+        }
+    )
+}
+
+/**
+ * 主面板的「进入桌面模式」。
+ *
+ * @param highlight true = 当前就处在桌面模式（按钮内垫一层填充高亮）
+ */
+@Composable
+private fun DesktopModeButton(
+    compact: Boolean,
+    reduceMotion: Boolean,
+    showLabels: Boolean,
+    highlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier
+) {
+    IconActionButton(
+        label = stringResource(R.string.freeze_desktop_mode),
+        description = stringResource(R.string.control_enter_desktop),
+        enabled = true,
+        compact = compact,
+        reduceMotion = reduceMotion,
+        highlight = highlight,
+        showLabel = showLabels,
+        iconColor = DESKTOP_ICON,
+        modifier = modifier,
+        onClick = onClick,
+        icon = { tint, visualSize ->
+            DesktopIcon(color = tint, contentDescription = null, visualSize = visualSize)
+        }
+    )
+}
+
+/**
+ * 主面板的「进入桌搭模式」。
+ *
+ * @param highlight true = 当前就处在桌搭模式（按钮内垫一层填充高亮）
+ */
+@Composable
+private fun DeskModeButton(
+    compact: Boolean,
+    reduceMotion: Boolean,
+    showLabels: Boolean,
+    highlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier
+) {
+    IconActionButton(
+        label = stringResource(R.string.freeze_desk_mode),
+        description = stringResource(R.string.control_enter_desk),
+        enabled = true,
+        compact = compact,
+        reduceMotion = reduceMotion,
+        highlight = highlight,
+        showLabel = showLabels,
+        iconColor = DESK_ICON,
+        modifier = modifier,
+        onClick = onClick,
+        icon = { tint, visualSize ->
+            DeskIcon(color = tint, contentDescription = null, visualSize = visualSize)
+        }
+    )
+}
+
 
 /**
  * 悬浮面板右上角的「回到主面板」：只有一个返回箭头，没有文字（横向空间不够）。
@@ -509,11 +955,19 @@ private val TEXT_SECONDARY = Tokens.Dark.inkSecondary
 /** 更弱的文字色（10 秒自动收起这类提示）：令牌 Tokens.Dark.inkTertiary #8D99AC，对面板底 6.55:1。 */
 private val TEXT_TERTIARY = Tokens.Dark.inkTertiary
 
-/** 「开机」按钮底色：令牌 Tokens.Panel.wakeButton #1F7A4D，配主文 4.90:1。 */
-private val WAKE_BUTTON = Tokens.Panel.wakeButton
+/**
+ * 「开机」格的图标色：令牌 Tokens.Dark.success #4ADE80（样片里「在线」用的同一档绿）。
+ *
+ * 任务 25A 起按钮不再是饱和色块（样片里没有那种块），颜色只落在图标与状态字上：
+ * 面板底 #171A25 上约 8.9:1，图标即使 20dp 也看得清。
+ */
+private val WAKE_ICON = Tokens.Dark.success
 
-/** 「桌面 / 桌搭」按钮底色：令牌 Tokens.Panel.modeButton #2B5C8A，配主文 6.44:1。 */
-private val DESK_BUTTON = Tokens.Panel.modeButton
+/** 「桌面模式」格的图标色：令牌 Tokens.Dark.accent #22D3EE（强调青）。 */
+private val DESKTOP_ICON = Tokens.Dark.accent
+
+/** 「桌搭模式」格的图标色：令牌 Tokens.Dark.accentSecondary #F472B6（强调次色品红）。 */
+private val DESK_ICON = Tokens.Dark.accentSecondary
 
 /** 需要用户处理的提示（未配置 PC 地址）：令牌 Tokens.Dark.warning #FBBF24，对面板底 11.30:1。 */
 private val WARN_TEXT = Tokens.Dark.warning
@@ -529,6 +983,19 @@ private fun stateColor(state: PcState): Color = when (state) {
     PcState.Offline -> Tokens.Dark.disabled
     PcState.Connecting -> Tokens.Dark.warning
     is PcState.Error -> Tokens.Dark.danger
+}
+
+/**
+ * 界面模式的中文名（全工程唯一实现；任务 25A 从 ui/MainActivity.kt 搬到这里）。
+ *
+ * 状态区（「当前模式：桌搭模式」）与三点抽屉（应急区的标题右侧）都用它；
+ * 两份实现会让同一个模式在两个地方叫出两种名字。文案仍在 strings.xml。
+ */
+@Composable
+internal fun uiModeText(mode: UiMode): String = when (mode) {
+    UiMode.PANEL -> stringResource(R.string.mode_panel)
+    UiMode.DESK -> stringResource(R.string.mode_desk)
+    UiMode.DESKTOP -> stringResource(R.string.mode_desktop)
 }
 
 /** 四态的中文文字；文案全部在 strings.xml，与主界面共用同一批 key。 */

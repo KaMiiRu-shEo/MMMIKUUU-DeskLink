@@ -209,6 +209,9 @@
     <string name="control_return_main_failed">拉起主面板失败：可能被系统的「后台弹出界面」限制拦住了</string>
     <string name="control_settings">设置</string>
     <string name="control_compact_hint">点面板外或 10 秒没有操作，面板会自动收起。</string>
+    <!-- 任务 25A：满屏构图里的两个区块标题（样式同样片的 block-head），以及操作区里的「更多」格 -->
+    <string name="control_section_status">连接状态</string>
+    <string name="control_section_actions">主操作</string>
 
     <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
     <string name="overlay_selftest_started">开始悬浮窗泄漏自检：show/hide %1$d 次</string>
@@ -434,6 +437,8 @@
     <string name="main_sheet_subtitle_debug">状态字段与事件流</string>
     <!-- Debug 入口标题：只在连点版本号解锁开发者选项之后才出现在抽屉里 -->
     <string name="main_sheet_debug">Debug</string>
+    <!-- 任务 25A：横屏右栏「入口」卡片的标题（设置 / 日志 两个入口） -->
+    <string name="main_section_entries">入口</string>
     <!-- 抽屉底部的「按钮显示文字标签」开关（使用者拍板：短标签做成可切换） -->
     <string name="main_sheet_labels_title">按钮显示文字标签</string>
     <string name="main_sheet_labels_note">关闭后按钮只显示图标；读屏描述不受影响，随时可以再打开。</string>

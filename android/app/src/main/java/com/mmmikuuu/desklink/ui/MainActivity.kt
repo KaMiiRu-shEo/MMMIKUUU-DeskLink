@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -11,7 +12,9 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -26,9 +29,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -38,7 +44,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -47,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
@@ -68,10 +74,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.LaunchMethod
@@ -92,11 +102,14 @@ import com.mmmikuuu.desklink.service.KeepAlive
 import com.mmmikuuu.desklink.ui.icons.BackIcon
 import com.mmmikuuu.desklink.ui.icons.EmergencyIcon
 import com.mmmikuuu.desklink.ui.icons.LogIcon
-import com.mmmikuuu.desklink.ui.icons.MoreDotsIcon
 import com.mmmikuuu.desklink.ui.icons.SettingsIcon
 import com.mmmikuuu.desklink.ui.panel.ControlContent
+import com.mmmikuuu.desklink.ui.panel.LocalMoreEntryAction
+import com.mmmikuuu.desklink.ui.panel.uiModeText
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.ThemeMode
+import com.mmmikuuu.desklink.ui.theme.TitleFont
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -145,6 +158,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // 任务 25A：全面屏适配的第一步 —— 必须在 setContent 之前调用。
+        // 它做两件事：① 让窗口内容画到状态栏 / 导航条 / 刘海底下（底色才能真正铺满整屏）；
+        // ② 系统栏本身变成透明（否则会是一条灰条，样片里没有这条灰条）。
+        // 内容自己再用 statusBarsPadding / navigationBarsPadding / displayCutoutPadding 把
+        // 文字与按钮推进安全区 —— 关掉系统默认适配、再手工加内缝，顺序不能反。
+        //
+        // 系统栏图标的明暗按 **App 主题** 决定（默认深色），不按系统深色开关：
+        // 手机上开的是浅色模式时，自动判定会给黑图标，压在近黑的底色上等于看不见。
+        val shellDark = isDarkShell(
+            themeModeOf(SettingsStore.get(applicationContext).settings.value.appearance.themeMode)
+        )
+        enableEdgeToEdge(
+            statusBarStyle = systemBarStyle(shellDark),
+            navigationBarStyle = systemBarStyle(shellDark)
+        )
+
         // 全应用唯一的前台服务：连接从这里开始，通知权限没给也照常跑
         CoreService.start(this)
         requestNotificationPermissionIfNeeded()
@@ -162,7 +191,13 @@ class MainActivity : ComponentActivity() {
 
             // 任务 22：主题跟随「外观配置」里的 themeMode；
             // 解析规则（system / light / dark、坏值回落深色）在 ThemeModeLogic.themeModeOf 里，有单测口径。
-            DeskLinkTheme(mode = themeModeOf(appearance.themeMode)) {
+            val themeMode = themeModeOf(appearance.themeMode)
+            DeskLinkTheme(mode = themeMode) {
+                // 主题可能在运行中切换（设置页改「主题」、系统深色开关）：系统栏图标要跟着走，
+                // 否则浅色主题下白图标压在白底上同样看不见。初始值已经在 onCreate 里设过一次。
+                LaunchedEffect(themeMode) {
+                    applySystemBarIcons(isDarkShell(themeMode))
+                }
                 MainPanelScreen(appearance = appearance)
             }
         }
@@ -216,6 +251,49 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
         if (granted) return
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    /**
+     * App 主题是不是深色（任务 25A：系统栏图标明暗的唯一判据）。
+     *
+     * 口径与 ui/theme/Design.kt 的 DeskLinkTheme 一致：SYSTEM 交给系统的深色开关，
+     * LIGHT / DARK 是写死的模式。这里不读令牌、不读 MaterialTheme —— 它要在 setContent 之前
+     * 就能算出答案，那时还没有 Compose 上下文。
+     */
+    private fun isDarkShell(mode: ThemeMode): Boolean = when (mode) {
+        ThemeMode.SYSTEM -> (resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
+
+    /**
+     * 系统栏样式：透明栏 + 与底色相配的图标明暗。
+     *
+     * 深色底 → [SystemBarStyle.dark]（亮图标）；浅色底 → [SystemBarStyle.light]（深图标）。
+     * 两个系统栏用同一口径：本页面铺满整屏，状态栏与导航条底下都是页面底色。
+     */
+    private fun systemBarStyle(dark: Boolean): SystemBarStyle =
+        if (dark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        }
+
+    /**
+     * 只改系统栏图标的明暗，不动边到边设置（边到边在 onCreate 里设过一次就不再变）。
+     *
+     * 主题切到浅色时必须把图标换深色，否则白图标会消失在白底上 —— 这是「全面屏适配」的另一半：
+     * 内容让开了内缝，系统栏自己也得看得清。
+     */
+    private fun applySystemBarIcons(dark: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
     }
 
     /**
@@ -361,32 +439,48 @@ class MainActivity : ComponentActivity() {
         )
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // 背景：有图 = 图 + 可调蒙层；没图 = 纯令牌底色（任务 22 要求）
+            // 背景：有图 = 图 + 可调蒙层；没图 = 纯令牌底色（任务 22 要求）。
+            // 这一层铺满整个窗口（包括状态栏 / 导航条 / 刘海底下那个区域），
+            // 「底色铺满整屏」说的就是它 —— 它不参与任何 insets 计算。
             PanelBackground(uri = appearance.mainBackgroundUri, scrimPercent = appearance.scrimPercent)
 
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // 任务 25A：内容层让开三种系统栏内缝，底色仍然铺到屏幕边缘。
+            // 三个都要加：① 竖屏的刘海与状态栏同在顶部（Compose 会扣掉重叠部分，不会叠成两份）；
+            // ② 导航条 / 手势条在底部；③ 横屏时刘海在左（或右）边 ——
+            //    只有 displayCutoutPadding 能让开左右侧的黑边，statusBarsPadding 管不到。
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+            ) {
                 val landscape = mainPanelOrientation(maxWidth.value, maxHeight.value) ==
                     MainPanelOrientation.LANDSCAPE
-                if (landscape) {
-                    LandscapePanel(
-                        pcState = pcState,
-                        pcName = pcName,
-                        uiMode = modeState.uiMode,
-                        actions = actions,
-                        keepAliveTick = keepAliveTick.intValue,
-                        reduceMotion = appearance.reduceMotion,
-                        showLabels = showActionLabels
-                    )
-                } else {
-                    PortraitPanel(
-                        pcState = pcState,
-                        pcName = pcName,
-                        uiMode = modeState.uiMode,
-                        actions = actions,
-                        keepAliveTick = keepAliveTick.intValue,
-                        reduceMotion = appearance.reduceMotion,
-                        showLabels = showActionLabels
-                    )
+                // 「更多」入口交给共用的 ControlContent 画在操作区网格里：
+                // 走 CompositionLocal 是为了不改 ControlContent 的对外签名（硬性要求 3）
+                CompositionLocalProvider(LocalMoreEntryAction provides actions.onOpenMore) {
+                    if (landscape) {
+                        LandscapePanel(
+                            pcState = pcState,
+                            pcName = pcName,
+                            uiMode = modeState.uiMode,
+                            actions = actions,
+                            keepAliveTick = keepAliveTick.intValue,
+                            reduceMotion = appearance.reduceMotion,
+                            showLabels = showActionLabels
+                        )
+                    } else {
+                        PortraitPanel(
+                            pcState = pcState,
+                            pcName = pcName,
+                            uiMode = modeState.uiMode,
+                            actions = actions,
+                            keepAliveTick = keepAliveTick.intValue,
+                            reduceMotion = appearance.reduceMotion,
+                            showLabels = showActionLabels
+                        )
+                    }
                 }
             }
         }
@@ -405,10 +499,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 竖屏：一条 [Column] 从上到下 —— 三点入口 → 提示条 → 控制台 → 版本号，整页可滚动。
+     * 竖屏：满屏构图（任务 25A，对齐样片方向 A + 深色的 app-frame）。
      *
-     * [ControlContent] 把「状态 + 开机 + 桌面/桌搭切换」画在一块深色卡片里，
-     * 所以这里的阅读顺序就是任务要求的「状态区 → 操作区」。
+     * 整页**不滚动**：
+     * ① 上方提示条（保活 / 错误原因，只在需要时出现，不出现就完全不占位）；
+     * ② 下面整块是共用的 [ControlContent]：状态块在上、操作块吃掉剩余高度。
+     *
+     * 为什么去掉整页 verticalScroll：整页滚动会让内容停在顶部、下半屏留一片空底色，
+     * 那正是本任务要修的毛病。这里只有操作块内部在「确实放不下按钮」时才滚。
+     *
+     * 应急 / 设置 / 日志 / 版本号都不在这里：使用者拍板「收入二级菜单」，它们只在三点抽屉里。
      */
     @Composable
     private fun PortraitPanel(
@@ -420,36 +520,23 @@ class MainActivity : ComponentActivity() {
         reduceMotion: Boolean,
         showLabels: Boolean
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.sm),
-            verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
-        ) {
-            // 三点入口放在第一屏最上面（右上角）：抽屉打开就能看到应急
-            MoreEntryRow(onOpenMore = actions.onOpenMore)
-            // 任务 15：白名单没加时，把原因摆在第一屏（读完状态为「已加入」就整条消失）
-            KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
-            ConnectionErrorBanner(state = pcState)
-            ControlPanel(
-                pcState = pcState,
-                pcName = pcName,
-                uiMode = uiMode,
-                actions = actions,
-                reduceMotion = reduceMotion,
-                showLabels = showLabels
-            )
-            VersionFooter(onVersionTap = actions.onVersionTap)
-        }
+        PanelBody(
+            pcState = pcState,
+            pcName = pcName,
+            uiMode = uiMode,
+            actions = actions,
+            keepAliveTick = keepAliveTick,
+            reduceMotion = reduceMotion,
+            showLabels = showLabels,
+            verticalPadding = Tokens.Space.md
+        )
     }
 
     /**
-     * 横屏：左右分栏。
+     * 横屏：同样是满屏构图，只是页边距紧一档。
      *
-     * 左侧放状态 + 操作（[ControlContent]），右侧放三点入口 + 提示条 + 版本号。
-     * 左侧给 1.5 份宽度、右侧 1 份：左边有三个并排的图标按钮，宽度不够时中文标签会被挤成两行。
-     * 两列各自 verticalScroll，高度不够时在各自列里滚动，不会互相挤压。
+     * 「两栏」由 [ControlContent] 的宽扁排法自己完成（状态块 ‖ 操作块，两块都铺满高度），
+     * 所以这里不再单独摆右栏：右栏原本放的应急 / 设置入口已经按使用者要求收进三点抽屉。
      */
     @Composable
     private fun LandscapePanel(
@@ -461,43 +548,56 @@ class MainActivity : ComponentActivity() {
         reduceMotion: Boolean,
         showLabels: Boolean
     ) {
-        Row(
+        PanelBody(
+            pcState = pcState,
+            pcName = pcName,
+            uiMode = uiMode,
+            actions = actions,
+            keepAliveTick = keepAliveTick,
+            reduceMotion = reduceMotion,
+            showLabels = showLabels,
+            verticalPadding = Tokens.Space.sm
+        )
+    }
+
+    /**
+     * 竖屏与横屏共用的页面骨架：提示条 + 共用的 [ControlContent]，整块铺满。
+     *
+     * @param verticalPadding 上下页边距（竖屏 12dp / 横屏 8dp，横屏高度更紧）
+     */
+    @Composable
+    private fun PanelBody(
+        pcState: PcState,
+        pcName: String,
+        uiMode: UiMode,
+        actions: MainPanelActions,
+        keepAliveTick: Int,
+        reduceMotion: Boolean,
+        showLabels: Boolean,
+        verticalPadding: Dp
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.sm),
-            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
+                .padding(horizontal = Tokens.Space.lg, vertical = verticalPadding),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1.5f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
-            ) {
-                ControlPanel(
-                    pcState = pcState,
-                    pcName = pcName,
-                    uiMode = uiMode,
-                    actions = actions,
-                    reduceMotion = reduceMotion,
-                    showLabels = showLabels
-                )
-            }
+            // 任务 15：白名单没加时，把原因摆在第一屏（读完状态为「已加入」就整条消失）
+            KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
+            ConnectionErrorBanner(state = pcState)
 
-            Column(
+            // 状态块 + 操作块：占满提示条之外的全部高度（比例由内容决定，不按固定比例分）
+            ControlPanel(
+                pcState = pcState,
+                pcName = pcName,
+                uiMode = uiMode,
+                actions = actions,
+                reduceMotion = reduceMotion,
+                showLabels = showLabels,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
-            ) {
-                // 横屏可用高度只有 ~350dp，ControlContent 已经占掉大部分。
-                // 三点入口放右上角这一列的最上面，保证首屏可见。
-                MoreEntryRow(onOpenMore = actions.onOpenMore)
-                KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
-                ConnectionErrorBanner(state = pcState)
-                VersionFooter(onVersionTap = actions.onVersionTap)
-            }
+                    .fillMaxWidth()
+            )
         }
     }
 
@@ -556,35 +656,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * 右上角的三点入口（任务 22）。
-     *
-     * 图标本身就是按钮，所以 contentDescription 必须给「更多」——
-     * 读屏软件靠它告诉用户「这里可以打开更多入口」。
+    /*
+     * 任务 25A：原来的「右上角三点入口」[MoreEntryRow] 已删除 ——
+     * 三点入口现在由共用的 ControlContent 画在操作区网格的最后一格
+     * （通过 LocalMoreEntryAction 插槽传入，见 ui/panel/ControlContent.kt）。
+     * 这样它跟「开机 / 桌面 / 桌搭」在同一块网格里，和样片的 block-head 一致，
+     * 也不再需要一条单独占高度的顶栏。
      */
-    @Composable
-    private fun MoreEntryRow(onOpenMore: () -> Unit) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
-        ) {
-            IconButton(
-                onClick = onOpenMore,
-                modifier = Modifier.size(48.dp)
-            ) {
-                MoreDotsIcon(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    contentDescription = stringResource(R.string.main_more)
-                )
-            }
-        }
-    }
 
     /**
      * 任务 10 的内容组件，主面板传 compact = false。
      *
-     * 外面只加一层不透明的深色底：ControlContent 自己的背景是 0.75 不透明度的面板底，
-     * 直接放在浅色页面上会透成灰。这一层不复制任何布局，只是给它一个「不透明底」。
+     * 任务 25A：外面不再垫一层不透明卡片底 —— [ControlContent] 在主面板形态下不画整卡背景，
+     * 而是自己画两块「区块」（细描边 + 块头 + 发丝线），直接落在页面底色上，
+     * 这才是样片的构图；这里只把调用方给的高度 / 宽度转交给它。
      */
     @Composable
     private fun ControlPanel(
@@ -593,13 +678,10 @@ class MainActivity : ComponentActivity() {
         uiMode: UiMode,
         actions: MainPanelActions,
         reduceMotion: Boolean,
-        showLabels: Boolean
+        showLabels: Boolean,
+        modifier: Modifier = Modifier
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(Tokens.Radius.lg),
-            color = CONTROL_CONTENT_BASE
-        ) {
+        Box(modifier = modifier.fillMaxWidth()) {
             ControlContent(
                 state = pcState,
                 pcName = pcName,
@@ -701,6 +783,11 @@ class MainActivity : ComponentActivity() {
                 // 这一行只是「按钮要不要带短标签」的显示偏好（使用者拍板做成可切换）。
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ShowLabelsRow(checked = showLabels, onCheckedChange = onShowLabelsChange)
+
+                // 任务 25A：版本号不再常显在底部，按使用者要求收进抽屉最下面。
+                // 两个连点手势（7 下解锁开发者选项 / debug 包 5 下自检）跟着这一行走，
+                // 所以它的点击回调仍是 MainPanelActions.onVersionTap，逻辑零改动。
+                VersionFooter(onVersionTap = actions.onVersionTap)
             }
         }
     }
@@ -768,7 +855,7 @@ class MainActivity : ComponentActivity() {
                 )
                 Spacer(modifier = Modifier.width(Tokens.Space.sm))
                 Text(
-                    text = stringResource(R.string.main_emergency_mode, uiModeLabel(modeState.uiMode)),
+                    text = stringResource(R.string.main_emergency_mode, uiModeText(modeState.uiMode)),
                     modifier = Modifier.weight(1f),
                     fontSize = Tokens.Font.caption,
                     color = MUTED_TEXT,
@@ -1051,14 +1138,6 @@ class MainActivity : ComponentActivity() {
     // 文案映射（全部在 strings.xml）
     // ------------------------------------------------------------------
 
-    /** 三种界面模式的中文名；模式值只读，不在这里修改。 */
-    @Composable
-    private fun uiModeLabel(mode: UiMode): String = when (mode) {
-        UiMode.PANEL -> stringResource(R.string.mode_panel)
-        UiMode.DESK -> stringResource(R.string.mode_desk)
-        UiMode.DESKTOP -> stringResource(R.string.mode_desktop)
-    }
-
     /**
      * 错误原因的一句话说明。
      *
@@ -1090,6 +1169,12 @@ class MainActivity : ComponentActivity() {
 
     }
 }
+
+/*
+ * 任务 25A：底部不再常显版本号（使用者拍板「收进二级菜单」），
+ * 版本号现在画在三点抽屉最下面 —— 连点 7 下解锁开发者选项、debug 包连点 5 下自检
+ * 这两个手势仍挂在它身上，从抽屉里点同样有效。
+ */
 
 /**
  * 背景图解码后的最长边上限（像素）。
@@ -1159,18 +1244,6 @@ private val PAGE_BACKGROUND: Color
     @Composable
     @ReadOnlyComposable
     get() = LocalTokens.current.page
-
-/**
- * 控制面板的不透明底色：令牌 Tokens.Panel.opaqueBackground #0E1119。
- *
- * ControlContent 自己画的是 75% 不透明的面板底；放在浅色页面上会透成灰。
- * 这里垫一层同色相的不透明底，最终观感就与悬浮面板里那块一致，
- * 也让「同一份内容」在主面板与悬浮面板上永远是同一个颜色。
- */
-private val CONTROL_CONTENT_BASE: Color
-    @Composable
-    @ReadOnlyComposable
-    get() = Tokens.Panel.opaqueBackground
 
 /** 应急按钮底：错误色的填充（深色下是亮红、浅色下是深红），字色配 onDanger。 */
 private val EMERGENCY_BUTTON: Color

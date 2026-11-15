@@ -212,9 +212,13 @@ class FloatingPanelView(
                 // 圆角与描边贴着「内容卡片」走：ControlContent 自己已画 0.75 的令牌底，
                 // 容器若再铺一层同样的 0.75，两层会叠成约 0.94，把底下的 Live2D 遮掉。
                 // 所以无图时由这一层只负责描边，不再加底色；有图时图片在它下面透出。
+                //
+                // 任务 25A：改成 fillMaxSize —— ControlContent 现在铺满调用方给的空间，
+                // 卡片必须跟窗口一样大，否则「状态区在上、操作网格在下」的构图会被包成一小块。
+                // 窗口尺寸（竖屏 320x280 / 横屏 380x220dp）没有变，变的只是内部怎么分配。
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .clip(RoundedCornerShape(Tokens.Radius.lg))
                         .border(
                             width = 1.dp,
