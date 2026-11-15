@@ -245,8 +245,36 @@
     <string name="settings_title">设置</string>
     <string name="settings_loading">正在读取已保存的配置…</string>
 
-    <!-- 八个分组 -->
+    <!-- 九个分组（任务 23 增加「外观」） -->
     <string name="settings_group_connection">连接</string>
+    <!-- 任务 23：外观分组（主题 / 减少动效 / 三处背景图 / 蒙层） -->
+    <string name="settings_group_appearance">外观</string>
+    <string name="settings_theme_title">主题模式</string>
+    <string name="settings_theme_note">选择界面配色；切换后四个列表页立即生效。</string>
+    <string name="settings_theme_system">跟系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_reduce_motion_title">减少动效</string>
+    <string name="settings_reduce_motion_note">关闭列表项进场等装饰动画；过渡动画页的功能时长不受影响。</string>
+    <string name="settings_background_title_main">主面板背景图</string>
+    <string name="settings_background_title_panel">悬浮面板背景图</string>
+    <string name="settings_background_title_transition">过渡页背景图</string>
+    <string name="settings_background_none">未选择（纯色底）</string>
+    <string name="settings_background_selected">已选择（重启后仍有效）</string>
+    <string name="settings_background_pick">选择图片</string>
+    <string name="settings_background_clear">清除</string>
+    <string name="settings_background_note">从系统相册选择；授权长期保留，重启手机后仍然有效。</string>
+    <string name="settings_scrim_title">蒙层强度</string>
+    <string name="settings_scrim_note">背景图上的蒙层强度（0–80%），步进 5%。</string>
+    <string name="settings_scrim_value">%1$d%%</string>
+    <string name="settings_scrim_preview">预览</string>
+    <string name="settings_scrim_preview_title">示例卡片</string>
+    <string name="settings_scrim_preview_body">拖动滑杆，观察这张卡片被蒙层压暗的程度。</string>
+    <string name="settings_image_pick_no_uri">没有拿到图片地址，请重新选择图片</string>
+    <string name="settings_image_pick_no_grant">系统没有授予长期读取权限，请重新选择图片</string>
+    <string name="settings_image_pick_denied">保存图片授权被拒绝，请重新选择图片</string>
+    <string name="settings_image_pick_error">保存图片授权失败：%1$s，请重新选择图片</string>
+    <string name="settings_image_picker_missing">打不开系统相册：%1$s</string>
     <string name="settings_group_wake">唤醒</string>
     <string name="settings_group_desk">桌搭</string>
     <string name="settings_group_link">联动</string>
@@ -354,6 +382,7 @@
     <string name="picker_search_hint">搜索应用名或包名</string>
     <string name="picker_stats">第三方应用 %1$d 个 / 全部已装 %2$d 个</string>
     <string name="picker_selected_count">已选 %1$d 个</string>
+    <string name="picker_selected_badge">已选</string>
     <string name="picker_saving">正在保存…</string>
     <string name="picker_save_failed">保存失败，原因见日志页</string>
     <string name="picker_saved_auto">每次勾选都会立即保存，按返回即可</string>
@@ -394,4 +423,18 @@
     <string name="transition_cancel">取消</string>
     <string name="transition_image_load_failed">背景图读不到，已改用纯色背景。</string>
 
+    <!-- ============ 任务 22：主面板组焕新（三点抽屉 / 图标短标签） ============ -->
+    <!-- 右上角三点按钮的无障碍描述：它是纯图标按钮，读屏时必须说清这是「更多」入口 -->
+    <string name="main_more">更多</string>
+    <!-- 悬浮面板（紧凑版）模式按钮的短标签：2–4 个字；完整意思放在 contentDescription（control_toggle_desk）里 -->
+    <string name="control_short_toggle">模式切换</string>
+    <!-- 抽屉里三行入口的副标题：说明点进去能看到什么，不改变原入口的含义 -->
+    <string name="main_sheet_subtitle_settings">地址、主题与背景图</string>
+    <string name="main_sheet_subtitle_logs">查看运行日志</string>
+    <string name="main_sheet_subtitle_debug">状态字段与事件流</string>
+    <!-- Debug 入口标题：只在连点版本号解锁开发者选项之后才出现在抽屉里 -->
+    <string name="main_sheet_debug">Debug</string>
+    <!-- 抽屉底部的「按钮显示文字标签」开关（使用者拍板：短标签做成可切换） -->
+    <string name="main_sheet_labels_title">按钮显示文字标签</string>
+    <string name="main_sheet_labels_note">关闭后按钮只显示图标；读屏描述不受影响，随时可以再打开。</string>
 </resources>

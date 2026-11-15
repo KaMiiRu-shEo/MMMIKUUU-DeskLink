@@ -1,8 +1,12 @@
 package com.mmmikuuu.desklink.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -11,8 +15,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,35 +29,47 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -58,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.LaunchMethod
+import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
@@ -71,8 +91,12 @@ import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
 import com.mmmikuuu.desklink.service.KeepAlive
+import com.mmmikuuu.desklink.ui.icons.BackIcon
+import com.mmmikuuu.desklink.ui.icons.EmergencyIcon
+import com.mmmikuuu.desklink.ui.icons.LogIcon
+import com.mmmikuuu.desklink.ui.icons.MoreDotsIcon
+import com.mmmikuuu.desklink.ui.icons.SettingsIcon
 import com.mmmikuuu.desklink.ui.panel.ControlContent
-import com.mmmikuuu.desklink.ui.theme.DEFAULT_THEME_MODE
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.Tokens
@@ -81,19 +105,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 主界面（任务书 §11.1，任务 11）。
+ * 主界面（任务书 §11.1，任务 11；任务 22 换成新视觉：图标化操作 + 三点抽屉）。
  *
  * 这个页面只做三件事：
  * 1. 把任务 10 的 [ControlContent]（compact = false）摆进来 —— 悬浮面板与主面板永远是同一份内容，
  *    这里**没有**第二套状态/按钮布局；
- * 2. 补两块「只有主界面才有」的内容：红色的「全部解冻（应急）」安全绳 + 底部设置/日志入口；
+ * 2. 补两块「只有主界面才有」的内容：右上角的三点菜单（抽屉里放应急 / 设置 / 日志 / Debug）
+ *    与底部版本号；
  * 3. 按方向选择排版：竖屏一条 [Column]，横屏 [Row] 左右分栏，两边各自可滚动。
  *
  * 数据来源（硬性要求 2）：
  * - 电脑四态只读 [PcStateProvider.state] 与 [PcStateProvider.pcName]；
  * - 界面模式与逐包结果只读 [ModeController.state]；
  * - 动作只走 [ModeController.dispatch]（安全绳例外：它必须能打断当前动作，见
- *   [ModeController.emergencyUnsuspend]）。
+ *   [ModeController.emergencyUnsuspend]）；
+ * - 外观（主题 / 减少动效 / 背景图 / 蒙层）只读 SettingsStore.settings.appearance。
  *
  * 界面里不拼任何 su / pm / am 命令，也不自己判断「该不该冻结」——那些都在状态机与冻结仲裁器里。
  */
@@ -126,11 +152,20 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         setContent {
-            // 任务 18：主面板套上全应用唯一的主题外壳（方向 A「深夜霓虹」，默认深色）。
-            // ThemeMode 的数据字段到任务 21 才加进 AppSettings，这里先读常量，
-            // 之后只要把 DEFAULT_THEME_MODE 换成设置里的值，这一行不用再动。
-            DeskLinkTheme(mode = DEFAULT_THEME_MODE) {
-                MainPanelScreen()
+            val context = LocalContext.current
+            // 配置只有一份真相：进程内单例（台账第 10 条）
+            val store = remember(context) { SettingsStore.get(context.applicationContext) }
+            // 冷启动时先把磁盘上的配置读进来；已经读过就绝不再读（会把设置页防抖窗口里的改动冲掉）
+            LaunchedEffect(store) {
+                if (!store.hasLoadedFromDisk) store.load()
+            }
+            val settings by store.settings.collectAsState()
+            val appearance = settings.appearance
+
+            // 任务 22：主题跟随「外观配置」里的 themeMode；
+            // 解析规则（system / light / dark、坏值回落深色）在 MainPanelLogic.themeModeOf 里，有单测口径。
+            DeskLinkTheme(mode = panelThemeModeOf(appearance.themeMode)) {
+                MainPanelScreen(appearance = appearance)
             }
         }
     }
@@ -211,9 +246,11 @@ class MainActivity : ComponentActivity() {
      *
      * 方向判断用 [BoxWithConstraints] 的实际宽高，而不是 Configuration.orientation：
      * 分屏、折叠屏、强制旋转时，实际可用区域才是排版的依据。
+     *
+     * @param appearance 外观配置（主题 / 减少动效 / 主面板背景图 / 蒙层强度）
      */
     @Composable
-    private fun MainPanelScreen() {
+    private fun MainPanelScreen(appearance: AppearanceConfig) {
         val context = LocalContext.current
         val coroutineScope = rememberCoroutineScope()
 
@@ -225,33 +262,59 @@ class MainActivity : ComponentActivity() {
         val modeController = remember(context) { ModeController.get(context) }
         val modeState by modeController.state.collectAsState()
 
-        // 任务 09 的隐藏手势：debug 构建连点底部版本号 5 次，跑悬浮窗泄漏自检
-        var versionTapCount by remember { mutableIntStateOf(0) }
-        var lastVersionTapAt by remember { mutableLongStateOf(0L) }
-        val onVersionTap: (() -> Unit)? = if (!BuildConfig.DEBUG) {
-            null
-        } else {
-            {
-                val now = System.currentTimeMillis()
-                if (now - lastVersionTapAt > VERSION_TAP_WINDOW_MS) versionTapCount = 0
-                lastVersionTapAt = now
-                versionTapCount += 1
-                when {
-                    versionTapCount >= VERSION_TAP_TARGET -> {
-                        // 够 5 次了：清零再跑，避免手抖多点几下又触发一轮
-                        versionTapCount = 0
-                        OverlaySelfTest.run(context, coroutineScope)
-                    }
+        // 三点抽屉的开关：抽屉里的内容在下面 MoreBottomSheet 里，这里只存「开 / 关」
+        var showMoreSheet by remember { mutableStateOf(false) }
 
-                    versionTapCount >= VERSION_TAP_TARGET - 2 -> Toast.makeText(
-                        context,
-                        context.getString(
-                            R.string.overlay_selftest_hint,
-                            VERSION_TAP_TARGET - versionTapCount
-                        ),
-                        Toast.LENGTH_SHORT
-                    ).show()
+        // 主操作按钮要不要带短标签（使用者拍板：做成可切换的开关，默认打开）。
+        // 用 rememberSaveable：转屏 / 系统回收后仍然保持选择；进程彻底杀掉后回到默认的「显示」。
+        // 说明：外观配置（AppearanceConfig）里没有这个字段，而数据层不在本任务写入范围内，
+        // 所以这里先做成「本次运行有效」的界面偏好；要长期记住需要任务 25 往外观配置里加字段。
+        var showActionLabels by rememberSaveable { mutableStateOf(true) }
+
+        // DevOptions.unlocked 是普通字段、不是 State，所以这里用一层本地 State 跟着它走：
+        // 解锁发生在版本号连点上（本页），抽屉里的 Debug 入口据此出现。
+        var debugUnlocked by remember { mutableStateOf(DevOptions.unlocked) }
+
+        // 版本号连点计数器（任务 09 的 5 次 + 任务 12 的 7 次，共用同一个计数器）。
+        // 判定顺序写在 MainPanelLogic.versionTapAction 的注释里：先判 7 次解锁，再判 5 次自检。
+        val versionTapCounter = remember {
+            VersionTapCounter(
+                target = DevOptions.UNLOCK_TAPS,
+                windowMs = DevOptions.TAP_WINDOW_MS
+            )
+        }
+        val onVersionTap: () -> Unit = {
+            val result = versionTapCounter.onTap(System.currentTimeMillis())
+            // Reached 只会在凑够 7 下时出现；Counting 带当前累计次数
+            val count = when (result) {
+                is TapResult.Counting -> result.count
+                TapResult.Reached -> DevOptions.UNLOCK_TAPS
+            }
+            when (val action = versionTapAction(count = count, debugBuild = BuildConfig.DEBUG)) {
+                is VersionTapAction.SelfTestHint -> Toast.makeText(
+                    context,
+                    context.getString(R.string.overlay_selftest_hint, action.remaining),
+                    Toast.LENGTH_SHORT
+                ).show()
+
+                VersionTapAction.RunSelfTest -> OverlaySelfTest.run(context, coroutineScope)
+
+                is VersionTapAction.UnlockHint -> Toast.makeText(
+                    context,
+                    context.getString(R.string.settings_unlock_hint, action.remaining),
+                    Toast.LENGTH_SHORT
+                ).show()
+
+                VersionTapAction.Unlock -> {
+                    // unlock() 返回 true 表示「这次才刚解锁」：提示只弹一次
+                    val firstTime = DevOptions.unlock()
+                    debugUnlocked = true
+                    if (firstTime) {
+                        Toast.makeText(context, R.string.settings_unlock_success, Toast.LENGTH_SHORT).show()
+                    }
                 }
+
+                VersionTapAction.None -> Unit
             }
         }
 
@@ -273,27 +336,36 @@ class MainActivity : ComponentActivity() {
             },
             // 控制台是三种状态的起点：两个模式各给一个明确的按钮，不再用含糊的切换键
             onEnterDesktop = {
-                leaveConsole(modeController, ModeEvent.EnterDesktop, "点「进入桌面模式」")
+                leaveConsole(modeController, ModeEvent.EnterDesktop, "点「桌面模式」")
             },
             onEnterDesk = {
-                leaveConsole(modeController, ModeEvent.EnterDesk, "点「进入桌搭模式」")
+                leaveConsole(modeController, ModeEvent.EnterDesk, "点「桌搭模式」")
             },
-            // 任务 12：设置页 / 日志页已经是真页面，这里直接跳转（占位提示已删除）
+            // 任务 12：设置页 / 日志页已经是真页面，这里直接跳转
             onOpenSettings = {
                 startActivity(Intent(context, SettingsActivity::class.java))
             },
             onOpenLogs = {
                 startActivity(Intent(context, LogActivity::class.java))
             },
+            // 任务 22：Debug 入口只在解锁开发者选项后出现在抽屉里
+            onOpenDebug = {
+                startActivity(Intent(context, DebugActivity::class.java))
+            },
             // 安全绳：不排队，先打断当前动作，再清 auto/manual 并无条件解冻
             onEmergency = { modeController.emergencyUnsuspend() },
+            // 点三点时顺手刷新一次解锁状态：可能在设置页里刚解锁完回来
+            onOpenMore = {
+                debugUnlocked = DevOptions.unlocked
+                showMoreSheet = true
+            },
             onVersionTap = onVersionTap
         )
 
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = PAGE_BACKGROUND
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 背景：有图 = 图 + 可调蒙层；没图 = 纯令牌底色（任务 22 要求）
+            PanelBackground(uri = appearance.mainBackgroundUri, scrimPercent = appearance.scrimPercent)
+
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val landscape = mainPanelOrientation(maxWidth.value, maxHeight.value) ==
                     MainPanelOrientation.LANDSCAPE
@@ -301,52 +373,75 @@ class MainActivity : ComponentActivity() {
                     LandscapePanel(
                         pcState = pcState,
                         pcName = pcName,
-                        modeState = modeState,
+                        uiMode = modeState.uiMode,
                         actions = actions,
-                        keepAliveTick = keepAliveTick.intValue
+                        keepAliveTick = keepAliveTick.intValue,
+                        reduceMotion = appearance.reduceMotion,
+                        showLabels = showActionLabels
                     )
                 } else {
                     PortraitPanel(
                         pcState = pcState,
                         pcName = pcName,
-                        modeState = modeState,
+                        uiMode = modeState.uiMode,
                         actions = actions,
-                        keepAliveTick = keepAliveTick.intValue
+                        keepAliveTick = keepAliveTick.intValue,
+                        reduceMotion = appearance.reduceMotion,
+                        showLabels = showActionLabels
                     )
                 }
             }
         }
+
+        // 底部抽屉：内容顺序由 mainSheetItems 决定，界面只负责按顺序摆
+        if (showMoreSheet) {
+            MoreBottomSheet(
+                modeState = modeState,
+                debugUnlocked = debugUnlocked,
+                showLabels = showActionLabels,
+                onShowLabelsChange = { enabled -> showActionLabels = enabled },
+                actions = actions,
+                onDismiss = { showMoreSheet = false }
+            )
+        }
     }
 
     /**
-     * 竖屏：一条 [Column] 从上到下 —— 状态区 → 操作区 → 应急区 → 底部入口，整页可滚动。
+     * 竖屏：一条 [Column] 从上到下 —— 三点入口 → 提示条 → 控制台 → 版本号，整页可滚动。
      *
-     * [ControlContent] 把「状态 + 开机 + 桌面/桌搭切换 + 设置」画在一块深色卡片里，
+     * [ControlContent] 把「状态 + 开机 + 桌面/桌搭切换」画在一块深色卡片里，
      * 所以这里的阅读顺序就是任务要求的「状态区 → 操作区」。
      */
     @Composable
     private fun PortraitPanel(
         pcState: PcState,
         pcName: String,
-        modeState: ModeState,
+        uiMode: UiMode,
         actions: MainPanelActions,
-        keepAliveTick: Int
+        keepAliveTick: Int,
+        reduceMotion: Boolean,
+        showLabels: Boolean
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                // 左右只留 8dp：5 寸机（360dp 宽）上，ControlContent 里两个并排按钮本身
-                // 已经吃掉 18dp 内边距，外面再留 14dp 会把「桌面 / 桌搭切换」挤成两行。
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.sm),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
         ) {
+            // 三点入口放在第一屏最上面（右上角）：抽屉打开就能看到应急
+            MoreEntryRow(onOpenMore = actions.onOpenMore)
             // 任务 15：白名单没加时，把原因摆在第一屏（读完状态为「已加入」就整条消失）
             KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
             ConnectionErrorBanner(state = pcState)
-            ControlPanel(pcState = pcState, pcName = pcName, actions = actions)
-            EmergencyCard(modeState = modeState, onEmergency = actions.onEmergency)
-            BottomEntries(actions = actions)
+            ControlPanel(
+                pcState = pcState,
+                pcName = pcName,
+                uiMode = uiMode,
+                actions = actions,
+                reduceMotion = reduceMotion,
+                showLabels = showLabels
+            )
             VersionFooter(onVersionTap = actions.onVersionTap)
         }
     }
@@ -354,32 +449,41 @@ class MainActivity : ComponentActivity() {
     /**
      * 横屏：左右分栏。
      *
-     * 左侧放状态 + 操作（[ControlContent]），右侧放应急 + 入口。
-     * 左侧给 1.5 份宽度、右侧 1 份：左边有两个并排按钮，宽度不够时中文会被挤成两行。
+     * 左侧放状态 + 操作（[ControlContent]），右侧放三点入口 + 提示条 + 版本号。
+     * 左侧给 1.5 份宽度、右侧 1 份：左边有三个并排的图标按钮，宽度不够时中文标签会被挤成两行。
      * 两列各自 verticalScroll，高度不够时在各自列里滚动，不会互相挤压。
      */
     @Composable
     private fun LandscapePanel(
         pcState: PcState,
         pcName: String,
-        modeState: ModeState,
+        uiMode: UiMode,
         actions: MainPanelActions,
-        keepAliveTick: Int
+        keepAliveTick: Int,
+        reduceMotion: Boolean,
+        showLabels: Boolean
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.sm),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
         ) {
             Column(
                 modifier = Modifier
                     .weight(1.5f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
             ) {
-                ControlPanel(pcState = pcState, pcName = pcName, actions = actions)
+                ControlPanel(
+                    pcState = pcState,
+                    pcName = pcName,
+                    uiMode = uiMode,
+                    actions = actions,
+                    reduceMotion = reduceMotion,
+                    showLabels = showLabels
+                )
             }
 
             Column(
@@ -387,15 +491,13 @@ class MainActivity : ComponentActivity() {
                     .weight(1f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
             ) {
-                // 横屏可用高度只有 ~350dp，ControlContent 已经占掉 ~300dp。
-                // 错误原因放到右侧这一列：左侧不会因为多一行而被挤出屏幕，
-                // 右侧本来就有富余高度，四态文字仍然只在 ControlContent 里出现一次。
+                // 横屏可用高度只有 ~350dp，ControlContent 已经占掉大部分。
+                // 三点入口放右上角这一列的最上面，保证首屏可见。
+                MoreEntryRow(onOpenMore = actions.onOpenMore)
                 KeepAliveBanner(tick = keepAliveTick, onOpenSettings = actions.onOpenSettings)
                 ConnectionErrorBanner(state = pcState)
-                EmergencyCard(modeState = modeState, onEmergency = actions.onEmergency)
-                BottomEntries(actions = actions)
                 VersionFooter(onVersionTap = actions.onVersionTap)
             }
         }
@@ -406,20 +508,92 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     /**
+     * 主面板背景（任务 22）。
+     *
+     * - 有图（appearance.mainBackgroundUri 不为空）：先铺一张 [Image]（Crop，铺满），
+     *   再压一层「页面底色 × scrimPercent」的蒙层，保证文字对比度不被背景图破坏；
+     * - 无图 / 读图失败：只铺令牌里的页面底色，和 v0.6 的观感一致。
+     *
+     * 为什么不用 AsyncImage：AsyncImage 属于 Coil，本任务**只许改** ui/ 下的四个文件，
+     * 不能往 build.gradle.kts 里加依赖。所以这里用 [Image] + 自己在 IO 线程解码：
+     * 先读尺寸、再按 2 的幂降采样到最长边 [MAX_BACKGROUND_EDGE] 以内，避免大图 OOM。
+     */
+    @Composable
+    private fun PanelBackground(uri: String?, scrimPercent: Int) {
+        val context = LocalContext.current
+        // 页面底色：令牌里的 page（深色近黑 / 浅色冷白），既当无图时的底，也当蒙层色
+        val pageColor = PAGE_BACKGROUND
+        // 只在 uri 变化时重新解码；解码在 Dispatchers.IO，主线程不碰磁盘（StrictMode 红线）
+        val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = uri) {
+            value = if (uri.isNullOrBlank()) {
+                null
+            } else {
+                withContext(Dispatchers.IO) { decodeBackground(context, uri)?.asImageBitmap() }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize().background(pageColor)) {
+            val image = bitmap
+            if (image != null) {
+                Image(
+                    bitmap = image,
+                    // 纯背景图：没有任何信息含义，读屏时跳过
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                // 蒙层：页面底色按 scrimPercent 压上去（0% = 原图，80% = 几乎只剩底色）
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(pageColor.copy(alpha = scrimAlpha(scrimPercent)))
+                )
+            }
+        }
+    }
+
+    /**
+     * 右上角的三点入口（任务 22）。
+     *
+     * 图标本身就是按钮，所以 contentDescription 必须给「更多」——
+     * 读屏软件靠它告诉用户「这里可以打开更多入口」。
+     */
+    @Composable
+    private fun MoreEntryRow(onOpenMore: () -> Unit) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            IconButton(
+                onClick = onOpenMore,
+                modifier = Modifier.size(48.dp)
+            ) {
+                MoreDotsIcon(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    contentDescription = stringResource(R.string.main_more)
+                )
+            }
+        }
+    }
+
+    /**
      * 任务 10 的内容组件，主面板传 compact = false。
      *
-     * 外面只加一层不透明的深色底：ControlContent 自己的背景是 0.75 不透明度的黑色，
-     * 直接放在浅色页面上会透成灰。这一层不复制任何布局，只是给它一个「黑色底」。
+     * 外面只加一层不透明的深色底：ControlContent 自己的背景是 0.75 不透明度的面板底，
+     * 直接放在浅色页面上会透成灰。这一层不复制任何布局，只是给它一个「不透明底」。
      */
     @Composable
     private fun ControlPanel(
         pcState: PcState,
         pcName: String,
-        actions: MainPanelActions
+        uiMode: UiMode,
+        actions: MainPanelActions,
+        reduceMotion: Boolean,
+        showLabels: Boolean
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(Tokens.Radius.lg),
             color = CONTROL_CONTENT_BASE
         ) {
             ControlContent(
@@ -428,10 +602,301 @@ class MainActivity : ComponentActivity() {
                 onWake = actions.onWake,
                 compact = false,
                 onEnterDesktop = actions.onEnterDesktop,
-                onEnterDesk = actions.onEnterDesk
+                onEnterDesk = actions.onEnterDesk,
+                // 任务 22：「减少动效」打开时，按下缩放与状态色过渡时长按令牌降为 0
+                reduceMotion = reduceMotion,
+                // 标签开关（抽屉底部可切）；模式用来给「桌面 / 桌搭」按钮加填充高亮
+                showLabels = showLabels,
+                uiMode = uiMode
             )
         }
     }
+
+    // ------------------------------------------------------------------
+    // 三点抽屉（任务 22）
+    // ------------------------------------------------------------------
+
+    /**
+     * 底部抽屉：顺序固定为 ① 应急 ② 设置 ③ 日志 ④ Debug（仅解锁后可见）。
+     *
+     * 两个关键点：
+     * 1. **应急在最上面、打开即可见**：所以内容直接从应急开始，上面不放标题栏 / 拖拽条；
+     *    [skipPartiallyExpanded] 保证抽屉一打开就是全展开，不会被「半展开」截掉应急；
+     * 2. **应急动作复用现有逻辑**：只调 [MainPanelActions.onEmergency]（内部是
+     *    [ModeController.emergencyUnsuspend]），这里不重写任何冻结 / 解冻编排。
+     */
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun MoreBottomSheet(
+        modeState: ModeState,
+        debugUnlocked: Boolean,
+        showLabels: Boolean,
+        onShowLabelsChange: (Boolean) -> Unit,
+        actions: MainPanelActions,
+        onDismiss: () -> Unit
+    ) {
+        val scope = rememberCoroutineScope()
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        // 先收起抽屉再跳转：避免「新页面已经打开、抽屉还挂在上面」
+        val closeThen: (() -> Unit) -> Unit = { block ->
+            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                onDismiss()
+                block()
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            // 去掉顶部拖拽条：它会把「应急」往下挤一截，且不是本任务要的视觉
+            dragHandle = null
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Tokens.Space.xl, vertical = Tokens.Space.lg),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.md)
+            ) {
+                mainSheetItems(debugUnlocked).forEach { item ->
+                    when (item) {
+                        MainSheetItem.EMERGENCY -> {
+                            EmergencySheetSection(modeState = modeState, onEmergency = actions.onEmergency)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+
+                        MainSheetItem.SETTINGS -> SheetEntry(
+                            title = stringResource(R.string.control_settings),
+                            subtitle = stringResource(R.string.main_sheet_subtitle_settings),
+                            onClick = { closeThen(actions.onOpenSettings) }
+                        ) { tint ->
+                            SettingsIcon(color = tint, contentDescription = null)
+                        }
+
+                        MainSheetItem.LOGS -> SheetEntry(
+                            title = stringResource(R.string.main_entry_logs),
+                            subtitle = stringResource(R.string.main_sheet_subtitle_logs),
+                            onClick = { closeThen(actions.onOpenLogs) }
+                        ) { tint ->
+                            LogIcon(color = tint, contentDescription = null)
+                        }
+
+                        MainSheetItem.DEBUG -> SheetEntry(
+                            title = stringResource(R.string.main_sheet_debug),
+                            subtitle = stringResource(R.string.main_sheet_subtitle_debug),
+                            onClick = { closeThen(actions.onOpenDebug) }
+                        ) { tint ->
+                            LogIcon(color = tint, contentDescription = null)
+                        }
+                    }
+                }
+
+                // 显示开关放在四个入口之后：任务 22 要求的 ①应急 ②设置 ③日志 ④Debug 顺序不变，
+                // 这一行只是「按钮要不要带短标签」的显示偏好（使用者拍板做成可切换）。
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ShowLabelsRow(checked = showLabels, onCheckedChange = onShowLabelsChange)
+            }
+        }
+    }
+
+    /**
+     * 「按钮显示文字标签」开关。
+     *
+     * 用 [toggleable] 把整行做成一个 switch 语义节点（读屏会念「按钮显示文字标签，开关」），
+     * 里面的 [Switch] 只负责画，不再自己处理点击（onCheckedChange = null），避免出现两个可点区域。
+     */
+    @Composable
+    private fun ShowLabelsRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Tokens.Radius.md))
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange
+                )
+                .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)
+            ) {
+                Text(
+                    text = stringResource(R.string.main_sheet_labels_title),
+                    fontSize = Tokens.Font.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.main_sheet_labels_note),
+                    fontSize = Tokens.Font.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = checked, onCheckedChange = null)
+        }
+    }
+
+    /**
+     * 抽屉最上面的应急区：红色标题 + 红色按钮 + 一行说明 +（有操作时）逐包结果。
+     *
+     * 「全部解冻（应急）」是安全绳（台账第 32 / 49 条）：
+     * - **任何状态都可点**：不随 busy 变灰，正在冻结时也能点；
+     * - 点下去只调 [MainPanelActions.onEmergency]，由状态机先打断当前动作、清 auto/manual，再无条件解冻。
+     */
+    @Composable
+    private fun EmergencySheetSection(modeState: ModeState, onEmergency: () -> Unit) {
+        val onDanger = LocalTokens.current.onDanger
+        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.main_emergency_title),
+                    fontSize = Tokens.Font.title,
+                    fontWeight = FontWeight.Bold,
+                    color = EMERGENCY_TEXT
+                )
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                Text(
+                    text = stringResource(R.string.main_emergency_mode, uiModeLabel(modeState.uiMode)),
+                    modifier = Modifier.weight(1f),
+                    fontSize = Tokens.Font.caption,
+                    color = MUTED_TEXT,
+                    textAlign = TextAlign.End
+                )
+            }
+
+            Button(
+                onClick = onEmergency,
+                // 硬性要求：任何状态都可点，包括状态机 busy 的时候
+                enabled = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EMERGENCY_BUTTON,
+                    // 字色跟着错误填充走：深色下深字配亮红、浅色下白字配深红，两边都 ≥6.4:1
+                    contentColor = onDanger
+                )
+            ) {
+                EmergencyIcon(color = onDanger, contentDescription = null, visualSize = 20.dp)
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                Text(
+                    text = stringResource(R.string.freeze_emergency),
+                    fontSize = Tokens.Font.bodyLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.main_emergency_note),
+                fontSize = Tokens.Font.caption,
+                color = MUTED_TEXT
+            )
+
+            // 结果区：第一次打开时还没有操作，就整块不显示，避免白白占掉空间
+            if (modeState.busy || modeState.steps.isNotEmpty() || modeState.lastEvent != null) {
+                Text(
+                    text = stringResource(
+                        if (isEmergencyResult(modeState.lastEvent)) {
+                            R.string.main_result_title_emergency
+                        } else {
+                            R.string.main_result_title_last
+                        }
+                    ),
+                    fontSize = Tokens.Font.body,
+                    fontWeight = FontWeight.Bold,
+                    color = MUTED_TEXT
+                )
+
+                if (modeState.busy) {
+                    Text(
+                        text = stringResource(R.string.main_emergency_running),
+                        fontSize = Tokens.Font.caption,
+                        color = EMERGENCY_TEXT
+                    )
+                } else {
+                    modeState.message?.let { line ->
+                        Text(
+                            text = line,
+                            fontSize = Tokens.Font.caption,
+                            color = MUTED_TEXT
+                        )
+                    }
+                    if (modeState.steps.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.main_result_empty),
+                            fontSize = Tokens.Font.caption,
+                            color = MUTED_TEXT
+                        )
+                    } else {
+                        modeState.steps.forEach { step ->
+                            ModeStepRow(step = step)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 抽屉里的一行入口：左边图标、中间标题 + 说明、右边「›」。
+     *
+     * 右边的「›」是把 [BackIcon] 转 180° 复用的（不额外再画一个图标）；
+     * 它是纯装饰，所以 contentDescription 显式传 null —— 这一行的无障碍名称由标题文字承担。
+     */
+    @Composable
+    private fun SheetEntry(
+        title: String,
+        subtitle: String,
+        onClick: () -> Unit,
+        icon: @Composable (Color) -> Unit
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Tokens.Radius.md))
+                .clickable(onClick = onClick)
+                .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                icon(MaterialTheme.colorScheme.primary)
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = Tokens.Font.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = Tokens.Font.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            BackIcon(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentDescription = null,
+                visualSize = 16.dp,
+                modifier = Modifier.rotate(180f)
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 顶部提示条（保活 / 连接错误）
+    // ------------------------------------------------------------------
 
     /**
      * 保活提示条（任务 15：主面板**只**加这一条，不改别的布局）。
@@ -455,12 +920,12 @@ class MainActivity : ComponentActivity() {
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(Tokens.Radius.md),
             color = KEEP_ALIVE_BACKGROUND,
             border = BorderStroke(1.dp, KEEP_ALIVE_BORDER)
         ) {
             Row(
-                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.padding(start = Tokens.Space.lg, end = Tokens.Space.sm, top = Tokens.Space.xs, bottom = Tokens.Space.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -480,7 +945,7 @@ class MainActivity : ComponentActivity() {
      * 「错误」状态下的一行原因（任务要求：错误时下面一行给原因）。
      *
      * 为什么放在 ControlContent 上面而不是里面：ControlContent 的签名里没有「原因」这个入参，
-     * 而本任务的硬性要求是**不许改它的内部实现**。所以原因做成状态区上面的一条独立横幅，
+     * 而共用组件的硬性要求是**只显示四态文字**。所以原因做成状态区上面的一条独立横幅，
      * 四态文字仍然只有 ControlContent 那一份（共用 connection_state_* 文案），不复制状态布局。
      */
     @Composable
@@ -488,131 +953,17 @@ class MainActivity : ComponentActivity() {
         val error = state as? PcState.Error ?: return
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(Tokens.Radius.md),
             color = ERROR_BACKGROUND,
             border = BorderStroke(1.dp, ERROR_BORDER)
         ) {
             Text(
                 text = stringResource(R.string.main_error_reason, connectionReason(error.reason)),
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = Tokens.Space.lg, vertical = Tokens.Space.md),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = ERROR_TEXT
             )
-        }
-    }
-
-    /**
-     * 应急区：红色「全部解冻（应急）」+ 当前模式 + 逐包结果。
-     *
-     * 这是整个 App 的安全绳，规矩（台账第 32 / 49 条）：
-     * - **任何状态都可点**：不随 busy 变灰，正在冻结时也能点；
-     * - 点了就调 [ModeController.emergencyUnsuspend]，它先打断当前动作、清掉 auto/manual，
-     *   再无条件解冻；界面这里不做任何判断。
-     */
-    @Composable
-    private fun EmergencyCard(modeState: ModeState, onEmergency: () -> Unit) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = EMERGENCY_BACKGROUND),
-            border = BorderStroke(1.dp, EMERGENCY_BORDER)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.main_emergency_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = EMERGENCY_TEXT
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.main_emergency_mode, uiModeLabel(modeState.uiMode)),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MUTED_TEXT,
-                        textAlign = TextAlign.End
-                    )
-                }
-
-                Button(
-                    onClick = onEmergency,
-                    // 硬性要求：任何状态都可点，包括状态机 busy 的时候
-                    enabled = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EMERGENCY_BUTTON,
-                        // 字色跟着错误填充走：深色下深字配亮红、浅色下白字配深红，两边都 ≥6.4:1
-                        contentColor = LocalTokens.current.onDanger
-                    )
-                ) {
-                    Text(
-                        text = stringResource(R.string.freeze_emergency),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.main_emergency_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = EMERGENCY_TEXT
-                )
-
-                // 结果区：第一次打开时还没有操作，就整块不显示，避免白白占掉一屏高度
-                if (modeState.busy || modeState.steps.isNotEmpty() || modeState.lastEvent != null) {
-                    Text(
-                        text = stringResource(
-                            if (isEmergencyResult(modeState.lastEvent)) {
-                                R.string.main_result_title_emergency
-                            } else {
-                                R.string.main_result_title_last
-                            }
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MUTED_TEXT
-                    )
-
-                    if (modeState.busy) {
-                        Text(
-                            text = stringResource(R.string.main_emergency_running),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = EMERGENCY_TEXT
-                        )
-                    } else {
-                        modeState.message?.let { line ->
-                            Text(
-                                text = line,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MUTED_TEXT
-                            )
-                        }
-                        if (modeState.steps.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.main_result_empty),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MUTED_TEXT
-                            )
-                        } else {
-                            modeState.steps.forEach { step ->
-                                ModeStepRow(step = step)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -666,55 +1017,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 底部入口：设置 / 日志。两个都是任务 12 的事，这里只给中文占位提示。 */
-    @Composable
-    private fun BottomEntries(actions: MainPanelActions) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = actions.onOpenSettings,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.control_settings),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-            OutlinedButton(
-                onClick = actions.onOpenLogs,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.main_entry_logs),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-    }
-
     /**
      * 底部版本号。
      *
      * 版本取自 [BuildConfig.VERSION_NAME]（编译期常量），不走 PackageManager，
-     * 所以不会在组合阶段产生磁盘读；debug 构建里它还保留任务 09 的「连点 5 次」隐藏手势。
+     * 所以不会在组合阶段产生磁盘读。
+     *
+     * **两个连点手势（台账 66B）**：
+     * - debug 构建连点 5 次 → 跑悬浮窗泄漏自检（任务 09）；
+     * - 连点 7 次 → 解锁开发者选项（任务 12 的 Debug 分组与任务 22 抽屉里的 Debug 入口）。
+     * 判定顺序固定在 [versionTapAction] 里：先判 7 次解锁，再判 5 次自检、最后给提示；
+     * 连点 7 下的过程中两件事都会发生，但顺序固定、不会互相覆盖。
      */
     @Composable
-    private fun VersionFooter(onVersionTap: (() -> Unit)?) {
-        val tap = onVersionTap
+    private fun VersionFooter(onVersionTap: () -> Unit) {
         Text(
             text = stringResource(R.string.main_version_footer, BuildConfig.VERSION_NAME),
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (tap != null) Modifier.clickable { tap() } else Modifier)
-                .padding(vertical = 4.dp),
+                .clickable { onVersionTap() }
+                .padding(vertical = Tokens.Space.xs),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -762,19 +1084,24 @@ class MainActivity : ComponentActivity() {
         var isForeground: Boolean = false
             private set
 
-        /** 任务 09 隐藏手势：连点版本号多少次触发悬浮窗泄漏自检。 */
-        private const val VERSION_TAP_TARGET = 5
-
-        /** 任务 09 隐藏手势：两次点击的最大间隔（毫秒），超过就重新计数。 */
-        private const val VERSION_TAP_WINDOW_MS = 3_000L
     }
 }
+
+/**
+ * 背景图解码后的最长边上限（像素）。
+ *
+ * 1920 已经远超过手机屏幕宽度，再大只会白占内存；
+ * 按 2 的幂降采样（inSampleSize）是 BitmapFactory 唯一不额外分配中间图的方式。
+ */
+private const val MAX_BACKGROUND_EDGE = 1920
+
+/** 背景图读盘 / 解码的日志 tag（与页面共用 MainActivity，方便 logcat 一条命令过滤）。 */
+private const val BACKGROUND_TAG = "MainActivity"
 
 /**
  * 主面板上的点击回调集合。
  *
  * 单独打包是为了让竖屏 / 横屏两个排版函数用同一份回调，不会一边改了另一边忘改。
- * [onVersionTap] 为 null 表示 release 构建，版本号不可点。
  */
 private data class MainPanelActions(
     val onWake: () -> Unit,
@@ -782,16 +1109,60 @@ private data class MainPanelActions(
     val onEnterDesk: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onOpenLogs: () -> Unit,
+    val onOpenDebug: () -> Unit,
     val onEmergency: () -> Unit,
-    val onVersionTap: (() -> Unit)?
+    val onOpenMore: () -> Unit,
+    val onVersionTap: () -> Unit
 )
+
+/**
+ * 读取主面板背景图（任务 22）。
+ *
+ * 两遍解码：
+ * 1. 第一遍 inJustDecodeBounds 只量宽高，不分配像素内存；
+ * 2. 第二遍按 2 的幂降采样，把最长边压到 [MAX_BACKGROUND_EDGE] 以内。
+ *
+ * 任何异常（URI 权限被回收、文件被删、图片损坏）都只是返回 null：
+ * 界面退回纯令牌底色，不崩、不弹窗。
+ *
+ * @return 解码好的 Bitmap；读不出来返回 null
+ */
+private fun decodeBackground(context: Context, uri: String): Bitmap? {
+    return try {
+        val parsed = Uri.parse(uri)
+        val resolver = context.contentResolver
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(parsed)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            Log.w(BACKGROUND_TAG, "主面板背景图读不出尺寸（URI 可能已失效）：$uri")
+            return null
+        }
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > MAX_BACKGROUND_EDGE ||
+            bounds.outHeight / sampleSize > MAX_BACKGROUND_EDGE
+        ) {
+            sampleSize *= 2
+        }
+
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        resolver.openInputStream(parsed)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, options)
+        }
+    } catch (e: Exception) {
+        Log.w(BACKGROUND_TAG, "主面板背景图读取失败，改用令牌底色。原因：${e.message}")
+        null
+    }
+}
 
 /*
  * 主面板的颜色常量（任务 18 起）：全部改成令牌引用，深/浅两套各自取自己的值。
  *
  * 写法说明：这些是 @Composable 属性的 getter，取值发生在组合期间，
  * 所以同一份代码在深色下取 Tokens.Dark、在浅色下取 Tokens.Light，不需要传参。
- * 常量名保持不变，调用点（下面 300 多行）一个都没改 —— 布局与文案零改动。
  */
 
 /** 页面底色：主文压上去 深 18.08:1 / 浅 15.64:1。 */
@@ -812,31 +1183,13 @@ private val CONTROL_CONTENT_BASE: Color
     @ReadOnlyComposable
     get() = Tokens.Panel.opaqueBackground
 
-/**
- * 应急卡：底用「面」，边 / 字 / 按钮用错误色。
- *
- * 为什么底不用 dangerSoft 而用 surface：结果列表里要同时出现成功色与错误色的小字，
- * 而浅色下成功色压在 dangerSoft 上只有 4.16:1（低于正文 4.5），压在面上是 4.80:1。
- * 红身份由红边 + 红标题 + 红按钮承担，观感仍是「应急」。
- */
-private val EMERGENCY_BACKGROUND: Color
-    @Composable
-    @ReadOnlyComposable
-    get() = LocalTokens.current.surface
-
-/** 应急卡边线：错误色，深 6.89:1 / 浅 6.29:1（对各自的面对比度）。 */
-private val EMERGENCY_BORDER: Color
-    @Composable
-    @ReadOnlyComposable
-    get() = LocalTokens.current.danger
-
 /** 应急按钮底：错误色的填充（深色下是亮红、浅色下是深红），字色配 onDanger。 */
 private val EMERGENCY_BUTTON: Color
     @Composable
     @ReadOnlyComposable
     get() = LocalTokens.current.danger
 
-/** 应急卡的红字 / 红标题：深 6.89:1 / 浅 6.29:1。 */
+/** 应急区的红标题 / 「正在解冻」提示：深 6.89:1 / 浅 6.29:1（对各自的面对比度）。 */
 private val EMERGENCY_TEXT: Color
     @Composable
     @ReadOnlyComposable
@@ -875,7 +1228,7 @@ private val KEEP_ALIVE_TEXT: Color
 /**
  * 成功绿、失败红、次要灰。
  *
- * 逐包结果列表在应急卡里，压在「面」上：成功 深 10.64:1 / 浅 4.80:1，错误 深 6.89:1 / 浅 6.29:1。
+ * 逐包结果列表在抽屉的应急区里，压在「面」上：成功 深 10.64:1 / 浅 4.80:1，错误 深 6.89:1 / 浅 6.29:1。
  */
 private val SUCCESS_TEXT: Color
     @Composable
