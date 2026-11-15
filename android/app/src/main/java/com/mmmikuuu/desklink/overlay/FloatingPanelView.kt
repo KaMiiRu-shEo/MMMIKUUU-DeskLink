@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -195,52 +196,67 @@ class FloatingPanelView(
                 // 面板比窗口矮时居中，看起来像一张浮起来的卡片
                 contentAlignment = Alignment.Center
             ) {
-                // 任务 24：容器背景（图片 + 蒙层 / 令牌半透明底）铺满整个窗口，
-                // 内容层 ControlContent 原样叠在上面；背景层不参与任何手势。
+                // 任务 24：有图时在卡片后面铺「图片 + 蒙层」，铺满整个窗口；
+                // 无图时这一层什么都不画，可见面板底由 ControlContent 自己的 0.75 令牌底负责，
+                // 避免双层 0.75 叠成约 0.94 把 Live2D 遮掉。背景层不参与任何手势。
                 PanelBackground(
                     imageUri = settings.appearance.panelBackgroundUri,
                     scrimPercent = settings.appearance.scrimPercent,
                     portrait = portrait,
                     modifier = Modifier.fillMaxSize()
                 )
-                ControlContent(
-                    state = state,
-                    pcName = pcName,
-                    onWake = {
-                        // 任务 06 的唤醒链路：界面只投事件，发包 / 轮询 / 成功后进哪个模式全在状态机里。
-                        // 任务 13：先弹过渡页（记下点击前的会话号），再投事件；最后收起悬浮面板。
-                        TransitionOverlay.showForWake(ctx)
-                        ModeController.get(ctx).dispatch(ModeEvent.WakeClicked)
-                        requestClose("点「开机」")
-                    },
-                    onToggleMode = {
-                        // 悬浮面板保留「一个键切换两个模式」：用电脑时手边只有这一块
-                        ModeController.get(ctx).dispatch(ModeEvent.ToggleManualFreeze)
-                        requestClose("点「桌面 / 桌搭切换」")
-                    },
-                    onOpenMainPanel = {
-                        // 回控制台 = 把手机恢复正常：先冻结桌搭应用，再拉起主面板
-                        // （状态机里是 ReturnToConsole：冻结 + 切面板模式，但不按 Home）
-                        ModeController.get(ctx).dispatch(ModeEvent.ReturnToConsole)
-                        val started = runCatching {
-                            ctx.startActivity(
-                                Intent(ctx, MainActivity::class.java).addFlags(
-                                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                // 圆角与描边贴着「内容卡片」走：ControlContent 自己已画 0.75 的令牌底，
+                // 容器若再铺一层同样的 0.75，两层会叠成约 0.94，把底下的 Live2D 遮掉。
+                // 所以无图时由这一层只负责描边，不再加底色；有图时图片在它下面透出。
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Tokens.Radius.lg))
+                        .border(
+                            width = 1.dp,
+                            color = Tokens.Dark.line,
+                            shape = RoundedCornerShape(Tokens.Radius.lg)
+                        )
+                ) {
+                    ControlContent(
+                        state = state,
+                        pcName = pcName,
+                        onWake = {
+                            // 任务 06 的唤醒链路：界面只投事件，发包 / 轮询 / 成功后进哪个模式全在状态机里。
+                            // 任务 13：先弹过渡页（记下点击前的会话号），再投事件；最后收起悬浮面板。
+                            TransitionOverlay.showForWake(ctx)
+                            ModeController.get(ctx).dispatch(ModeEvent.WakeClicked)
+                            requestClose("点「开机」")
+                        },
+                        onToggleMode = {
+                            // 悬浮面板保留「一个键切换两个模式」：用电脑时手边只有这一块
+                            ModeController.get(ctx).dispatch(ModeEvent.ToggleManualFreeze)
+                            requestClose("点「桌面 / 桌搭切换」")
+                        },
+                        onOpenMainPanel = {
+                            // 回控制台 = 把手机恢复正常：先冻结桌搭应用，再拉起主面板
+                            // （状态机里是 ReturnToConsole：冻结 + 切面板模式，但不按 Home）
+                            ModeController.get(ctx).dispatch(ModeEvent.ReturnToConsole)
+                            val started = runCatching {
+                                ctx.startActivity(
+                                    Intent(ctx, MainActivity::class.java).addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    )
                                 )
-                            )
-                        }.isSuccess
-                        if (started) {
-                            Log.i(TAG, "回到主面板：已发出启动 MainActivity 的请求")
-                        } else {
-                            Log.e(TAG, "回到主面板失败：startActivity 抛异常（可能被后台启动限制拦截）")
-                            Toast.makeText(ctx, R.string.control_return_main_failed, Toast.LENGTH_SHORT).show()
-                        }
-                        requestClose("点「回到主面板」")
-                    },
-                    compact = true
-                )
+                            }.isSuccess
+                            if (started) {
+                                Log.i(TAG, "回到主面板：已发出启动 MainActivity 的请求")
+                            } else {
+                                Log.e(TAG, "回到主面板失败：startActivity 抛异常（可能被后台启动限制拦截）")
+                                Toast.makeText(ctx, R.string.control_return_main_failed, Toast.LENGTH_SHORT).show()
+                            }
+                            requestClose("点「回到主面板」")
+                        },
+                        compact = true
+                    )
+                }
             }
         }
 
@@ -374,18 +390,20 @@ class FloatingPanelView(
 /**
  * 悬浮面板容器背景（任务 24）。
  *
- * 三种情况，按优先级：
+ * 只画「背景图 + 蒙层」，不画底色、不画描边：
  * 1. `appearance.panelBackgroundUri` 有图 → 显示图片（铺满、裁剪）+ 一层按 `scrimPercent` 调深的蒙层；
- * 2. 有图但读不到（URI 失效 / 权限被回收）→ 自动退回第 3 种，绝不崩、也绝不发起权限申请；
- * 3. 无图 → 令牌 [Tokens.Panel.overlayBackground] 的 75% 半透明底。
+ * 2. 有图但读不到（URI 失效 / 权限被回收）→ 什么都不画，露出下面 ControlContent 的令牌底；
+ * 3. 无图 → 同样什么都不画，可见面板底就是 ControlContent 自己的
+ *    [Tokens.Panel.overlayBackground]（0.75）。
+ *
+ * **为什么无图时不在这里铺一层 0.75**：ControlContent 已经画了同一张 0.75 的令牌底，
+ * 容器再垫一层会叠成 `1 - 0.25 × 0.25 = 0.9375`，底下的 Live2D 就基本看不见了（硬性要求 4）。
+ * 这一层只负责「有图时把图放在卡片后面」，圆角与描边由外面那个贴着内容卡片的 Box 负责。
  *
  * **为什么图片层整体只有 0.75 的 alpha**：面板底下是 Live2D / 桌面，硬性要求是「不许全实心」。
- * 0.75 直接取自令牌 [Tokens.Panel.overlayBackground].alpha，与原先的面板不透明度语义完全一致；
- * 蒙层画在 0.75 这一层内部，所以无论蒙层多深，**背景这一层**对下层的遮挡上限仍是 0.75。
- * 内容卡片自己那层 75% 底由 ControlContent 负责（任务 22 组，本任务不改），
- * 本任务只保证「没有图时不额外叠底」，避免两层 0.75 叠成 0.94。
+ * 0.75 直接取自令牌 [Tokens.Panel.overlayBackground].alpha，与原先的面板不透明度语义一致；
+ * 蒙层画在 0.75 这一层内部，所以图片这一层对下层的遮挡上限仍是 0.75。
  *
- * 圆角与描边按 DESIGN.md：面板走 [Tokens.Radius.lg]（16dp），边界走 1dp [Tokens.Dark.line]。
  * 本层只负责「画画」，不挂任何 pointerInput，拖动 / 点击 / 自动收起计时都不受影响。
  *
  * @param imageUri 已持久化的 SAF URI 字符串；null 或空白表示不设图
@@ -427,17 +445,10 @@ private fun PanelBackground(
     val bitmap = decoded
     Box(
         modifier = modifier
+            // 只负责「图片 + 蒙层」；圆角裁剪保证图片的四角不越出卡片轮廓。
+            // 底色与描边不在这里画：无图时 ControlContent 自己那层 0.75 令牌底就是面板底，
+            // 容器再铺一层会叠成约 0.94，把底下的 Live2D 遮掉（硬性要求 4）。
             .clip(shape)
-            // 只在「没有图」时铺令牌半透明底：有图时不能再垫一层，否则两层 0.75 叠成 0.94，
-            // 就把底下的 Live2D 遮掉了（硬性要求 4）
-            .then(
-                if (bitmap == null) {
-                    Modifier.background(Tokens.Panel.overlayBackground)
-                } else {
-                    Modifier
-                }
-            )
-            .border(width = 1.dp, color = Tokens.Dark.line, shape = shape)
     ) {
         if (bitmap != null) {
             Box(
