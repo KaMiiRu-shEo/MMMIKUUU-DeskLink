@@ -3,6 +3,7 @@ package com.mmmikuuu.desklink.ui
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,13 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,7 +34,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
@@ -50,10 +47,12 @@ import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
+import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.Tokens
 
 /**
- * Debug 只读面板（任务书 §17.4，任务 14）。
+ * Debug 只读面板（任务书 §17.4，任务 14；任务 23 换新视觉并接入主题）。
  *
  * 本页只做三块，**不多做一件事**：
  * 1. 状态区：7 个只读字段（UiMode / PcState / shouldFreeze / manualFreeze / autoFreeze /
@@ -77,17 +76,18 @@ class DebugActivity : ComponentActivity() {
         val store = SettingsStore.get(this)
 
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
-                // 首次进入补一次读盘；读完 settings 会触发重组
-                LaunchedEffect(Unit) {
-                    if (!store.hasLoadedFromDisk) {
-                        store.load()
-                    }
+            // 首次进入补一次读盘；读完 settings 会触发重组
+            LaunchedEffect(Unit) {
+                if (!store.hasLoadedFromDisk) {
+                    store.load()
                 }
+            }
 
-                val settings by store.settings.collectAsState()
-                val debugEnabled = settings.debug.enabled
+            val settings by store.settings.collectAsState()
+            val debugEnabled = settings.debug.enabled
 
+            // 任务 23：Debug 页也跟随外观主题；深色下事件类型色从 LocalTokens 取
+            DeskLinkTheme(mode = themeModeOf(settings.appearance.themeMode)) {
                 // 总开关变化时同步总线：开启则 start，关闭则 stop + 清空
                 LaunchedEffect(debugEnabled) {
                     DebugSession.sync(debugEnabled)
@@ -132,16 +132,22 @@ class DebugActivity : ComponentActivity() {
             }
         }
 
-        Surface(modifier = Modifier.fillMaxSize(), color = PAGE_BG) {
+        val t = LocalTokens.current
+        Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
             Column(modifier = Modifier.fillMaxSize()) {
-                ScreenTopBar(title = "Debug 面板", onBack = { finish() })
+                ListTopBar(title = "Debug 面板", onBack = { finish() })
 
                 if (!debugEnabled) {
-                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        InlineBanner(
+                    Box(
+                        modifier = Modifier.padding(
+                            horizontal = Tokens.Space.xl,
+                            vertical = Tokens.Space.sm
+                        )
+                    ) {
+                        ListInlineBanner(
                             text = "Debug 模式未开启：请先到「设置 → 开发者选项」打开「Debug 模式」总开关。关闭状态下事件列表恒为空。",
-                            color = ERROR_RED,
-                            background = Tokens.Legacy.errorBanner
+                            color = t.danger,
+                            background = t.dangerSoft
                         )
                     }
                 }
@@ -150,7 +156,10 @@ class DebugActivity : ComponentActivity() {
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(
+                        horizontal = Tokens.Space.xl,
+                        vertical = Tokens.Space.sm
+                    )
                 ) {
                     item(key = "status_card") {
                         StatusCard(
@@ -180,8 +189,12 @@ class DebugActivity : ComponentActivity() {
                         itemsIndexed(
                             items = visibleEvents,
                             key = { index, event -> event.ts.toString() + "_" + index }
-                        ) { _, event ->
-                            EventRow(event)
+                        ) { index, event ->
+                            EventRow(
+                                event = event,
+                                first = index == 0,
+                                last = index == visibleEvents.lastIndex
+                            )
                         }
                     }
                 }
@@ -211,55 +224,33 @@ class DebugActivity : ComponentActivity() {
         foregroundApp: String?,
         debugEnabled: Boolean
     ) {
-        SectionCard(
+        val t = LocalTokens.current
+        ListSectionCard(
             title = "状态",
             subtitle = if (debugEnabled) "只读" else "Debug 模式未开启"
         ) {
-            StatusRow(label = "界面模式（UiMode）", value = mode)
-            RowDivider()
-            StatusRow(label = "电脑状态（PcState）", value = pcStateText(pcState), valueColor = pcStateColor(pcState))
-            RowDivider()
-            StatusRow(label = "shouldFreeze", value = yesNo(shouldFreeze))
-            RowDivider()
-            StatusRow(label = "manualFreeze", value = yesNo(manualFreeze))
-            RowDivider()
-            StatusRow(label = "autoFreeze", value = yesNo(autoFreeze))
-            RowDivider()
-            StatusRow(
+            ListValueRow(label = "界面模式（UiMode）", value = mode)
+            ListRowDivider()
+            ListValueRow(
+                label = "电脑状态（PcState）",
+                value = pcStateText(pcState),
+                valueColor = pcStateColor(pcState, t)
+            )
+            ListRowDivider()
+            ListValueRow(label = "shouldFreeze", value = yesNo(shouldFreeze))
+            ListRowDivider()
+            ListValueRow(label = "manualFreeze", value = yesNo(manualFreeze))
+            ListRowDivider()
+            ListValueRow(label = "autoFreeze", value = yesNo(autoFreeze))
+            ListRowDivider()
+            ListValueRow(
                 label = "WS 连接状态",
                 value = wsStateText(pcState, lastActiveAt, System.currentTimeMillis())
             )
-            RowDivider()
-            StatusRow(
+            ListRowDivider()
+            ListValueRow(
                 label = "桌搭前台包名",
                 value = foregroundApp?.takeIf { it.isNotBlank() } ?: "未配置"
-            )
-        }
-    }
-
-    /** 一行「标签 + 值」，值靠左对齐，长包名自动省略。 */
-    @Composable
-    private fun StatusRow(label: String, value: String, valueColor: Color = TEXT_MAIN) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier.width(118.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = TEXT_MUTED
-            )
-            Text(
-                text = value,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = valueColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -267,27 +258,32 @@ class DebugActivity : ComponentActivity() {
     /** 事件流标题：条数 + 「倒序」说明。 */
     @Composable
     private fun EventHeader(shown: Int, debugEnabled: Boolean) {
+        val t = LocalTokens.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 2.dp, end = 2.dp, top = 14.dp, bottom = 6.dp),
+                .padding(
+                    start = Tokens.Space.xs,
+                    end = Tokens.Space.xs,
+                    top = Tokens.Space.lg,
+                    bottom = Tokens.Space.sm
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "事件流",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = TEXT_MAIN
+                style = ListGroupTitleStyle,
+                color = t.ink
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(Tokens.Space.sm))
             Text(
                 text = if (debugEnabled) {
                     "最近 " + shown + " 条 · 倒序"
                 } else {
                     "已关闭 · 恒为空"
                 },
-                style = MaterialTheme.typography.labelSmall,
-                color = TEXT_MUTED
+                style = ListCaptionStyle,
+                color = t.inkSecondary
             )
         }
     }
@@ -295,6 +291,7 @@ class DebugActivity : ComponentActivity() {
     /** 没有事件时的空状态：说清「为什么空」以及怎么产生事件。 */
     @Composable
     private fun EmptyEvents(debugEnabled: Boolean) {
+        val t = LocalTokens.current
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -307,8 +304,8 @@ class DebugActivity : ComponentActivity() {
                 } else {
                     "Debug 模式未开启，事件列表恒为空。"
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = TEXT_MUTED,
+                style = ListBodyStyle,
+                color = t.inkSecondary,
                 textAlign = TextAlign.Center
             )
         }
@@ -316,63 +313,89 @@ class DebugActivity : ComponentActivity() {
 
     /** 一条事件：第一行时间 + 类型，第二行摘要（最多两行）。 */
     @Composable
-    private fun EventRow(event: DebugEvent) {
+    private fun EventRow(event: DebugEvent, first: Boolean, last: Boolean) {
+        val t = LocalTokens.current
+        // 首尾项各留 16dp 圆角，中间用直角拼起来，看上去是一张连续的事件卡片
+        val shape = when {
+            first && last -> RoundedCornerShape(Tokens.Radius.lg)
+            first -> RoundedCornerShape(
+                topStart = Tokens.Radius.lg,
+                topEnd = Tokens.Radius.lg
+            )
+            last -> RoundedCornerShape(
+                bottomStart = Tokens.Radius.lg,
+                bottomEnd = Tokens.Radius.lg
+            )
+            else -> RectangleShape
+        }
         // 整个条目必须只有一个根布局：LazyColumn 的一个 item 里直接并排放多个布局会重叠
         Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(color = t.surface, shape = shape) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = Tokens.Space.md,
+                            vertical = Tokens.Space.sm
+                        )
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = formatDebugTimestamp(event.ts),
+                            style = ListCaptionStyle,
+                            color = t.inkSecondary,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                        Text(
+                            text = event.typeLabel(),
+                            style = ListCaptionStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = eventColor(event, t)
+                        )
+                    }
                     Text(
-                        text = formatDebugTimestamp(event.ts),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TEXT_MUTED,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = event.typeLabel(),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = eventColor(event)
+                        text = event.summary(),
+                        style = ListBodyStyle,
+                        color = t.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = event.summary(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TEXT_MAIN,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-            HorizontalDivider(thickness = 1.dp, color = CARD_BORDER)
+            if (!last) {
+                ListRowDivider()
+            }
         }
     }
 
     /** 底部固定两个按钮：「清空事件」「返回」。 */
     @Composable
     private fun BottomBar(canClear: Boolean, onClear: () -> Unit, onBack: () -> Unit) {
-        Surface(color = CARD_BG, shadowElevation = 2.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onClear,
-                    modifier = Modifier.weight(1f),
-                    enabled = canClear
+        val t = LocalTokens.current
+        Surface(color = t.surface) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ListRowDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = Tokens.Space.xl,
+                            vertical = Tokens.Space.md
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.md)
                 ) {
-                    Text(text = "清空事件", fontSize = 14.sp)
-                }
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(text = "返回", fontSize = 14.sp)
+                    ListOutlinedButton(
+                        text = "清空事件",
+                        onClick = onClear,
+                        modifier = Modifier.weight(1f),
+                        enabled = canClear
+                    )
+                    ListPrimaryButton(
+                        text = "返回",
+                        onClick = onBack,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -390,11 +413,11 @@ private fun pcStateText(state: PcState): String = when (state) {
     is PcState.Error -> "错误（" + linkErrorText(state.reason) + "）"
 }
 
-/** PcState 对应的颜色：在线绿、错误红、离线/连接中灰。 */
-private fun pcStateColor(state: PcState): Color = when (state) {
-    PcState.Online -> Tokens.Legacy.online
-    is PcState.Error -> ERROR_RED
-    PcState.Offline, PcState.Connecting -> TEXT_MUTED
+/** PcState 对应的颜色：在线绿、错误红、离线/连接中灰；全部来自当前主题令牌。 */
+private fun pcStateColor(state: PcState, t: Tokens.Palette): Color = when (state) {
+    PcState.Online -> t.success
+    is PcState.Error -> t.danger
+    PcState.Offline, PcState.Connecting -> t.inkSecondary
 }
 
 /**
@@ -431,13 +454,18 @@ private fun linkErrorText(error: LinkError): String = when (error) {
     LinkError.Unknown -> "未知错误"
 }
 
-/** 事件类型对应的颜色，方便快速扫视。 */
-private fun eventColor(event: DebugEvent): Color = when (event) {
-    is DebugEvent.Error -> ERROR_RED
-    is DebugEvent.FreezeAction -> WARN_AMBER
-    is DebugEvent.StateChange -> Tokens.Legacy.stateChange
-    is DebugEvent.WsIn -> Tokens.Legacy.online
-    is DebugEvent.WsOut -> Tokens.Legacy.info
-    is DebugEvent.RootCmd -> Tokens.Legacy.command
-    is DebugEvent.OverlayEvent -> Tokens.Legacy.overlayEvent
+/**
+ * 事件类型对应的颜色，方便快速扫视。
+ *
+ * 七类事件各用一种语义令牌，深色 / 浅色两套主题都保证可读；
+ * 不再使用固定的 Legacy 色（那些是为旧浅色界面定的，深色下发暗）。
+ */
+private fun eventColor(event: DebugEvent, t: Tokens.Palette): Color = when (event) {
+    is DebugEvent.Error -> t.danger
+    is DebugEvent.FreezeAction -> t.warning
+    is DebugEvent.StateChange -> t.accentSecondary
+    is DebugEvent.WsIn -> t.success
+    is DebugEvent.WsOut -> t.accent
+    is DebugEvent.RootCmd -> t.inkTertiary
+    is DebugEvent.OverlayEvent -> t.inkSecondary
 }

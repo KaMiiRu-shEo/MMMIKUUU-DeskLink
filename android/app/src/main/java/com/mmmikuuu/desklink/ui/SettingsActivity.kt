@@ -1,6 +1,5 @@
 package com.mmmikuuu.desklink.ui
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -10,24 +9,44 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,25 +56,34 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
+import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
-import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.service.KeepAlive
+import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
+import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.ThemeMode
+import com.mmmikuuu.desklink.ui.theme.TitleTextStyle
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -64,12 +92,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * 设置页（任务书 §12 / §11.1，任务 12）。
+ * 设置页（任务书 §12 / §11.1，任务 12；任务 23 增加「外观」分组并接入主题）。
  *
  * 这一页只做四件事：
- * 1. 把 §12 的 20 行设置按 8 组摆出来（连接 / 唤醒 / 桌搭 / 联动 / 悬浮窗几何 / 日志 / 预留 / Debug）；
+ * 1. 把 §12 的 20 行设置与任务 23 新增的「外观」6 行按 9 组摆出来
+ *    （连接 / 唤醒 / 桌搭 / 联动 / 悬浮窗几何 / 日志 / 预留 / Debug / 外观）；
+ *    外观放在最底部，是使用者在任务 23 收尾问题里拍板的；
  * 2. 每次改动都经 SettingsForm 校验，合法才交给 SettingsStore.submit（应用级 500ms 防抖落盘）；
  * 3. 校验失败只显示行内红字，不弹 Toast（硬性要求 5）；
  * 4. 底部版本号连点 7 次解锁「Debug 模式」分组（§11.1），解锁前整组不显示。
@@ -97,10 +128,8 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         store = SettingsStore.get(this)
         setContent {
-            // 固定浅色配色：本任务边界里不含深色主题
-            MaterialTheme(colorScheme = lightColorScheme()) {
-                SettingsScreen()
-            }
+            // 任务 23：整页跟随 appearance.themeMode；主题切换只重排这一层，SettingsForm 不丢
+            SettingsScreen()
         }
     }
 
@@ -138,31 +167,38 @@ class SettingsActivity : ComponentActivity() {
         }
 
         val saveState by store.saveState.collectAsState()
+        val stored by store.settings.collectAsState()
 
-        Surface(modifier = Modifier.fillMaxSize(), color = PAGE_BG) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                ScreenTopBar(
-                    title = stringResource(R.string.settings_title),
-                    onBack = { finish() }
-                )
-                val current = form
-                if (current == null) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_loading),
-                            color = TEXT_MUTED
+        // 表单里的主题值优先：它一改就立刻重排，不必等 500ms 防抖落盘
+        val themedSettings = form?.settings ?: stored
+        DeskLinkTheme(mode = themeModeOf(themedSettings.appearance.themeMode)) {
+            val t = LocalTokens.current
+            Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    ListTopBar(
+                        title = stringResource(R.string.settings_title),
+                        onBack = { finish() }
+                    )
+                    val current = form
+                    if (current == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_loading),
+                                style = ListBodyStyle,
+                                color = t.inkSecondary
+                            )
+                        }
+                    } else {
+                        // tick 每变一次（onResume 自增），保活分组就会重新读一次系统状态
+                        SettingsContent(
+                            form = current,
+                            saveState = saveState,
+                            keepAliveTick = keepAliveTick.intValue
                         )
                     }
-                } else {
-                    // tick 每变一次（onResume 自增），保活分组就会重新读一次系统状态
-                    SettingsContent(
-                        form = current,
-                        saveState = saveState,
-                        keepAliveTick = keepAliveTick.intValue
-                    )
                 }
             }
         }
@@ -206,114 +242,140 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
-        // 任务 13：过渡背景图选择器。
+        // 任务 23：三处背景图共用这一个 launcher。
         // 用 StartActivityForResult 而不是 GetContent —— 只有 ACTION_OPEN_DOCUMENT 能长期授权，
         // GET_CONTENT 返回的 URI 重启后就失效（FEASIBILITY.md C-9 / F-21）。
+        // pendingImageSlot 记住「这次是在给哪一处选图」，回调里据此写对应字段。
+        // 转屏会把 Activity 重建：槽位用 rememberSaveable 存名字，回来还知道是给哪一处选的图
+        var pendingImageSlotName by rememberSaveable { mutableStateOf<String?>(null) }
         val imagePickerLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                onTransitionImagePicked(result.data, form)
+            val slot = pendingImageSlotName?.let { name ->
+                AppearanceImageSlot.entries.firstOrNull { it.name == name }
+            }
+            pendingImageSlotName = null
+            if (slot == null) {
+                Log.w(TAG, "收到图片选择结果，但不知道是哪一处背景图；已忽略")
             } else {
-                Log.i(TAG, "用户取消了过渡背景图选择，配置不变")
+                when (val picked = ImagePicker.handleResult(context, result.resultCode, result.data)) {
+                    is ImagePickResult.Picked -> {
+                        val current = form.settings
+                        val nextAppearance = current.appearance.withImage(slot, picked.uri)
+                        // 过渡页旧字段继续镜像一份：任务 24 之前 TransitionOverlay 仍读 transition.imageUri
+                        val nextTransition = if (slot == AppearanceImageSlot.TRANSITION) {
+                            current.transition.copy(imageUri = picked.uri)
+                        } else {
+                            current.transition
+                        }
+                        form.commit(
+                            current.copy(
+                                appearance = nextAppearance,
+                                transition = nextTransition
+                            )
+                        )
+                        Log.i(TAG, "已保存背景图（$slot）：$picked")
+                    }
+
+                    is ImagePickResult.Failed -> ImagePicker.notifyFailure(context, picked.message)
+
+                    ImagePickResult.Cancelled -> Log.i(TAG, "用户取消了背景图选择，配置不变")
+                }
+            }
+        }
+
+        /** 点「选择图片」：记住槽位后再拉起系统相册；拉不起来就把槽位清掉。 */
+        fun pickImage(slot: AppearanceImageSlot) {
+            pendingImageSlotName = slot.name
+            if (!ImagePicker.launch(context, imagePickerLauncher)) {
+                pendingImageSlotName = null
             }
         }
 
         // 大屏/横屏上限宽 760dp 并居中：否则一行说明会被拉到 3000px，读起来很累，
         // 小屏（360dp）不受影响，仍然铺满可用宽度。
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            ConnectionSection(form)
-            WakeSection(form)
-            DeskSection(
-                form = form,
-                labels = labels,
-                onPickForeground = {
-                    pickerLauncher.launch(
-                        AppPickerActivity.intent(context, AppPickerActivity.MODE_FOREGROUND)
-                    )
-                },
-                onPickBackground = {
-                    pickerLauncher.launch(
-                        AppPickerActivity.intent(context, AppPickerActivity.MODE_BACKGROUND)
-                    )
-                },
-                onPickTransitionImage = {
-                    try {
-                        imagePickerLauncher.launch(buildTransitionImagePickerIntent())
-                    } catch (e: Exception) {
-                        // 极少数机型没有 DocumentsUI：明确告诉用户，不静默失败
-                        Log.e(TAG, "打不开图片选择器：${e.message}", e)
-                        Toast.makeText(
-                            context,
-                            context.getString(
-                                R.string.settings_transition_image_pick_failed,
-                                e.message ?: "无法打开系统相册"
-                            ),
-                            Toast.LENGTH_SHORT
-                        ).show()
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = Tokens.Space.xl,
+                        vertical = Tokens.Space.lg
+                    ),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg)
+            ) {
+                ConnectionSection(form)
+                WakeSection(form)
+                DeskSection(
+                    form = form,
+                    labels = labels,
+                    onPickForeground = {
+                        pickerLauncher.launch(
+                            AppPickerActivity.intent(context, AppPickerActivity.MODE_FOREGROUND)
+                        )
+                    },
+                    onPickBackground = {
+                        pickerLauncher.launch(
+                            AppPickerActivity.intent(context, AppPickerActivity.MODE_BACKGROUND)
+                        )
                     }
+                )
+                LinkSection(form)
+                // 任务 15：保活四道门。放在「联动」之后、「悬浮窗几何」之前 ——
+                // 用户排查"亮屏不弹面板"时，第一眼就在这附近看到该开哪几道门。
+                KeepAliveSection(tick = keepAliveTick)
+                OverlaySection(form)
+                LogSection(
+                    form = form,
+                    onOpenLog = {
+                        // 这个 lambda 的接收者是 ColumnScope，不是 Activity，所以要写明 this@SettingsActivity
+                        startActivity(Intent(this@SettingsActivity, LogActivity::class.java))
+                    }
+                )
+                ReservedSection()
+                if (unlocked) {
+                    DebugSection(form)
                 }
-            )
-            LinkSection(form)
-            // 任务 15：保活四道门。放在「联动」之后、「悬浮窗几何」之前 ——
-            // 用户排查"亮屏不弹面板"时，第一眼就在这附近看到该开哪几道门。
-            KeepAliveSection(tick = keepAliveTick)
-            OverlaySection(form)
-            LogSection(
-                form = form,
-                onOpenLog = {
-                    // 这个 lambda 的接收者是 ColumnScope，不是 Activity，所以要写明 this@SettingsActivity
-                    startActivity(Intent(this@SettingsActivity, LogActivity::class.java))
-                }
-            )
-            ReservedSection()
-            if (unlocked) {
-                DebugSection(form)
-            }
-            SaveStateRow(saveState = saveState)
-            VersionFooter(
-                tapHint = tapHint,
-                unlocked = unlocked,
-                onTap = {
-                    val tapped = tapCounter.onTap(SystemClock.elapsedRealtime())
-                    // 排查用：连点计数在 logcat 里可见（adb logcat -s SettingsActivity）
-                    Log.i(TAG, "版本号点击：" + tapped)
-                    when (val result = tapped) {
-                        is TapResult.Reached -> {
-                            // 只有第一次解锁才弹提示：之后再点 7 下不打扰
-                            val firstTime = DevOptions.unlock()
-                            unlocked = true
-                            tapHint = null
-                            if (firstTime) {
-                                Toast.makeText(
-                                    context,
-                                    R.string.settings_unlock_success,
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                // 用户拍板（2026-11-15）：外观放在所有设置分组之后、保存状态/版本号之前
+                AppearanceSection(form = form, onPickImage = { slot -> pickImage(slot) })
+                SaveStateRow(saveState = saveState)
+                VersionFooter(
+                    tapHint = tapHint,
+                    unlocked = unlocked,
+                    onTap = {
+                        val tapped = tapCounter.onTap(SystemClock.elapsedRealtime())
+                        // 排查用：连点计数在 logcat 里可见（adb logcat -s SettingsActivity）
+                        Log.i(TAG, "版本号点击：" + tapped)
+                        when (val result = tapped) {
+                            is TapResult.Reached -> {
+                                // 只有第一次解锁才弹提示：之后再点 7 下不打扰
+                                val firstTime = DevOptions.unlock()
+                                unlocked = true
+                                tapHint = null
+                                if (firstTime) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.settings_unlock_success,
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
-                        }
 
-                        is TapResult.Counting -> {
-                            tapHint = if (result.remaining <= DevOptions.HINT_FROM_REMAINING) {
-                                context.getString(R.string.settings_unlock_hint, result.remaining)
-                            } else {
-                                null
+                            is TapResult.Counting -> {
+                                tapHint = if (result.remaining <= DevOptions.HINT_FROM_REMAINING) {
+                                    context.getString(R.string.settings_unlock_hint, result.remaining)
+                                } else {
+                                    null
+                                }
                             }
                         }
                     }
-                }
-            )
-            // 底部留白：让最后一个输入框不贴着导航栏，软键盘弹出时也能滚到
-            Spacer(modifier = Modifier.height(24.dp))
-        }
+                )
+                // 底部留白：让最后一个输入框不贴着导航栏，软键盘弹出时也能滚到
+                Spacer(modifier = Modifier.height(Tokens.Space.xl))
+            }
         }
     }
 
@@ -324,8 +386,8 @@ class SettingsActivity : ComponentActivity() {
     /** 连接：PC 地址 / WS 端口 / token（§12 第 1 行）。 */
     @Composable
     private fun ConnectionSection(form: SettingsForm) {
-        SectionCard(title = stringResource(R.string.settings_group_connection)) {
-            SettingTextField(
+        ListSectionCard(title = stringResource(R.string.settings_group_connection)) {
+            ListTextField(
                 label = stringResource(R.string.settings_label_pc_host),
                 value = form.text(TextFieldId.PC_HOST),
                 onValueChange = { form.onTextChange(TextFieldId.PC_HOST, it) },
@@ -333,8 +395,8 @@ class SettingsActivity : ComponentActivity() {
                 hint = stringResource(R.string.settings_hint_pc_host),
                 keyboardType = KeyboardType.Uri
             )
-            RowDivider()
-            SettingTextField(
+            ListRowDivider()
+            ListTextField(
                 label = stringResource(R.string.settings_label_ws_port),
                 value = form.text(TextFieldId.WS_PORT),
                 onValueChange = { form.onTextChange(TextFieldId.WS_PORT, it) },
@@ -342,13 +404,132 @@ class SettingsActivity : ComponentActivity() {
                 hint = stringResource(R.string.settings_hint_port),
                 keyboardType = KeyboardType.Number
             )
-            RowDivider()
-            SettingTextField(
+            ListRowDivider()
+            ListTextField(
                 label = stringResource(R.string.settings_label_token),
                 value = form.text(TextFieldId.AUTH_TOKEN),
                 onValueChange = { form.onTextChange(TextFieldId.AUTH_TOKEN, it) },
                 error = form.error(TextFieldId.AUTH_TOKEN),
                 hint = stringResource(R.string.settings_hint_token)
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 分组：外观（任务 23）
+    // ------------------------------------------------------------------
+
+    /**
+     * 外观：主题 / 减少动效 / 三处背景图 / 蒙层强度。
+     *
+     * 主题一改就通过表单里的 settings 重排 DeskLinkTheme，不依赖 500ms 防抖落盘；
+     * 三处背景图只把 SAF 持久化 URI 写进 AppearanceConfig，读图渲染分别由主面板组和悬浮组负责。
+     */
+    @Composable
+    private fun AppearanceSection(
+        form: SettingsForm,
+        onPickImage: (AppearanceImageSlot) -> Unit
+    ) {
+        val t = LocalTokens.current
+        val appearance = form.settings.appearance
+        val transitionUri = appearance.transitionBackgroundUri
+            ?: form.settings.transition.imageUri
+
+        ListSectionCard(title = stringResource(R.string.settings_group_appearance)) {
+            Text(
+                text = stringResource(R.string.settings_theme_title),
+                style = ListRowTitleStyle,
+                color = t.ink
+            )
+            Text(
+                text = stringResource(R.string.settings_theme_note),
+                style = ListBodyStyle,
+                color = t.inkSecondary
+            )
+            ListChipRow(
+                options = AppearanceThemeOption.entries.map {
+                    it.value to stringResource(it.labelRes)
+                },
+                selectedValue = AppearanceThemeOption.fromValue(appearance.themeMode).value,
+                onSelect = { value ->
+                    if (value != null) {
+                        form.commit(
+                            form.settings.copy(
+                                appearance = form.settings.appearance.copy(themeMode = value)
+                            )
+                        )
+                    }
+                }
+            )
+            ListRowDivider()
+            ListSwitchRow(
+                title = stringResource(R.string.settings_reduce_motion_title),
+                subtitle = stringResource(R.string.settings_reduce_motion_note),
+                checked = appearance.reduceMotion,
+                onCheckedChange = { reduce ->
+                    form.commit(
+                        form.settings.copy(
+                            appearance = form.settings.appearance.copy(reduceMotion = reduce)
+                        )
+                    )
+                }
+            )
+            ListRowDivider()
+            ListImageRow(
+                title = stringResource(R.string.settings_background_title_main),
+                selected = !appearance.mainBackgroundUri.isNullOrBlank(),
+                subtitle = stringResource(R.string.settings_background_note),
+                onPick = { onPickImage(AppearanceImageSlot.MAIN) },
+                onClear = {
+                    form.commit(
+                        form.settings.copy(
+                            appearance = form.settings.appearance.copy(mainBackgroundUri = null)
+                        )
+                    )
+                }
+            )
+            ListRowDivider()
+            ListImageRow(
+                title = stringResource(R.string.settings_background_title_panel),
+                selected = !appearance.panelBackgroundUri.isNullOrBlank(),
+                subtitle = stringResource(R.string.settings_background_note),
+                onPick = { onPickImage(AppearanceImageSlot.PANEL) },
+                onClear = {
+                    form.commit(
+                        form.settings.copy(
+                            appearance = form.settings.appearance.copy(panelBackgroundUri = null)
+                        )
+                    )
+                }
+            )
+            ListRowDivider()
+            ListImageRow(
+                title = stringResource(R.string.settings_background_title_transition),
+                selected = !transitionUri.isNullOrBlank(),
+                subtitle = stringResource(R.string.settings_background_note),
+                onPick = { onPickImage(AppearanceImageSlot.TRANSITION) },
+                onClear = {
+                    // 新字段与任务 13 的旧字段一起清，避免旧过渡页仍显示上一张图
+                    form.commit(
+                        form.settings.copy(
+                            appearance = form.settings.appearance.copy(
+                                transitionBackgroundUri = null
+                            ),
+                            transition = form.settings.transition.copy(imageUri = null)
+                        )
+                    )
+                }
+            )
+            ListRowDivider()
+            ListScrimRow(
+                value = appearance.scrimPercent,
+                onValueChange = { percent ->
+                    form.commit(
+                        form.settings.copy(
+                            appearance = form.settings.appearance.copy(scrimPercent = percent)
+                        )
+                    )
+                }
             )
         }
     }
@@ -360,10 +541,10 @@ class SettingsActivity : ComponentActivity() {
     /** 唤醒：MAC / 广播地址 / 就绪端口（§12 第 2、3 行）。 */
     @Composable
     private fun WakeSection(form: SettingsForm) {
-        SectionCard(title = stringResource(R.string.settings_group_wake)) {
+        ListSectionCard(title = stringResource(R.string.settings_group_wake)) {
             val macRaw = form.text(TextFieldId.WOL_MAC)
             val normalized = (normalizeMac(macRaw) as? ParseResult.Ok)?.value
-            SettingTextField(
+            ListTextField(
                 label = stringResource(R.string.settings_label_wol_mac),
                 value = macRaw,
                 onValueChange = { form.onTextChange(TextFieldId.WOL_MAC, it) },
@@ -376,8 +557,8 @@ class SettingsActivity : ComponentActivity() {
                 // 失焦时把输入框也换成统一的冒号格式，避免「存的」和「看的」不一致
                 onFocusLost = { form.normalize(TextFieldId.WOL_MAC) }
             )
-            RowDivider()
-            SettingTextField(
+            ListRowDivider()
+            ListTextField(
                 label = stringResource(R.string.settings_label_wol_broadcast),
                 value = form.text(TextFieldId.WOL_BROADCAST),
                 onValueChange = { form.onTextChange(TextFieldId.WOL_BROADCAST, it) },
@@ -385,8 +566,8 @@ class SettingsActivity : ComponentActivity() {
                 hint = stringResource(R.string.settings_hint_broadcast),
                 keyboardType = KeyboardType.Uri
             )
-            RowDivider()
-            SettingTextField(
+            ListRowDivider()
+            ListTextField(
                 label = stringResource(R.string.settings_label_ready_port),
                 value = form.text(TextFieldId.READY_PORT),
                 onValueChange = { form.onTextChange(TextFieldId.READY_PORT, it) },
@@ -407,9 +588,9 @@ class SettingsActivity : ComponentActivity() {
         form: SettingsForm,
         labels: Map<String, String>,
         onPickForeground: () -> Unit,
-        onPickBackground: () -> Unit,
-        onPickTransitionImage: () -> Unit
+        onPickBackground: () -> Unit
     ) {
+        val t = LocalTokens.current
         val setup = form.settings.deskSetup
         val foregroundValue = setup.foregroundApp?.let { pkg ->
             labels[pkg]?.let { label -> label + "（" + pkg + "）" } ?: pkg
@@ -421,36 +602,37 @@ class SettingsActivity : ComponentActivity() {
                 "（" + setup.backgroundApps.size + " 个）"
         }
 
-        SectionCard(title = stringResource(R.string.settings_group_desk)) {
-            SettingNavRow(
+        ListSectionCard(title = stringResource(R.string.settings_group_desk)) {
+            ListNavRow(
                 title = stringResource(R.string.settings_label_foreground),
                 value = foregroundValue,
                 subtitle = stringResource(R.string.settings_hint_foreground),
-                onClick = onPickForeground
+                onClick = onPickForeground,
+                valueHighlighted = foregroundValue != NONE_VALUE
             )
-            RowDivider()
-            SettingNavRow(
+            ListRowDivider()
+            ListNavRow(
                 title = stringResource(R.string.settings_label_background),
                 value = backgroundValue,
                 subtitle = stringResource(R.string.settings_hint_background),
-                onClick = onPickBackground
+                onClick = onPickBackground,
+                valueHighlighted = backgroundValue != NONE_VALUE
             )
-            RowDivider()
+            ListRowDivider()
             Text(
                 text = stringResource(R.string.settings_label_transition),
-                modifier = Modifier.padding(top = 10.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = TEXT_MAIN
+                modifier = Modifier.padding(top = Tokens.Space.md),
+                style = ListRowTitleStyle,
+                color = t.ink
             )
-            SettingTextField(
+            ListTextField(
                 label = stringResource(R.string.settings_label_transition_title),
                 value = form.text(TextFieldId.TRANSITION_TITLE),
                 onValueChange = { form.onTextChange(TextFieldId.TRANSITION_TITLE, it) },
                 error = form.error(TextFieldId.TRANSITION_TITLE),
                 hint = null
             )
-            SettingTextField(
+            ListTextField(
                 label = stringResource(R.string.settings_label_transition_subtitle),
                 value = form.text(TextFieldId.TRANSITION_SUBTITLE),
                 onValueChange = { form.onTextChange(TextFieldId.TRANSITION_SUBTITLE, it) },
@@ -459,11 +641,11 @@ class SettingsActivity : ComponentActivity() {
             )
             Text(
                 text = stringResource(R.string.settings_label_transition_effect),
-                modifier = Modifier.padding(top = 6.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = TEXT_MUTED
+                modifier = Modifier.padding(top = Tokens.Space.xs),
+                style = ListBodyStyle,
+                color = t.inkSecondary
             )
-            ChipRow(
+            ListChipRow(
                 options = TransitionEffect.entries.map { it.value to it.label },
                 selectedValue = TransitionEffect.fromValue(form.settings.transition.effect).value,
                 onSelect = { value ->
@@ -476,26 +658,13 @@ class SettingsActivity : ComponentActivity() {
                     }
                 }
             )
-            SettingTextField(
+            ListTextField(
                 label = stringResource(R.string.settings_label_transition_duration),
                 value = form.text(TextFieldId.TRANSITION_DURATION_MS),
                 onValueChange = { form.onTextChange(TextFieldId.TRANSITION_DURATION_MS, it) },
                 error = form.error(TextFieldId.TRANSITION_DURATION_MS),
                 hint = stringResource(R.string.settings_hint_transition_duration),
                 keyboardType = KeyboardType.Number
-            )
-            RowDivider()
-            // 任务 13：点击整行打开系统相册（ACTION_OPEN_DOCUMENT），选完先持久化授权再落盘。
-            // 只显示「未设置 / 已选择」，不把一长串 content:// 暴露在界面上。
-            SettingNavRow(
-                title = stringResource(R.string.settings_label_transition_image),
-                value = if (form.settings.transition.imageUri.isNullOrBlank()) {
-                    stringResource(R.string.settings_transition_image_none)
-                } else {
-                    stringResource(R.string.settings_transition_image_selected)
-                },
-                subtitle = stringResource(R.string.settings_transition_image_note),
-                onClick = onPickTransitionImage
             )
         }
     }
@@ -507,30 +676,30 @@ class SettingsActivity : ComponentActivity() {
     /** 联动：四个开关（§12 第 6–9 行）。 */
     @Composable
     private fun LinkSection(form: SettingsForm) {
-        SectionCard(title = stringResource(R.string.settings_group_link)) {
+        ListSectionCard(title = stringResource(R.string.settings_group_link)) {
             val settings = form.settings
-            SettingSwitchRow(
+            ListSwitchRow(
                 title = stringResource(R.string.settings_switch_auto_enter),
                 subtitle = stringResource(R.string.settings_switch_auto_enter_note),
                 checked = settings.autoEnterDeskOnBoot,
                 onCheckedChange = { form.commit(settings.copy(autoEnterDeskOnBoot = it)) }
             )
-            RowDivider()
-            SettingSwitchRow(
+            ListRowDivider()
+            ListSwitchRow(
                 title = stringResource(R.string.settings_switch_auto_exit),
                 subtitle = stringResource(R.string.settings_switch_auto_exit_note),
                 checked = settings.autoExitDeskOnShutdown,
                 onCheckedChange = { form.commit(settings.copy(autoExitDeskOnShutdown = it)) }
             )
-            RowDivider()
-            SettingSwitchRow(
+            ListRowDivider()
+            ListSwitchRow(
                 title = stringResource(R.string.settings_switch_manual_wake),
                 subtitle = stringResource(R.string.settings_switch_manual_wake_note),
                 checked = settings.enterDeskAfterManualWake,
                 onCheckedChange = { form.commit(settings.copy(enterDeskAfterManualWake = it)) }
             )
-            RowDivider()
-            SettingSwitchRow(
+            ListRowDivider()
+            ListSwitchRow(
                 title = stringResource(R.string.settings_switch_screen_on),
                 subtitle = stringResource(R.string.settings_switch_screen_on_note),
                 checked = settings.autoShowPanelOnScreenOn,
@@ -546,8 +715,8 @@ class SettingsActivity : ComponentActivity() {
     /** 悬浮窗几何：网格大小（§12 第 10 行）。 */
     @Composable
     private fun OverlaySection(form: SettingsForm) {
-        SectionCard(title = stringResource(R.string.settings_group_overlay)) {
-            SettingTextField(
+        ListSectionCard(title = stringResource(R.string.settings_group_overlay)) {
+            ListTextField(
                 label = stringResource(R.string.settings_label_grid),
                 value = form.text(TextFieldId.GRID_SIZE),
                 onValueChange = { form.onTextChange(TextFieldId.GRID_SIZE, it) },
@@ -565,8 +734,8 @@ class SettingsActivity : ComponentActivity() {
     /** 日志：缓冲条数（§12 第 11 行）+ 进入日志页。 */
     @Composable
     private fun LogSection(form: SettingsForm, onOpenLog: () -> Unit) {
-        SectionCard(title = stringResource(R.string.settings_group_log)) {
-            SettingTextField(
+        ListSectionCard(title = stringResource(R.string.settings_group_log)) {
+            ListTextField(
                 label = stringResource(R.string.settings_label_log_buffer),
                 value = form.text(TextFieldId.LOG_BUFFER_SIZE),
                 onValueChange = { form.onTextChange(TextFieldId.LOG_BUFFER_SIZE, it) },
@@ -574,8 +743,8 @@ class SettingsActivity : ComponentActivity() {
                 hint = stringResource(R.string.settings_hint_log_buffer),
                 keyboardType = KeyboardType.Number
             )
-            RowDivider()
-            SettingNavRow(
+            ListRowDivider()
+            ListNavRow(
                 title = stringResource(R.string.settings_open_log_page),
                 value = stringResource(R.string.settings_open_log_page_value),
                 subtitle = stringResource(R.string.settings_open_log_page_note),
@@ -604,6 +773,7 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun KeepAliveSection(tick: Int) {
         val context = LocalContext.current
+        val t = LocalTokens.current
         var status by remember { mutableStateOf<KeepAlive.Status?>(null) }
 
         LaunchedEffect(tick) {
@@ -612,7 +782,7 @@ class SettingsActivity : ComponentActivity() {
         }
         val current = status
 
-        SectionCard(title = "保活（四道门）", subtitle = current?.romLabel) {
+        ListSectionCard(title = "保活（四道门）", subtitle = current?.romLabel) {
             // ① 电池优化白名单：状态是官方读得到的，照实显示
             KeepAliveDoorRow(
                 title = "电池优化白名单",
@@ -622,9 +792,9 @@ class SettingsActivity : ComponentActivity() {
                     null -> "读取中…"
                 },
                 statusColor = when (current?.batteryWhitelisted) {
-                    true -> ACCENT_BLUE
-                    false -> WARN_AMBER
-                    null -> TEXT_MUTED
+                    true -> t.accent
+                    false -> t.warning
+                    null -> t.inkSecondary
                 },
                 subtitle = KeepAlive.TEXT_BATTERY_WHY,
                 actionText = if (current != null && !current.batteryWhitelisted) {
@@ -634,7 +804,7 @@ class SettingsActivity : ComponentActivity() {
                 },
                 onAction = { KeepAlive.requestBatteryWhitelist(context) }
             )
-            RowDivider()
+            ListRowDivider()
 
             // ② 自启动管理：探到厂商页就显示"可跳转：小米 / HyperOS"，探不到就显示手动说明
             val autoStartStatus = when {
@@ -645,43 +815,43 @@ class SettingsActivity : ComponentActivity() {
             KeepAliveDoorRow(
                 title = "自启动管理",
                 status = autoStartStatus,
-                statusColor = if (current?.autoStartLabel != null) ACCENT_BLUE else WARN_AMBER,
+                statusColor = if (current?.autoStartLabel != null) t.accent else t.warning,
                 subtitle = null,
                 actionText = KeepAlive.TEXT_AUTOSTART_ACTION,
                 onAction = { KeepAlive.openAutoStartSettings(context) }
             )
             if (current != null && current.autoStartLabel == null) {
                 // 跳不过去时把路径常驻显示：一闪而过的 Toast 记不住四家 ROM 的路径
-                NoteText(text = KeepAlive.TEXT_AUTOSTART_MANUAL, color = TEXT_MUTED)
+                ListNote(text = KeepAlive.TEXT_AUTOSTART_MANUAL, color = t.inkSecondary)
             }
-            RowDivider()
+            ListRowDivider()
 
             // ③ 后台弹出界面（HyperOS 特有）
             KeepAliveDoorRow(
                 title = KeepAlive.TEXT_BG_POPUP_TITLE,
                 status = "需手动确认",
-                statusColor = WARN_AMBER,
+                statusColor = t.warning,
                 subtitle = KeepAlive.TEXT_BG_POPUP_DESC + "\n" + KeepAlive.TEXT_BG_POPUP_PATH,
                 actionText = KeepAlive.TEXT_EDITOR_ACTION,
                 onAction = { KeepAlive.openPermissionEditor(context) }
             )
-            RowDivider()
+            ListRowDivider()
 
             // ④ 省电策略 = 无限制
             KeepAliveDoorRow(
                 title = KeepAlive.TEXT_POWER_TITLE,
                 status = "需手动确认",
-                statusColor = WARN_AMBER,
+                statusColor = t.warning,
                 subtitle = KeepAlive.TEXT_POWER_DESC + "\n" + KeepAlive.TEXT_POWER_PATH,
                 actionText = "打开应用信息页",
                 onAction = { KeepAlive.openAppDetails(context) }
             )
-            RowDivider()
+            ListRowDivider()
 
             // ⑤ 前台服务复查：这三条是代码事实（Manifest + onStartCommand），不需要用户操作
-            SettingReadOnlyRow(title = "前台服务类型", value = "dataSync", tag = "已确认")
-            SettingReadOnlyRow(title = "被杀后重建", value = "START_STICKY", tag = "已确认")
-            NoteText(text = KeepAlive.TEXT_SERVICE_CHECK)
+            ListReadOnlyRow(title = "前台服务类型", value = "dataSync", tag = "已确认")
+            ListReadOnlyRow(title = "被杀后重建", value = "START_STICKY", tag = "已确认")
+            ListNote(text = KeepAlive.TEXT_SERVICE_CHECK)
         }
     }
 
@@ -700,36 +870,34 @@ class SettingsActivity : ComponentActivity() {
         actionText: String?,
         onAction: () -> Unit
     ) {
+        val t = LocalTokens.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp)
+                .padding(vertical = Tokens.Space.sm)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = title,
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = TEXT_MAIN
+                    style = ListRowTitleStyle,
+                    color = t.ink
                 )
                 Text(
                     text = status,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = ListBodyStyle,
                     color = statusColor
                 )
             }
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TEXT_MUTED
+                    style = ListBodyStyle,
+                    color = t.inkSecondary
                 )
             }
             if (actionText != null) {
-                TextButton(onClick = onAction) {
-                    Text(text = actionText, fontSize = 14.sp, color = ACCENT_BLUE)
-                }
+                ListTextButton(text = actionText, onClick = onAction)
             }
         }
     }
@@ -747,22 +915,22 @@ class SettingsActivity : ComponentActivity() {
      */
     @Composable
     private fun ReservedSection() {
-        SectionCard(
+        ListSectionCard(
             title = stringResource(R.string.settings_group_reserved),
             subtitle = stringResource(R.string.settings_reserved_badge)
         ) {
-            SettingReadOnlyRow(
+            ListReadOnlyRow(
                 title = stringResource(R.string.settings_reserved_perf_interval),
                 value = stringResource(R.string.settings_reserved_perf_interval_value),
                 tag = stringResource(R.string.settings_reserved_badge)
             )
-            RowDivider()
-            SettingReadOnlyRow(
+            ListRowDivider()
+            ListReadOnlyRow(
                 title = stringResource(R.string.settings_reserved_perf_list),
                 value = stringResource(R.string.settings_reserved_perf_list_value),
                 tag = stringResource(R.string.settings_reserved_badge)
             )
-            NoteText(text = stringResource(R.string.settings_reserved_note))
+            ListNote(text = stringResource(R.string.settings_reserved_note))
         }
     }
 
@@ -778,12 +946,13 @@ class SettingsActivity : ComponentActivity() {
      */
     @Composable
     private fun DebugSection(form: SettingsForm) {
-        SectionCard(
+        ListSectionCard(
             title = stringResource(R.string.settings_group_debug),
             subtitle = stringResource(R.string.settings_debug_unlocked_badge)
         ) {
+            val t = LocalTokens.current
             val debug = form.settings.debug
-            SettingSwitchRow(
+            ListSwitchRow(
                 title = stringResource(R.string.settings_debug_master),
                 subtitle = stringResource(R.string.settings_debug_master_note),
                 checked = debug.enabled,
@@ -792,13 +961,12 @@ class SettingsActivity : ComponentActivity() {
                 }
             )
             // 任务 14 的最小破例：Debug 只读页入口。总开关关闭时按钮置灰并显示原因。
-            RowDivider()
+            ListRowDivider()
             Text(
                 text = "打开 Debug 面板",
-                modifier = Modifier.padding(top = 10.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = TEXT_MAIN
+                modifier = Modifier.padding(top = Tokens.Space.md),
+                style = ListRowTitleStyle,
+                color = t.ink
             )
             Text(
                 text = if (debug.enabled) {
@@ -806,27 +974,22 @@ class SettingsActivity : ComponentActivity() {
                 } else {
                     "Debug 模式未开启"
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (debug.enabled) TEXT_MUTED else DISABLED_GRAY
+                style = ListBodyStyle,
+                color = if (debug.enabled) t.inkSecondary else t.disabled
             )
-            TextButton(
+            ListTextButton(
+                text = "打开 ›",
+                enabled = debug.enabled,
                 onClick = {
                     startActivity(Intent(this@SettingsActivity, DebugActivity::class.java))
                 },
-                enabled = debug.enabled,
                 modifier = Modifier.align(Alignment.End)
-            ) {
-                Text(
-                    text = "打开 ›",
-                    fontSize = 14.sp,
-                    color = if (debug.enabled) ACCENT_BLUE else DISABLED_GRAY
-                )
-            }
+            )
             if (!debug.enabled) {
-                NoteText(text = stringResource(R.string.settings_debug_children_hidden))
+                ListNote(text = stringResource(R.string.settings_debug_children_hidden))
             } else {
-                RowDivider()
-                SettingSwitchRow(
+                ListRowDivider()
+                ListSwitchRow(
                     title = stringResource(R.string.settings_debug_verbose),
                     subtitle = stringResource(R.string.settings_debug_verbose_note),
                     checked = debug.verboseLog,
@@ -834,8 +997,8 @@ class SettingsActivity : ComponentActivity() {
                         form.commit(form.settings.copy(debug = debug.copy(verboseLog = it)))
                     }
                 )
-                RowDivider()
-                SettingSwitchRow(
+                ListRowDivider()
+                ListSwitchRow(
                     title = stringResource(R.string.settings_debug_overlay),
                     subtitle = stringResource(R.string.settings_debug_overlay_note),
                     checked = debug.showDebugOverlay,
@@ -843,8 +1006,8 @@ class SettingsActivity : ComponentActivity() {
                         form.commit(form.settings.copy(debug = debug.copy(showDebugOverlay = it)))
                     }
                 )
-                RowDivider()
-                SettingSwitchRow(
+                ListRowDivider()
+                ListSwitchRow(
                     title = stringResource(R.string.settings_debug_mock_perf),
                     subtitle = stringResource(R.string.settings_debug_mock_perf_note),
                     checked = debug.mockPerfData,
@@ -852,28 +1015,27 @@ class SettingsActivity : ComponentActivity() {
                         form.commit(form.settings.copy(debug = debug.copy(mockPerfData = it)))
                     }
                 )
-                RowDivider()
+                ListRowDivider()
                 Text(
                     text = stringResource(R.string.settings_debug_mock_state),
-                    modifier = Modifier.padding(top = 10.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = TEXT_MAIN
+                    modifier = Modifier.padding(top = Tokens.Space.md),
+                    style = ListRowTitleStyle,
+                    color = t.ink
                 )
                 Text(
                     text = stringResource(R.string.settings_debug_mock_state_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TEXT_MUTED
+                    style = ListBodyStyle,
+                    color = t.inkSecondary
                 )
-                ChipRow(
+                ListChipRow(
                     options = MockPcState.entries.map { it.value to it.label },
                     selectedValue = debug.mockPcState,
                     onSelect = { value ->
                         form.commit(form.settings.copy(debug = debug.copy(mockPcState = value)))
                     }
                 )
-                RowDivider()
-                SettingSwitchRow(
+                ListRowDivider()
+                ListSwitchRow(
                     title = stringResource(R.string.settings_debug_skip_wol),
                     subtitle = stringResource(R.string.settings_debug_skip_wol_note),
                     checked = debug.skipWolProbe,
@@ -881,8 +1043,8 @@ class SettingsActivity : ComponentActivity() {
                         form.commit(form.settings.copy(debug = debug.copy(skipWolProbe = it)))
                     }
                 )
-                RowDivider()
-                SettingSwitchRow(
+                ListRowDivider()
+                ListSwitchRow(
                     title = stringResource(R.string.settings_debug_ws_raw),
                     subtitle = stringResource(R.string.settings_debug_ws_raw_note),
                     checked = debug.logWsMessages,
@@ -901,24 +1063,27 @@ class SettingsActivity : ComponentActivity() {
     /** 保存状态行：正在保存 / 已保存 HH:mm:ss / 保存失败（红字）。 */
     @Composable
     private fun SaveStateRow(saveState: SaveState) {
+        val t = LocalTokens.current
         when (saveState) {
             is SaveState.Idle -> Unit
             is SaveState.Saving -> Text(
                 text = stringResource(R.string.settings_save_saving),
-                style = MaterialTheme.typography.bodySmall,
-                color = TEXT_MUTED
+                style = ListBodyStyle,
+                color = t.inkSecondary
             )
 
+            // 14sp 粗体 = DESIGN 的「大字」档（≥14sp 且粗体），浅色下 success 也过 3:1
             is SaveState.Saved -> Text(
                 text = stringResource(R.string.settings_save_saved, formatClock(saveState.at)),
-                style = MaterialTheme.typography.bodySmall,
-                color = SUCCESS_GREEN
+                style = ListBodyStyle,
+                fontWeight = FontWeight.Bold,
+                color = t.success
             )
 
             is SaveState.Failed -> Text(
                 text = saveState.reason,
-                style = MaterialTheme.typography.bodySmall,
-                color = ERROR_RED
+                style = ListBodyStyle,
+                color = t.danger
             )
         }
     }
@@ -931,6 +1096,7 @@ class SettingsActivity : ComponentActivity() {
      */
     @Composable
     private fun VersionFooter(tapHint: String?, unlocked: Boolean, onTap: () -> Unit) {
+        val t = LocalTokens.current
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -944,122 +1110,27 @@ class SettingsActivity : ComponentActivity() {
             ) {
                 Text(
                     text = stringResource(R.string.settings_version_footer, BuildConfig.VERSION_NAME),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TEXT_MUTED,
+                    style = ListCaptionStyle,
+                    color = t.inkSecondary,
                     textAlign = TextAlign.Center
                 )
             }
             if (unlocked) {
                 Text(
                     text = stringResource(R.string.settings_unlocked_tag),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ACCENT_BLUE,
+                    style = ListCaptionStyle,
+                    color = t.accent,
                     textAlign = TextAlign.Center
                 )
             } else if (tapHint != null) {
                 Text(
                     text = tapHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = WARN_AMBER,
+                    style = ListCaptionStyle,
+                    color = t.warning,
                     textAlign = TextAlign.Center
                 )
             }
         }
-    }
-
-    // ------------------------------------------------------------------
-    // 任务 13：过渡背景图导入（SAF）
-    // ------------------------------------------------------------------
-
-    /**
-     * 组装「选背景图」的 Intent。
-     *
-     * 三条硬约束（FEASIBILITY.md C-9 / F-21）：
-     * 1. 必须用 [Intent.ACTION_OPEN_DOCUMENT]，**不许**用 `ACTION_GET_CONTENT` —— 后者拿到的授权
-     *    不能持久化，重启手机后图片就没了；
-     * 2. 请求 Intent 上就要显式带 READ + PERSISTABLE 两个 flag；
-     * 3. 回调里还要再检查返回 Intent 的两个 flag，缺一个就**放弃持久化**并提示重新选择
-     *    （见 [onTransitionImagePicked]）。
-     */
-    private fun buildTransitionImagePickerIntent(): Intent =
-        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-            // 部分相册/文件提供方只认 EXTRA_MIME_TYPES，这里两个一起给
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*"))
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-            )
-        }
-
-    /**
-     * 用户从系统相册选完图（或取消）之后的回调。
-     *
-     * 顺序**不能变**：
-     * 1. 拿到 URI；
-     * 2. 检查返回 Intent 是否同时带 READ 与 PERSISTABLE 两个 flag；
-     * 3. 通过了才调 `takePersistableUriPermission`；
-     * 4. 授权成功后才写进 `TransitionConfig.imageUri`（经 SettingsStore 的 500ms 防抖落盘）。
-     *
-     * 任何一步失败都只给中文提示「请重新选择图片」，绝不把没授权成功的 URI 存下来 ——
-     * 否则重启后过渡页会白屏，而且现场看不出原因。
-     */
-    private fun onTransitionImagePicked(data: Intent?, form: SettingsForm) {
-        val uri = data?.data
-        if (uri == null) {
-            Log.e(TAG, "图片选择器返回 OK，但 Intent 里没有 URI")
-            RingLog.error(TAG, "图片选择失败：选择器没有返回 URI")
-            showReselectImageToast()
-            return
-        }
-
-        val flags = data.flags
-        if (!TransitionRules.hasPersistableReadGrant(flags)) {
-            // F-21：这时调 takePersistableUriPermission 会直接抛 SecurityException
-            Log.e(
-                TAG,
-                "图片选择结果缺少持久化授权：flags=0x${flags.toString(16)}，" +
-                    "需要同时带 FLAG_GRANT_READ_URI_PERMISSION 与 FLAG_GRANT_PERSISTABLE_URI_PERMISSION"
-            )
-            RingLog.error(TAG, "图片选择结果缺少持久化授权 flag，已放弃保存")
-            showReselectImageToast()
-            return
-        }
-
-        try {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (e: SecurityException) {
-            // 极少数提供方声称支持持久化、实际又拒绝：按失败处理，不写配置
-            Log.e(TAG, "takePersistableUriPermission 被拒绝：${e.message}", e)
-            RingLog.error(TAG, "背景图持久化授权被拒绝，请重新选择图片")
-            showReselectImageToast()
-            return
-        } catch (e: Exception) {
-            Log.e(TAG, "takePersistableUriPermission 失败：${e.message}", e)
-            RingLog.error(TAG, "背景图持久化授权失败，请重新选择图片")
-            showReselectImageToast()
-            return
-        }
-
-        val updated = form.settings.copy(
-            transition = form.settings.transition.copy(imageUri = uri.toString())
-        )
-        form.commit(updated)
-        Log.i(TAG, "过渡背景图已取得长期读取授权并提交保存：$uri")
-        RingLog.info(TAG, "已选择过渡背景图，并取得重启后仍然有效的读取授权")
-    }
-
-    /** 统一的失败提示：任务要求原话「请重新选择图片」。 */
-    private fun showReselectImageToast() {
-        Toast.makeText(
-            this,
-            getString(R.string.settings_transition_image_failed),
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     companion object {
@@ -1086,9 +1157,6 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 }
-
-/** 成功绿（保存成功那行）。 */
-private val SUCCESS_GREEN = Tokens.Legacy.successText
 
 /**
  * 设置表单：界面上「正在编辑的那一份配置」。
@@ -1181,6 +1249,769 @@ private class SettingsForm(
         baselines.clear()
         settings = newSettings
     }
+}
+
+// ---------------------------------------------------------------------------
+// 任务 23：四个列表页共用的新视觉
+//
+// 为什么放在本文件而不是 CommonUi.kt：CommonUi.kt 是 22/24 两组共用的只读边界，
+// 本任务不许改；它内部的颜色固定取 Tokens.Light，套上深色主题会出现半页发白。
+// 所以这里放一套跟随 LocalTokens 的等价组件，只给设置 / 应用选择 / 日志 / Debug 四页用。
+// 旧 CommonUi 组件在本组四页里已不再调用，其他文件仍可继续使用，互不影响。
+// ---------------------------------------------------------------------------
+
+/** 分组标题：16sp 粗体；按 DESIGN 的字阶规则，16sp 及以下一律系统字体。 */
+internal val ListGroupTitleStyle = TextStyle(
+    fontSize = Tokens.Font.bodyLarge,
+    lineHeight = Tokens.Font.bodyLarge * Tokens.Font.lineHeightNormal,
+    fontWeight = FontWeight.Bold
+)
+
+/** 行标题：16sp；按钮与主要说明同档。 */
+internal val ListRowTitleStyle = TextStyle(
+    fontSize = Tokens.Font.bodyLarge,
+    lineHeight = Tokens.Font.bodyLarge * Tokens.Font.lineHeightNormal,
+    fontWeight = FontWeight.Medium
+)
+
+/** 正文：14sp、行高 ×1.6。 */
+internal val ListBodyStyle = TextStyle(
+    fontSize = Tokens.Font.body,
+    lineHeight = Tokens.Font.body * Tokens.Font.lineHeightNormal
+)
+
+/** 说明 / 脚注：12sp、行高 ×1.8（长说明优先可读性）。 */
+internal val ListCaptionStyle = TextStyle(
+    fontSize = Tokens.Font.caption,
+    lineHeight = Tokens.Font.caption * Tokens.Font.lineHeightRelaxed
+)
+
+/**
+ * 顶部返回栏：与旧 ScreenTopBar 的结构一致，但颜色全部跟随 LocalTokens。
+ * 标题用 20sp 标题档（霞鹜文楷），返回按钮用 14sp 正文档。
+ */
+@Composable
+internal fun ListTopBar(title: String, onBack: () -> Unit) {
+    val t = LocalTokens.current
+    Surface(color = t.surface) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = Tokens.Space.xs),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onBack, modifier = Modifier.width(88.dp)) {
+                    Text(text = "← 返回", style = ListBodyStyle, color = t.accent)
+                }
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    style = TitleTextStyle,
+                    color = t.ink,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // 右侧占位与左侧按钮同宽，标题才会落在屏幕正中
+                Spacer(modifier = Modifier.width(88.dp))
+            }
+            HorizontalDivider(thickness = 1.dp, color = t.line)
+        }
+    }
+}
+
+/**
+ * 一个设置分组：组标题在卡片外，卡片 16dp 圆角 + 1dp 描边。
+ * 组内行由调用方用 [ListRowDivider] 分隔。
+ */
+@Composable
+internal fun ListSectionCard(
+    title: String? = null,
+    subtitle: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val t = LocalTokens.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (title != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = ListGroupTitleStyle,
+                    color = t.ink
+                )
+                if (subtitle != null) {
+                    Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                    Surface(
+                        color = t.warningSoft,
+                        shape = RoundedCornerShape(Tokens.Radius.sm)
+                    ) {
+                        Text(
+                            text = subtitle,
+                            modifier = Modifier.padding(
+                                horizontal = Tokens.Space.sm,
+                                vertical = Tokens.Space.xs
+                            ),
+                            style = ListCaptionStyle,
+                            color = t.warning
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(Tokens.Space.sm))
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(Tokens.Radius.lg),
+            color = t.surface,
+            border = BorderStroke(1.dp, t.line)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = Tokens.Space.lg,
+                        vertical = Tokens.Space.xs
+                    ),
+                content = content
+            )
+        }
+    }
+}
+
+/** 组内两行之间的 1dp 分隔线。 */
+@Composable
+internal fun ListRowDivider() {
+    HorizontalDivider(thickness = 1.dp, color = LocalTokens.current.line)
+}
+
+/**
+ * 一行文本输入：OutlinedTextField，圆角 8dp，聚焦色用 accent。
+ *
+ * 参数与旧 SettingTextField 完全一致，业务侧只换了名字与配色。
+ */
+@Composable
+internal fun ListTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    error: String?,
+    hint: String? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    onFocusLost: (() -> Unit)? = null
+) {
+    val t = LocalTokens.current
+    // 自己记「上一帧有没有焦点」：onFocusChanged 只给当前状态，判断「刚失焦」要靠前一帧
+    var hadFocus by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Tokens.Space.xs)
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(text = label, style = ListCaptionStyle) },
+            singleLine = true,
+            isError = error != null,
+            textStyle = ListBodyStyle,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            shape = RoundedCornerShape(Tokens.Radius.md),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = t.ink,
+                unfocusedTextColor = t.ink,
+                errorTextColor = t.ink,
+                focusedContainerColor = t.surfaceAlt,
+                unfocusedContainerColor = t.surfaceAlt,
+                errorContainerColor = t.surfaceAlt,
+                cursorColor = t.accent,
+                errorCursorColor = t.danger,
+                focusedBorderColor = t.accent,
+                unfocusedBorderColor = t.lineStrong,
+                errorBorderColor = t.danger,
+                focusedLabelColor = t.accent,
+                unfocusedLabelColor = t.inkSecondary,
+                errorLabelColor = t.danger,
+                focusedSupportingTextColor = t.inkSecondary,
+                unfocusedSupportingTextColor = t.inkSecondary,
+                errorSupportingTextColor = t.danger
+            ),
+            supportingText = {
+                when {
+                    error != null -> Text(
+                        text = error,
+                        style = ListCaptionStyle,
+                        color = t.danger
+                    )
+
+                    hint != null -> Text(
+                        text = hint,
+                        style = ListCaptionStyle,
+                        color = t.inkSecondary
+                    )
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focusState ->
+                    if (hadFocus && !focusState.isFocused) {
+                        onFocusLost?.invoke()
+                    }
+                    hadFocus = focusState.isFocused
+                }
+        )
+    }
+}
+
+/** 一行开关：标题 + 说明 + 右侧 Switch，整行至少 48dp 高。 */
+@Composable
+internal fun ListSwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
+) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(vertical = Tokens.Space.md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = ListRowTitleStyle,
+                color = if (enabled) t.ink else t.disabled
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = ListBodyStyle,
+                    color = if (enabled) t.inkSecondary else t.disabled
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(Tokens.Space.md))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = t.onAccent,
+                checkedTrackColor = t.accentFill,
+                checkedBorderColor = t.accentFill,
+                uncheckedThumbColor = t.inkTertiary,
+                uncheckedTrackColor = t.surfaceAlt,
+                uncheckedBorderColor = t.lineStrong,
+                disabledCheckedThumbColor = t.disabled,
+                disabledCheckedTrackColor = t.surfaceAlt,
+                disabledUncheckedThumbColor = t.disabled,
+                disabledUncheckedTrackColor = t.surfaceAlt
+            )
+        )
+    }
+}
+
+/** 一行「点进去选」的入口；右侧固定「选择 ›」。 */
+@Composable
+internal fun ListNavRow(
+    title: String,
+    value: String,
+    subtitle: String?,
+    onClick: () -> Unit,
+    valueHighlighted: Boolean = true
+) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(vertical = Tokens.Space.md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = ListRowTitleStyle,
+                color = t.ink
+            )
+            Text(
+                text = value,
+                style = ListBodyStyle,
+                color = if (valueHighlighted) t.accent else t.inkSecondary
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = ListCaptionStyle,
+                    color = t.inkSecondary
+                )
+            }
+        }
+        TextButton(onClick = onClick) {
+            Text(text = "选择 ›", style = ListBodyStyle, color = t.accent)
+        }
+    }
+}
+
+/** 一行「只看不改」的信息（预留项、Debug 状态）。 */
+@Composable
+internal fun ListReadOnlyRow(
+    title: String,
+    value: String,
+    tag: String? = null,
+    subtitle: String? = null,
+    valueColor: Color? = null
+) {
+    val t = LocalTokens.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Tokens.Space.md)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = ListRowTitleStyle,
+                color = t.ink
+            )
+            if (tag != null) {
+                Text(
+                    text = tag,
+                    style = ListCaptionStyle,
+                    color = t.warning
+                )
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
+            }
+            Text(
+                text = value,
+                style = ListBodyStyle,
+                color = valueColor ?: t.inkSecondary
+            )
+        }
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = ListBodyStyle,
+                color = t.inkSecondary
+            )
+        }
+    }
+}
+
+/** 一段说明文字（分组底部、页面底部用）。 */
+@Composable
+internal fun ListNote(text: String, color: Color? = null) {
+    val t = LocalTokens.current
+    Text(
+        text = text,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Tokens.Space.xs),
+        style = ListBodyStyle,
+        color = color ?: t.inkSecondary
+    )
+}
+
+/** 一行可点的小标签组；窄屏横向可滚，不把第三个选项裁掉。 */
+@Composable
+internal fun ListChipRow(
+    options: List<Pair<String?, String>>,
+    selectedValue: String?,
+    onSelect: (String?) -> Unit
+) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = Tokens.Space.xs),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
+    ) {
+        for ((value, label) in options) {
+            FilterChip(
+                selected = value == selectedValue,
+                onClick = { onSelect(value) },
+                label = { Text(text = label, style = ListBodyStyle) },
+                shape = RoundedCornerShape(Tokens.Radius.sm),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = t.surfaceAlt,
+                    labelColor = t.inkSecondary,
+                    selectedContainerColor = t.accentFill,
+                    selectedLabelColor = t.onAccent
+                )
+            )
+        }
+    }
+}
+
+/** 文字按钮：链接式动作统一用 accent；禁用 / 危险动作各用对应令牌。 */
+@Composable
+internal fun ListTextButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Text(
+            text = text,
+            style = ListBodyStyle,
+            color = when {
+                !enabled -> t.disabled
+                danger -> t.danger
+                else -> t.accent
+            }
+        )
+    }
+}
+
+/** 主按钮：始终用 accentFill + onAccent 这一对令牌，浅色深色都过对比度。 */
+@Composable
+internal fun ListPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val t = LocalTokens.current
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = RoundedCornerShape(Tokens.Radius.md),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = t.accentFill,
+            contentColor = t.onAccent,
+            disabledContainerColor = t.surfaceAlt,
+            disabledContentColor = t.disabled
+        )
+    ) {
+        Text(text = text, style = ListBodyStyle, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 次按钮：1dp 强描边 + 主文色，不另发明一套灰。 */
+@Composable
+internal fun ListOutlinedButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val t = LocalTokens.current
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = RoundedCornerShape(Tokens.Radius.md),
+        border = BorderStroke(1.dp, if (enabled) t.lineStrong else t.line),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = if (enabled) t.ink else t.disabled,
+            disabledContentColor = t.disabled
+        )
+    ) {
+        Text(text = text, style = ListBodyStyle)
+    }
+}
+
+/** 整页级提示横幅（保存失败、Debug 未开启这类）。 */
+@Composable
+internal fun ListInlineBanner(text: String, color: Color, background: Color) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Tokens.Radius.md),
+        color = background,
+        border = BorderStroke(1.dp, color)
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(
+                horizontal = Tokens.Space.md,
+                vertical = Tokens.Space.sm
+            ),
+            style = ListBodyStyle,
+            color = color
+        )
+    }
+}
+
+/** Debug 状态区的「标签 + 值」一行；长包名自动省略。 */
+@Composable
+internal fun ListValueRow(label: String, value: String, valueColor: Color? = null) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(vertical = Tokens.Space.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.width(118.dp),
+            style = ListBodyStyle,
+            color = t.inkSecondary
+        )
+        Text(
+            text = value,
+            modifier = Modifier.weight(1f),
+            style = ListBodyStyle,
+            fontWeight = FontWeight.Medium,
+            color = valueColor ?: t.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** 一行背景图：标题 + 当前状态 + 「选择图片 / 清除」。 */
+@Composable
+internal fun ListImageRow(
+    title: String,
+    selected: Boolean,
+    subtitle: String,
+    onPick: () -> Unit,
+    onClear: () -> Unit
+) {
+    val t = LocalTokens.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Tokens.Space.md)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = ListRowTitleStyle,
+                color = t.ink
+            )
+            Text(
+                text = stringResource(
+                    if (selected) {
+                        R.string.settings_background_selected
+                    } else {
+                        R.string.settings_background_none
+                    }
+                ),
+                style = ListBodyStyle,
+                color = if (selected) t.accent else t.inkSecondary
+            )
+        }
+        Text(
+            text = subtitle,
+            style = ListCaptionStyle,
+            color = t.inkSecondary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ListTextButton(
+                text = stringResource(R.string.settings_background_pick),
+                onClick = onPick
+            )
+            ListTextButton(
+                text = stringResource(R.string.settings_background_clear),
+                onClick = onClear,
+                enabled = selected,
+                danger = true
+            )
+        }
+    }
+}
+
+/**
+ * 蒙层强度：0–80、步进 5，右侧实时显示百分比。
+ *
+ * 拖动过程中只改本地状态，松手才提交一次；提交前再按 AppearanceConfig 的常量钳一次，
+ * 保证写进配置的值永远不会越界（与任务 21 的读/写盘钳位一致）。
+ */
+@Composable
+internal fun ListScrimRow(value: Int, onValueChange: (Int) -> Unit) {
+    val t = LocalTokens.current
+    var local by remember(value) { mutableIntStateOf(clampScrimPercent(value)) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Tokens.Space.md)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.settings_scrim_title),
+                modifier = Modifier.weight(1f),
+                style = ListRowTitleStyle,
+                color = t.ink
+            )
+            Text(
+                text = stringResource(R.string.settings_scrim_value, local),
+                style = ListBodyStyle,
+                fontWeight = FontWeight.Bold,
+                color = t.accent
+            )
+        }
+        Text(
+            text = stringResource(R.string.settings_scrim_note),
+            style = ListCaptionStyle,
+            color = t.inkSecondary
+        )
+        Slider(
+            value = local.toFloat(),
+            onValueChange = { local = clampScrimPercent(it.roundToInt()) },
+            onValueChangeFinished = { onValueChange(local) },
+            valueRange = AppearanceConfig.SCRIM_PERCENT_MIN.toFloat()..
+                AppearanceConfig.SCRIM_PERCENT_MAX.toFloat(),
+            // 0–80、步进 5 → 两个端点之间有 15 个离散档
+            steps = (AppearanceConfig.SCRIM_PERCENT_MAX - AppearanceConfig.SCRIM_PERCENT_MIN) / 5 - 1,
+            colors = SliderDefaults.colors(
+                thumbColor = t.accentFill,
+                activeTrackColor = t.accentFill,
+                inactiveTrackColor = t.line
+            )
+        )
+        // 用户拍板（2026-11-15）：滑杆下方给一块实时预览，拖动时能直接看到压暗程度
+        Spacer(modifier = Modifier.height(Tokens.Space.sm))
+        Text(
+            text = stringResource(R.string.settings_scrim_preview),
+            style = ListCaptionStyle,
+            color = t.inkSecondary
+        )
+        Spacer(modifier = Modifier.height(Tokens.Space.xs))
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(Tokens.Space.xxl * 4),
+            shape = RoundedCornerShape(Tokens.Radius.md),
+            color = t.surfaceAlt,
+            border = BorderStroke(1.dp, t.line)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // 预览内容：故意放标题 + 说明 + 两个小色块，蒙层压上去后能看出层次
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(Tokens.Space.md)
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_scrim_preview_title),
+                        style = ListRowTitleStyle,
+                        color = t.ink
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_scrim_preview_body),
+                        style = ListCaptionStyle,
+                        color = t.inkSecondary
+                    )
+                    Spacer(modifier = Modifier.height(Tokens.Space.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
+                        Surface(color = t.accent, shape = RoundedCornerShape(Tokens.Radius.sm)) {
+                            Box(
+                                modifier = Modifier
+                                    .width(Tokens.Space.xxl)
+                                    .height(Tokens.Space.sm)
+                            )
+                        }
+                        Surface(color = t.accentSecondary, shape = RoundedCornerShape(Tokens.Radius.sm)) {
+                            Box(
+                                modifier = Modifier
+                                    .width(Tokens.Space.xxl)
+                                    .height(Tokens.Space.sm)
+                            )
+                        }
+                    }
+                }
+                // 蒙层本身：底色取 Panel.opaqueBackground（深色令牌），按百分比调透明度
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Tokens.Panel.opaqueBackground.copy(alpha = local / 100f)
+                        )
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 列表项进场：其他页面可选用。
+ *
+ * reduceMotion=true 时动画时长为 0（直接到终态），不会出现「关了动效还在滑」。
+ */
+@Composable
+internal fun ListEntrance(reduceMotion: Boolean, content: @Composable () -> Unit) {
+    // reduceMotion 初始就为 true 时直接从终态开始，避免「关掉动效反而闪一下」
+    var appeared by remember { mutableStateOf(reduceMotion) }
+    val duration = Tokens.Motion.resolve(Tokens.Motion.fast, reduceMotion)
+    val alphaValue by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0f,
+        animationSpec = tween(durationMillis = duration),
+        label = "list-item-entrance"
+    )
+    LaunchedEffect(Unit) { appeared = true }
+    Box(modifier = Modifier.alpha(alphaValue)) {
+        content()
+    }
+}
+
+/** 主题模式的三个候选：值必须与 AppearanceConfig.themeMode 的约定一致。 */
+internal enum class AppearanceThemeOption(val value: String, val labelRes: Int) {
+    SYSTEM("system", R.string.settings_theme_system),
+    LIGHT("light", R.string.settings_theme_light),
+    DARK("dark", R.string.settings_theme_dark);
+
+    companion object {
+        /** 认不出来按默认深色处理（DESIGN 的选中方向），不崩也不闪白。 */
+        fun fromValue(value: String?): AppearanceThemeOption =
+            entries.firstOrNull { it.value == value } ?: DARK
+    }
+}
+
+/** 配置字符串 → 主题枚举；四个 Activity 共用这一处映射。 */
+internal fun themeModeOf(value: String?): ThemeMode = when (AppearanceThemeOption.fromValue(value)) {
+    AppearanceThemeOption.SYSTEM -> ThemeMode.SYSTEM
+    AppearanceThemeOption.LIGHT -> ThemeMode.LIGHT
+    AppearanceThemeOption.DARK -> ThemeMode.DARK
+}
+
+/**
+ * 把「当前这一槽位的 URI」写进外观配置。
+ *
+ * 只在这里做字段分发，三处 UI 共用一段回调，避免三份 when 写歪。
+ */
+private fun AppearanceConfig.withImage(
+    slot: AppearanceImageSlot,
+    uri: String
+): AppearanceConfig = when (slot) {
+    AppearanceImageSlot.MAIN -> copy(mainBackgroundUri = uri)
+    AppearanceImageSlot.PANEL -> copy(panelBackgroundUri = uri)
+    AppearanceImageSlot.TRANSITION -> copy(transitionBackgroundUri = uri)
+}
+
+/**
+ * 蒙层百分比的唯一钳位函数：先按 5 的步进取整，再钳进 0–80。
+ *
+ * 与 AppearanceConfig.normalized() 的上下限共用同一对常量；滑杆和单测将来都走这里。
+ */
+internal fun clampScrimPercent(value: Int): Int {
+    val stepped = ((value + 2) / 5) * 5
+    return stepped.coerceIn(
+        AppearanceConfig.SCRIM_PERCENT_MIN,
+        AppearanceConfig.SCRIM_PERCENT_MAX
+    )
 }
 
 

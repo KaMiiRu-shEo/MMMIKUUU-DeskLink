@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,20 +15,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,14 +36,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.LogEntry
 import com.mmmikuuu.desklink.data.LogLevel
 import com.mmmikuuu.desklink.data.RingLog
+import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
+import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 运行日志页（任务 12 第 4 条）。
+ * 运行日志页（任务 12 第 4 条；任务 23 换新视觉并接入主题）。
  *
  * 硬性约束（不许违反）：
  * 1. **只读内存**：数据来源只有 RingLog.entries，本页不打开任何文件、不读 DataStore；
@@ -91,8 +92,16 @@ class LogActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val store = SettingsStore.get(this)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
+            // 日志页只读内存，但主题要跟随已保存的外观配置（任务 23）
+            LaunchedEffect(Unit) {
+                if (!store.hasLoadedFromDisk) {
+                    store.load()
+                }
+            }
+            val settings by store.settings.collectAsState()
+            DeskLinkTheme(mode = themeModeOf(settings.appearance.themeMode)) {
                 LogScreen()
             }
         }
@@ -118,16 +127,24 @@ class LogActivity : ComponentActivity() {
         val filtered = remember(entries, filter) { filterLogEntries(entries, filter) }
         val capacity = RingLog.currentCapacity
 
-        Surface(modifier = Modifier.fillMaxSize(), color = PAGE_BG) {
+        val t = LocalTokens.current
+        Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
             Column(modifier = Modifier.fillMaxSize()) {
-                ScreenTopBar(
+                ListTopBar(
                     title = stringResource(R.string.log_title),
                     onBack = { finish() }
                 )
 
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = Tokens.Space.xl,
+                            vertical = Tokens.Space.md
+                        )
+                ) {
                     // 级别筛选：全部 / 信息 / 警告 / 错误
-                    ChipRow(
+                    ListChipRow(
                         options = LogFilter.entries.map { it.label to it.label },
                         selectedValue = filter.label,
                         onSelect = { value ->
@@ -136,65 +153,88 @@ class LogActivity : ComponentActivity() {
                     )
                     Text(
                         text = stringResource(R.string.log_count, entries.size, capacity),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TEXT_MUTED
+                        style = ListCaptionStyle,
+                        color = t.inkSecondary
                     )
-                    NoteText(text = stringResource(R.string.log_note))
+                    ListNote(text = stringResource(R.string.log_note))
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(top = Tokens.Space.xs),
+                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm)
                     ) {
-                        OutlinedButton(
+                        ListOutlinedButton(
+                            text = stringResource(R.string.log_copy),
                             onClick = { copyToClipboard(filtered) },
                             modifier = Modifier.weight(1f),
                             enabled = filtered.isNotEmpty()
-                        ) {
-                            Text(text = stringResource(R.string.log_copy), fontSize = 14.sp)
-                        }
-                        OutlinedButton(
+                        )
+                        ListOutlinedButton(
+                            text = stringResource(R.string.log_clear),
                             onClick = { showClearConfirm = true },
                             modifier = Modifier.weight(1f),
                             enabled = entries.isNotEmpty()
-                        ) {
-                            Text(text = stringResource(R.string.log_clear), fontSize = 14.sp)
-                        }
-                        Button(
+                        )
+                        ListPrimaryButton(
+                            text = stringResource(R.string.log_export),
                             onClick = { startExport(filtered) },
                             modifier = Modifier.weight(1f),
                             enabled = filtered.isNotEmpty()
-                        ) {
-                            Text(text = stringResource(R.string.log_export), fontSize = 14.sp)
-                        }
+                        )
                     }
                     Text(
                         text = stringResource(R.string.log_export_hint, filtered.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TEXT_MUTED,
-                        modifier = Modifier.padding(top = 4.dp)
+                        style = ListCaptionStyle,
+                        color = t.inkSecondary,
+                        modifier = Modifier.padding(top = Tokens.Space.xs)
                     )
                     val status = statusText
                     if (status != null) {
                         Text(
                             text = status,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (statusIsError) ERROR_RED else SUCCESS_GREEN,
-                            modifier = Modifier.padding(top = 4.dp)
+                            style = ListBodyStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = if (statusIsError) t.danger else t.success,
+                            modifier = Modifier.padding(top = Tokens.Space.xs)
                         )
                     }
                 }
 
-                if (filtered.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(text = stringResource(R.string.log_empty), color = TEXT_MUTED)
-                    }
-                } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        // 不加 key：日志允许出现完全相同的两条（同一毫秒同一模块），
-                        // 用 key 反而会撞车崩掉；列表只在内存里，条数上限 2000，直接按位置复用即可
-                        items(items = filtered) { entry -> LogRow(entry) }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = Tokens.Space.xl,
+                            vertical = Tokens.Space.sm
+                        ),
+                    shape = RoundedCornerShape(Tokens.Radius.lg),
+                    color = t.surface,
+                    border = BorderStroke(1.dp, t.line)
+                ) {
+                    if (filtered.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.log_empty),
+                                style = ListBodyStyle,
+                                color = t.inkSecondary
+                            )
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            // 不加 key：日志允许出现完全相同的两条（同一毫秒同一模块），
+                            // 用 key 反而会撞车崩掉；列表只在内存里，条数上限 2000，直接按位置复用即可
+                            itemsIndexed(items = filtered) { index, entry ->
+                                LogRow(entry)
+                                if (index != filtered.lastIndex) {
+                                    ListRowDivider()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -203,6 +243,10 @@ class LogActivity : ComponentActivity() {
         if (showClearConfirm) {
             AlertDialog(
                 onDismissRequest = { showClearConfirm = false },
+                shape = RoundedCornerShape(Tokens.Radius.lg),
+                containerColor = t.surface,
+                titleContentColor = t.ink,
+                textContentColor = t.inkSecondary,
                 title = { Text(text = stringResource(R.string.log_clear_confirm_title)) },
                 text = { Text(text = stringResource(R.string.log_clear_confirm_text)) },
                 confirmButton = {
@@ -214,7 +258,11 @@ class LogActivity : ComponentActivity() {
                             statusText = getString(R.string.log_cleared)
                         }
                     ) {
-                        Text(text = stringResource(R.string.log_clear_confirm_ok), color = ERROR_RED)
+                        Text(
+                            text = stringResource(R.string.log_clear_confirm_ok),
+                            style = ListBodyStyle,
+                            color = LocalTokens.current.danger
+                        )
                     }
                 },
                 dismissButton = {
@@ -226,44 +274,61 @@ class LogActivity : ComponentActivity() {
         }
     }
 
-    /** 一行日志：级别 + 时间 + 模块 + 正文。 */
+    /** 一行日志：级别徽标 + 时间 + 模块 + 正文；级别色全部来自主题令牌。 */
     @Composable
     private fun LogRow(entry: LogEntry) {
+        val t = LocalTokens.current
         val levelColor = when (entry.level) {
-            LogLevel.INFO -> INFO_BLUE
-            LogLevel.WARN -> WARN_AMBER
-            LogLevel.ERROR -> ERROR_RED
+            // 深色下 Legacy.info 的蓝太暗，改用语义色：信息=强调、警告、错误
+            LogLevel.INFO -> t.accent
+            LogLevel.WARN -> t.warning
+            LogLevel.ERROR -> t.danger
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .padding(
+                    horizontal = Tokens.Space.lg,
+                    vertical = Tokens.Space.sm
+                )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = entry.level.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = levelColor
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    color = t.surfaceAlt,
+                    shape = RoundedCornerShape(Tokens.Radius.sm),
+                    border = BorderStroke(1.dp, levelColor)
+                ) {
+                    Text(
+                        text = entry.level.label,
+                        modifier = Modifier.padding(
+                            horizontal = Tokens.Space.sm,
+                            vertical = Tokens.Space.xs
+                        ),
+                        style = ListCaptionStyle,
+                        fontWeight = FontWeight.Bold,
+                        color = levelColor
+                    )
+                }
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
                 Text(
                     text = formatLogTimestamp(entry.ts),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TEXT_MUTED,
+                    style = ListCaptionStyle,
+                    color = t.inkSecondary,
                     fontFamily = FontFamily.Monospace
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(Tokens.Space.sm))
                 Text(
                     text = entry.module,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TEXT_MUTED
+                    style = ListCaptionStyle,
+                    color = t.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
                 text = entry.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = TEXT_MAIN
+                style = ListBodyStyle,
+                color = t.ink
             )
         }
     }
@@ -356,10 +421,5 @@ class LogActivity : ComponentActivity() {
         /** UTF-8 的 BOM 头（EF BB BF）。 */
         private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
-        /** 「信息」级别用的蓝色。 */
-        private val INFO_BLUE = Tokens.Legacy.info
     }
 }
-
-/** 成功绿（与设置页保持一致）。 */
-private val SUCCESS_GREEN = Tokens.Legacy.successText

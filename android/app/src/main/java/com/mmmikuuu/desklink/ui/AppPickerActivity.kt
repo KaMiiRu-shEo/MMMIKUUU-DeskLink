@@ -15,19 +15,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,19 +45,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
+import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 桌搭应用选择器（任务 12 第 3 条）。
+ * 桌搭应用选择器（任务 12 第 3 条；任务 23 换新视觉并接入主题）。
  *
  * 三件事：
  * 1. 列出**第三方应用**：用 PackageManager.MATCH_ALL 拿全量清单，再用 flags 过掉系统应用
@@ -79,7 +85,14 @@ class AppPickerActivity : ComponentActivity() {
         store = SettingsStore.get(this)
         initialMode = intent.getStringExtra(EXTRA_MODE) ?: MODE_FOREGROUND
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
+            LaunchedEffect(Unit) {
+                if (!store.hasLoadedFromDisk) {
+                    store.load()
+                }
+            }
+            val settings by store.settings.collectAsState()
+            // 任务 23：本页跟随 appearance.themeMode；深色下所有组件都从 LocalTokens 取色
+            DeskLinkTheme(mode = themeModeOf(settings.appearance.themeMode)) {
                 PickerScreen()
             }
         }
@@ -95,6 +108,9 @@ class AppPickerActivity : ComponentActivity() {
     private fun PickerScreen() {
         val context = LocalContext.current
         val saveState by store.saveState.collectAsState()
+        // 减少动效是全局外观设置：只影响列表项进场的装饰动画，不改变勾选行为
+        val settings by store.settings.collectAsState()
+        val reduceMotion = settings.appearance.reduceMotion
 
         var loading by remember { mutableStateOf(true) }
         var allApps by remember { mutableStateOf<List<SelectableApp>>(emptyList()) }
@@ -174,16 +190,24 @@ class AppPickerActivity : ComponentActivity() {
             persist()
         }
 
-        Surface(modifier = Modifier.fillMaxSize(), color = PAGE_BG) {
+        val t = LocalTokens.current
+        Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
             Column(modifier = Modifier.fillMaxSize()) {
-                ScreenTopBar(
+                ListTopBar(
                     title = stringResource(R.string.picker_title),
                     onBack = { finish() }
                 )
 
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = Tokens.Space.xl,
+                            vertical = Tokens.Space.md
+                        )
+                ) {
                     // 前台 / 后台两个页签：单选与多选的规则不同，用同一个列表但勾选控件不同
-                    ChipRow(
+                    ListChipRow(
                         options = listOf(
                             MODE_FOREGROUND to stringResource(R.string.picker_tab_foreground),
                             MODE_BACKGROUND to stringResource(R.string.picker_tab_background)
@@ -191,7 +215,7 @@ class AppPickerActivity : ComponentActivity() {
                         selectedValue = tab,
                         onSelect = { value -> if (value != null) tab = value }
                     )
-                    NoteText(
+                    ListNote(
                         text = stringResource(
                             if (tab == MODE_FOREGROUND) {
                                 R.string.picker_note_foreground
@@ -203,11 +227,24 @@ class AppPickerActivity : ComponentActivity() {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text(stringResource(R.string.picker_search_hint)) },
+                        label = { Text(stringResource(R.string.picker_search_hint), style = ListCaptionStyle) },
                         singleLine = true,
+                        textStyle = ListBodyStyle,
+                        shape = RoundedCornerShape(Tokens.Radius.md),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = t.ink,
+                            unfocusedTextColor = t.ink,
+                            focusedContainerColor = t.surfaceAlt,
+                            unfocusedContainerColor = t.surfaceAlt,
+                            cursorColor = t.accent,
+                            focusedBorderColor = t.accent,
+                            unfocusedBorderColor = t.lineStrong,
+                            focusedLabelColor = t.accent,
+                            unfocusedLabelColor = t.inkSecondary
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp)
+                            .padding(top = Tokens.Space.sm)
                     )
                     Text(
                         text = stringResource(
@@ -222,9 +259,9 @@ class AppPickerActivity : ComponentActivity() {
                                 background.size
                             })
                         ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TEXT_MUTED,
-                        modifier = Modifier.padding(top = 6.dp)
+                        style = ListCaptionStyle,
+                        color = t.inkSecondary,
+                        modifier = Modifier.padding(top = Tokens.Space.sm)
                     )
                     Text(
                         text = when (saveState) {
@@ -232,9 +269,9 @@ class AppPickerActivity : ComponentActivity() {
                             is SaveState.Failed -> stringResource(R.string.picker_save_failed)
                             else -> stringResource(R.string.picker_saved_auto)
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (saveState is SaveState.Failed) ERROR_RED else TEXT_MUTED,
-                        modifier = Modifier.padding(top = 2.dp)
+                        style = ListCaptionStyle,
+                        color = if (saveState is SaveState.Failed) t.danger else t.inkSecondary,
+                        modifier = Modifier.padding(top = Tokens.Space.xs)
                     )
                 }
 
@@ -242,92 +279,162 @@ class AppPickerActivity : ComponentActivity() {
 
                 when {
                     loading -> Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = stringResource(R.string.picker_loading), color = TEXT_MUTED)
+                        Text(
+                            text = stringResource(R.string.picker_loading),
+                            style = ListBodyStyle,
+                            color = t.inkSecondary
+                        )
                     }
 
                     filtered.isEmpty() -> Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = stringResource(R.string.picker_empty), color = TEXT_MUTED)
+                        Text(
+                            text = stringResource(R.string.picker_empty),
+                            style = ListBodyStyle,
+                            color = t.inkSecondary
+                        )
                     }
 
                     else -> Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             // 53 个第三方应用不需要虚拟列表：用普通 Column + 滚动更稳，
                             // 也不会出现「切换页签后列表还停在旧位置」的问题
                             .verticalScroll(listScroll)
+                            .padding(horizontal = Tokens.Space.xl)
                     ) {
-                        for (app in filtered) {
-                            AppRow(
-                                app = app,
-                                selected = if (tab == MODE_FOREGROUND) {
-                                    foreground == app.pkg
-                                } else {
-                                    background.contains(app.pkg)
-                                },
-                                multiSelect = tab == MODE_BACKGROUND,
-                                onToggle = { toggle(app.pkg) }
-                            )
+                        ListSectionCard {
+                            for ((index, app) in filtered.withIndex()) {
+                                AppRow(
+                                    app = app,
+                                    selected = if (tab == MODE_FOREGROUND) {
+                                        foreground == app.pkg
+                                    } else {
+                                        background.contains(app.pkg)
+                                    },
+                                    multiSelect = tab == MODE_BACKGROUND,
+                                    reduceMotion = reduceMotion,
+                                    onToggle = { toggle(app.pkg) }
+                                )
+                                if (index != filtered.lastIndex) {
+                                    ListRowDivider()
+                                }
+                            }
                         }
+                        Spacer(modifier = Modifier.height(Tokens.Space.lg))
                         ProtectedSection(rows = protectedApps)
+                        Spacer(modifier = Modifier.height(Tokens.Space.xl))
                     }
                 }
             }
         }
     }
 
-    /** 一行可选应用：首字头像 + 应用名 + 包名 + 勾选控件。 */
+    /** 一行可选应用：首字头像 + 应用名 + 包名 + 已选徽标 + 勾选控件。 */
     @Composable
     private fun AppRow(
         app: SelectableApp,
         selected: Boolean,
         multiSelect: Boolean,
+        reduceMotion: Boolean,
         onToggle: () -> Unit
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggle)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+        val t = LocalTokens.current
+        // 进场只用 120ms 淡入；reduceMotion=true 时 ListEntrance 的时长是 0，直接到终态
+        ListEntrance(reduceMotion = reduceMotion) {
+            Row(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(ACCENT_BLUE.copy(alpha = 0.10f)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    // 选中行换成次级面，和未选中行拉开一层；颜色来自令牌，不写死
+                    .background(if (selected) t.surfaceAlt else t.surface)
+                    .clickable(onClick = onToggle)
+                    .heightIn(min = 64.dp)
+                    .padding(
+                        horizontal = Tokens.Space.md,
+                        vertical = Tokens.Space.sm
+                    ),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // 用应用名首字当图标：不加载 Drawable，主线程零 IO
-                Text(
-                    text = app.label.take(1),
-                    color = ACCENT_BLUE,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = app.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TEXT_MAIN
-                )
-                Text(
-                    text = app.pkg,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TEXT_MUTED
-                )
-            }
-            if (multiSelect) {
-                Checkbox(checked = selected, onCheckedChange = { onToggle() })
-            } else {
-                RadioButton(selected = selected, onClick = onToggle)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(t.accent.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // 用应用名首字当图标：不加载 Drawable，主线程零 IO
+                    Text(
+                        text = app.label.take(1),
+                        style = ListRowTitleStyle,
+                        color = t.accent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.width(Tokens.Space.md))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = app.label,
+                        style = ListRowTitleStyle,
+                        color = t.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = app.pkg,
+                        style = ListCaptionStyle,
+                        color = t.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selected) {
+                    Surface(
+                        color = t.accentFill,
+                        shape = RoundedCornerShape(Tokens.Radius.sm)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.picker_selected_badge),
+                            modifier = Modifier.padding(
+                                horizontal = Tokens.Space.sm,
+                                vertical = Tokens.Space.xs
+                            ),
+                            style = ListCaptionStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = t.onAccent
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(Tokens.Space.sm))
+                }
+                if (multiSelect) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = { onToggle() },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = t.accentFill,
+                            checkmarkColor = t.onAccent,
+                            uncheckedColor = t.lineStrong
+                        )
+                    )
+                } else {
+                    RadioButton(
+                        selected = selected,
+                        onClick = onToggle,
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = t.accentFill,
+                            unselectedColor = t.lineStrong
+                        )
+                    )
+                }
             }
         }
     }
@@ -340,38 +447,37 @@ class AppPickerActivity : ComponentActivity() {
      */
     @Composable
     private fun ProtectedSection(rows: List<ProtectedApp>) {
-        Column {
-            Spacer(modifier = Modifier.height(10.dp))
-            SectionCard(title = stringResource(R.string.picker_protected_title)) {
-                NoteText(text = stringResource(R.string.picker_protected_note))
-                for (row in rows) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = row.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = DISABLED_GRAY
-                            )
-                            Text(
-                                text = row.pkg,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DISABLED_GRAY
-                            )
-                        }
+        val t = LocalTokens.current
+        ListSectionCard(title = stringResource(R.string.picker_protected_title)) {
+            ListNote(text = stringResource(R.string.picker_protected_note))
+            for ((index, row) in rows.withIndex()) {
+                if (index > 0) ListRowDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = Tokens.Space.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.picker_protected_tag),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = WARN_AMBER
+                            text = row.label,
+                            style = ListRowTitleStyle,
+                            color = t.disabled
+                        )
+                        Text(
+                            text = row.pkg,
+                            style = ListCaptionStyle,
+                            color = t.disabled
                         )
                     }
+                    Text(
+                        text = stringResource(R.string.picker_protected_tag),
+                        style = ListCaptionStyle,
+                        color = t.warning
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
