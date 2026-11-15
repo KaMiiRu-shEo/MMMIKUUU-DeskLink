@@ -1084,7 +1084,15 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 「错误」状态下的一行原因（任务要求：错误时下面一行给原因）。
+     * 「错误」状态下顶部那条红色横幅（任务 11 引入；任务 26 起承载全部连接类报错）。
+     *
+     * 三行内容，全部来自 strings.xml：
+     * 1. `错误原因：<短原因>`（main_reason_*，原有）；
+     * 2. `<详细排错提示>`（connection_hint_*，任务 26 从底部 Toast 搬进来）；
+     * 3. `从未连接成功：…`（只在从没连上过时补一句）。
+     *
+     * 出现时机（使用者口径）：token 错 / 配置不全立即出现；连线类要用户点过「连接」还没连上才出现，
+     * 平时自动重连一律静默 —— 只改状态文字，不弹窗。
      *
      * 为什么放在 ControlContent 上面而不是里面：ControlContent 的签名里没有「原因」这个入参，
      * 而共用组件的硬性要求是**只显示四态文字**。所以原因做成状态区上面的一条独立横幅，
@@ -1115,6 +1123,13 @@ class MainActivity : ComponentActivity() {
                     text = stringResource(R.string.main_error_reason, connectionReason(error.reason)),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
+                    color = ERROR_TEXT
+                )
+                // 详细排错提示：原来是一条底部 Toast（使用者嫌「显示不全、风格不统一」），
+                // 任务 26 收尾时搬进这条横幅；文案仍是 strings.xml 里原有的 connection_hint_*，没有第二份。
+                Text(
+                    text = connectionHint(error.reason),
+                    style = MaterialTheme.typography.bodySmall,
                     color = ERROR_TEXT
                 )
                 // 第二行补充：只有「从没连上过」才补一句排错方向；
@@ -1211,12 +1226,6 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * 错误原因的一句话说明。
-     *
-     * 只给「是什么原因」，不写长排错步骤：它要放在状态下面当一行，长句会把横屏的面板挤到滚动区外面。
-     * 详细的四类排错文案仍在 connection_hint_*，任务 12 的设置页 / 日志页会用到。
-     */
-    /**
      * 上次在线的诊断（错误横幅与状态块共用；算法在 net/LinkDiagnosis.kt，纯 JVM 有单测）。
      */
     private fun lastOnlineDiagnosis(lastOnlineAt: Long?): LinkDiagnosis =
@@ -1245,6 +1254,27 @@ class MainActivity : ComponentActivity() {
         return stringResource(R.string.connection_history_status, formatOnlineClock(at), ago)
     }
 
+    /**
+     * 每类连接错误的**详细排错提示**（文案在 strings.xml 的 `connection_hint_*`）。
+     *
+     * 任务 26 之前这些句子是底部 Toast 弹出来的（使用者评价：显示不全、风格和面板不统一）；
+     * 现在改由主面板顶部的错误横幅承载 —— 位置固定、能一次看全、和面板同一套配色。
+     */
+    @Composable
+    private fun connectionHint(reason: LinkError): String = when (reason) {
+        LinkError.ConfigMissing -> stringResource(R.string.connection_hint_config)
+        LinkError.TokenInvalid -> stringResource(R.string.connection_hint_token)
+        LinkError.HostUnreachable -> stringResource(R.string.connection_hint_host)
+        LinkError.AgentDown -> stringResource(R.string.connection_hint_agent)
+        LinkError.Unknown -> stringResource(R.string.connection_hint_unknown)
+    }
+
+    /**
+     * 错误原因的**一句话**说明。
+     *
+     * 只给「是什么原因」，不写长排错步骤：它要放在状态下面当一行，长句会把横屏的面板挤到滚动区外面。
+     * 详细的排错步骤是 [connectionHint]（connection_hint_*），紧挨着排在它下面。
+     */
     @Composable
     private fun connectionReason(reason: LinkError): String = when (reason) {
         LinkError.ConfigMissing -> stringResource(R.string.main_reason_config_missing)
