@@ -160,10 +160,16 @@ def test_index_skeleton_and_redirect(tmp_path):
             response = await client.get("/ui")
             assert response.status == 200
             html = await response.text()
-            assert "<!-- 任务 28 填面板 -->" in html
-            assert "<!-- 任务 29 填设置 -->" in html
+            # 任务 32 收口：旧占位注释已经被真实页面替换，断言跟着改成真实锚点。
+            # 两个 tab、两个挂载点、三个脚本与面板样式都必须真的在页面里。
+            assert 'id="tab-panel"' in html
+            assert 'id="tab-settings"' in html
+            assert 'id="settings-mount"' in html
             assert "面板" in html and "设置" in html
             assert "tokens.css" in html and "app.js" in html
+            assert "/ui/dashboard.css" in html and "/ui/dashboard.js" in html
+            assert "/ui/settings.js" in html
+            assert "/ui/settings.css" not in html, "设置页样式由 settings.js 按需注入"
 
             response = await client.get("/", allow_redirects=False)
             assert response.status == 302
@@ -178,6 +184,19 @@ def test_index_skeleton_and_redirect(tmp_path):
             response = await client.get("/ui/app.js")
             assert response.status == 200
             assert response.headers["Content-Type"].startswith("application/javascript")
+
+            # 任务 32：打包后靠 ui_routes.WEB_DIR 找文件，这 4 个也必须是 200，
+            # 否则 exe 里会出现「面板能开、设置页 404」这种只在打包后才暴露的问题。
+            for name, content_type in (
+                ("dashboard.css", "text/css"),
+                ("dashboard.js", "application/javascript"),
+                ("settings.html", "text/html"),
+                ("settings.js", "application/javascript"),
+                ("settings.css", "text/css"),
+            ):
+                response = await client.get("/ui/" + name)
+                assert response.status == 200, name
+                assert response.headers["Content-Type"].startswith(content_type), name
         finally:
             await client.close()
 

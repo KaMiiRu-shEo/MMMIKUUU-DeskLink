@@ -6,7 +6,8 @@
  *   - 二维码默认不出图，显示 60 秒后自动清空 <img> 并清理计时器；
  *   - 日志只用 textContent 逐行写入，绝不把日志原文当 HTML 拼接；
  *   - 页面不可见、切到设置 tab、页面关闭时，都停轮询并清计时器。
- * 依赖 app.js 暴露的 window.DeskLink.apiGet / apiPost（不修改它的函数）。
+ * 依赖 app.js 暴露的 window.DeskLink.apiGet / apiPost / copyText / connectionLine
+ * （任务 32 去重：剪贴板与连接串不再在本文件里各写一份）。
  */
 "use strict";
 
@@ -94,7 +95,8 @@
 
   function getApi() {
     var bridge = window.DeskLink;
-    if (!bridge || typeof bridge.apiGet !== "function" || typeof bridge.apiPost !== "function") {
+    if (!bridge || typeof bridge.apiGet !== "function" || typeof bridge.apiPost !== "function"
+        || typeof bridge.copyText !== "function" || typeof bridge.connectionLine !== "function") {
       throw new Error("页面骨架脚本还没加载好，请刷新页面");
     }
     return bridge;
@@ -167,41 +169,7 @@
   }
 
   // ---------- 剪贴板 ----------
-
-  function fallbackCopy(text) {
-    var area = document.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "readonly");
-    area.style.position = "fixed";
-    area.style.top = "0";
-    area.style.left = "0";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    var copied = false;
-    try {
-      area.select();
-      area.setSelectionRange(0, area.value.length);
-      copied = document.execCommand("copy");
-    } catch (err) {
-      copied = false;
-    }
-    document.body.removeChild(area);
-    return copied;
-  }
-
-  async function writeClipboard(text) {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      try {
-        await navigator.clipboard.writeText(text);
-        return;
-      } catch (err) {
-        // 权限被拒时继续走下面的兜底，页面要能在普通浏览器里复制
-      }
-    }
-    if (!fallbackCopy(text)) {
-      throw new Error("浏览器拒绝了剪贴板访问");
-    }
-  }
+  // 唯一的实现在 app.js 的 copyText()；这里只负责「按钮闪一下 + 读屏提示」的界面反馈。
 
   function setFeedback(text) {
     setText(refs.copyFeedback, text);
@@ -237,7 +205,7 @@
       return;
     }
     try {
-      await writeClipboard(text);
+      await getApi().copyText(text);
       setFeedback(successText || "已复制" + label);
       flashButton(button, "已复制");
     } catch (err) {
@@ -260,9 +228,8 @@
     if (!data || !data.host) {
       return "";
     }
-    var prefix = CONNECT_INCLUDE_SCHEME ? "http://" : "";
-    var tokenPart = state.token || "<未设置>";
-    return prefix + data.host + ":" + data.port + "  token=" + tokenPart;
+    // 格式由 app.js 统一维护，与托盘 tray.py 的 connection_text() 保持一致
+    return getApi().connectionLine(data.host, data.port, state.token, CONNECT_INCLUDE_SCHEME);
   }
 
   // ---------- token ----------

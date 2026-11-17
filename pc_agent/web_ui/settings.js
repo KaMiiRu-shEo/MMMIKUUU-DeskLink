@@ -1059,35 +1059,6 @@
     return hex;
   }
 
-  function fallbackCopy(text) {
-    try {
-      var area = document.createElement("textarea");
-      area.value = text;
-      area.setAttribute("readonly", "");
-      area.style.position = "fixed";
-      area.style.top = "0";
-      area.style.left = "-9999px";
-      document.body.appendChild(area);
-      area.select();
-      var ok = document.execCommand("copy");
-      document.body.removeChild(area);
-      return ok === true;
-    } catch (error) {
-      return false;
-    }
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      return navigator.clipboard.writeText(text).then(function () {
-        return true;
-      }).catch(function () {
-        return fallbackCopy(text);
-      });
-    }
-    return Promise.resolve(fallbackCopy(text));
-  }
-
   function randomToken() {
     if (!els || !loaded || isBusy()) {
       return;
@@ -1101,12 +1072,16 @@
       showTokenNote("已生成 32 位十六进制 token，记得点「保存」写入配置。");
       return;
     }
-    copyText(token).then(function (ok) {
-      if (ok) {
-        showTokenNote("已生成 32 位十六进制 token，并已复制到剪贴板；记得点「保存」。");
-      } else {
-        showTokenNote("已生成 32 位十六进制 token；自动复制失败，请点「显示」后手动复制。");
-      }
+    var bridge = window.DeskLink;
+    if (!bridge || typeof bridge.copyText !== "function") {
+      showTokenNote("已生成 32 位十六进制 token；复制功能不可用，请点「显示」后手动复制。");
+      return;
+    }
+    // 任务 32 去重：剪贴板实现在 app.js，设置页不再自己维护一套兜底
+    bridge.copyText(token).then(function () {
+      showTokenNote("已生成 32 位十六进制 token，并已复制到剪贴板；记得点「保存」。");
+    }).catch(function () {
+      showTokenNote("已生成 32 位十六进制 token；自动复制失败，请点「显示」后手动复制。");
     });
   }
 

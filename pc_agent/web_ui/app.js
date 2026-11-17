@@ -1,11 +1,16 @@
-/* DeskLink 控制台前端骨架（任务 27）
+/* DeskLink 控制台前端骨架（任务 27；任务 32 收口）
  *
- * 这个文件只做两件事：tab 切换 + 一个最小的 API 封装。
+ * 这个文件做四件事：tab 切换、最小的 API 封装、剪贴板、连接串拼装。
  * 任务 28（面板）与任务 29（设置）只许新增自己的页面文件，不许改下面这几个函数的签名：
  *   apiGet(path)          读 JSON
  *   apiPut(path, body)    发 PUT
  *   apiPost(path, body)   发 POST
  *   activateTab(name)     切到某个 tab（"panel" / "settings"）
+ *   copyText(text)        写剪贴板（优先 navigator.clipboard，失败回退 execCommand）
+ *   connectionLine(...)   拼「http://IP:端口  token=...」一行
+ *
+ * 任务 32 去重：面板与设置页原先各写了一份剪贴板兜底，面板与托盘各拼了一份连接串。
+ * 跨语言的托盘那份只能留在 tray.py；页面侧的两份统一收进这里，改格式只改这一处。
  * 颜色一律用 CSS 变量（tokens.css 是唯一来源），本文件不出现任何色值。
  */
 "use strict";
@@ -69,6 +74,53 @@
     return parseResponse(response);
   }
 
+  // 把文本写进剪贴板：页面内唯一实现，面板页与设置页都调用这里。
+  // 先试异步剪贴板 API；浏览器拒绝（无用户手势 / 权限被拒）时回退到隐藏 textarea。
+  function fallbackCopyText(text) {
+    var area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "readonly");
+    area.style.position = "fixed";
+    area.style.top = "0";
+    area.style.left = "0";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    var copied = false;
+    try {
+      area.select();
+      area.setSelectionRange(0, area.value.length);
+      copied = document.execCommand("copy");
+    } catch (err) {
+      copied = false;
+    }
+    document.body.removeChild(area);
+    return copied;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (err) {
+        // 权限被拒时继续走下面的兜底，页面要能在普通浏览器里复制
+      }
+    }
+    if (!fallbackCopyText(text)) {
+      throw new Error("浏览器拒绝了剪贴板访问");
+    }
+  }
+
+  // 连接信息一行：与 pc_agent/tray.py 的 connection_text() 保持同一格式
+  // （http:// + IP + : + 端口 + 两个空格 + token= + token；token 为空时写 <未设置>）。
+  function connectionLine(host, port, token, includeScheme) {
+    if (!host) {
+      return "";
+    }
+    var prefix = includeScheme === false ? "" : "http://";
+    return prefix + host + ":" + port + "  token=" + (token || "<未设置>");
+  }
+
   function activateTab(name) {
     if (TAB_NAMES.indexOf(name) === -1) {
       name = "panel";
@@ -128,7 +180,9 @@
     apiGet: apiGet,
     apiPut: apiPut,
     apiPost: apiPost,
-    activateTab: activateTab
+    activateTab: activateTab,
+    copyText: copyText,
+    connectionLine: connectionLine
   };
 
   document.addEventListener("DOMContentLoaded", function () {
