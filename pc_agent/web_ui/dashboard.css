@@ -1,0 +1,729 @@
+/* DeskLink 控制台 · 面板页（任务 28）
+ *
+ * 只服务「面板」tab；颜色、字号、圆角、间距全部引用 tokens.css 的变量。
+ * 本文件不出现任何十六进制色值，也不使用渐变、模糊与大圆角阴影。
+ * 布局：窄屏四块纵向排列；宽度 >= 820px 时连接信息与二维码并排，
+ * 服务与日志各占一整行（仍有明确的上下顺序，不改变四块先后）。
+ *
+ * 所有选择器都带 #tab-panel 前缀：dashboard.css 是全局加载的，
+ * 设置页的 .btn / .icon 等同名类不能被这里污染。
+ */
+
+#tab-panel .dash {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 局部兜底：带 hidden 的块一定不显示，避免被 display:flex 之类覆盖 */
+#tab-panel .dash [hidden] {
+  display: none !important;
+}
+
+/* 内联 SVG：24×24 视框、线宽 2；颜色继承按钮文字色，不写任何色值 */
+#tab-panel .icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 图标定义区本身不占布局 */
+#tab-panel .icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+/* 仅供读屏与复制结果播报，不占视觉位置 */
+#tab-panel .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+
+/* ---------- 面板抬头 ---------- */
+
+#tab-panel .dash-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+#tab-panel .dash-title {
+  margin: 0;
+  font-size: var(--font-20);
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+}
+
+#tab-panel .dash-sub {
+  margin: var(--space-1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+#tab-panel .dash-sync {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+
+#tab-panel .sync-dot {
+  width: var(--space-2);
+  height: var(--space-2);
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+#tab-panel .dash-sync[data-state="ok"] .sync-dot {
+  background: var(--success);
+}
+
+#tab-panel .dash-sync[data-state="error"] .sync-dot {
+  background: var(--danger);
+}
+
+#tab-panel .dash-sync[data-state="paused"] .sync-dot {
+  background: var(--warning);
+}
+
+/* ---------- 四块卡片的公共骨架 ---------- */
+
+#tab-panel .dash-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+#tab-panel .dash-card {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+#tab-panel .card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+#tab-panel .card-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--font-16);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* 8px 小方块是四块卡片唯一的装饰母题，与手机端区块头保持同一语言 */
+#tab-panel .card-mark {
+  width: var(--space-2);
+  height: var(--space-2);
+  flex: none;
+  background: var(--accent);
+}
+
+#tab-panel .card-mark--accent2 {
+  background: var(--accent-2);
+}
+
+#tab-panel .card-mark--success {
+  background: var(--success);
+}
+
+#tab-panel .card-mark--muted {
+  background: var(--text-muted);
+}
+
+#tab-panel .card-note {
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  line-height: 1.5;
+  text-align: right;
+}
+
+#tab-panel .hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  line-height: 1.6;
+}
+
+/* ---------- 按钮 ---------- */
+
+#tab-panel .btn {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: var(--space-8);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-12);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#tab-panel .btn:hover {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+#tab-panel .btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+#tab-panel .btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+#tab-panel .btn .icon {
+  width: var(--space-5);
+  height: var(--space-5);
+}
+
+#tab-panel .btn--quiet {
+  border-color: var(--border);
+  background: none;
+  color: var(--text-muted);
+}
+
+#tab-panel .btn--quiet:hover {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+#tab-panel .btn--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+#tab-panel .btn--primary:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  filter: brightness(1.08);
+}
+
+#tab-panel .btn--danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+#tab-panel .btn--danger:hover {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-accent);
+}
+
+#tab-panel .btn--accent2 {
+  border-color: var(--accent-2);
+  background: var(--accent-2);
+  color: var(--on-accent);
+}
+
+#tab-panel .btn--accent2:hover {
+  border-color: var(--accent-2);
+  background: var(--accent-2);
+  color: var(--on-accent);
+  filter: brightness(1.08);
+}
+
+#tab-panel .btn--outline-accent2 {
+  border-color: var(--accent-2);
+  background: none;
+  color: var(--accent-2);
+}
+
+#tab-panel .btn--outline-accent2:hover {
+  background: var(--accent-2);
+  color: var(--on-accent);
+}
+
+#tab-panel .btn--wide {
+  width: 100%;
+  min-height: var(--space-10);
+  font-size: var(--font-14);
+}
+
+#tab-panel .btn--small {
+  min-height: var(--space-8);
+  padding: var(--space-1) var(--space-2);
+}
+
+#tab-panel .btn--small .icon {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+/* ---------- 1. 连接信息 ---------- */
+
+#tab-panel .info-list {
+  display: flex;
+  flex-direction: column;
+}
+
+#tab-panel .info-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+#tab-panel .info-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+#tab-panel .info-row:first-child {
+  padding-top: 0;
+}
+
+#tab-panel .info-label {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+#tab-panel .info-value {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--font-14);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#tab-panel .info-value--token {
+  letter-spacing: 0.08em;
+}
+
+#tab-panel .info-value--token.is-plain {
+  letter-spacing: 0;
+  font-size: var(--font-12);
+}
+
+/* token 的「显示 / 隐藏」按钮：按 aria-pressed 换眼睛图标 */
+#tab-panel .token-toggle .icon-eye-off {
+  display: none;
+}
+
+#tab-panel .token-toggle[aria-pressed="true"] .icon-eye-on {
+  display: none;
+}
+
+#tab-panel .token-toggle[aria-pressed="true"] .icon-eye-off {
+  display: inline;
+}
+
+
+#tab-panel .info-actions {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+#tab-panel .connect-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}
+
+#tab-panel .connect-footer .hint {
+  text-align: center;
+}
+
+/* ---------- 2. 二维码 ---------- */
+
+#tab-panel .qr-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+#tab-panel .qr-body .btn--wide {
+  justify-content: center;
+}
+
+#tab-panel .qr-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--font-12);
+  line-height: 1.6;
+}
+
+#tab-panel .qr-warn .icon {
+  width: var(--space-4);
+  height: var(--space-4);
+  margin-top: 0;
+}
+
+#tab-panel .qr-stage {
+  align-self: center;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--text);
+  line-height: 0;
+}
+
+#tab-panel .qr-img {
+  display: block;
+  width: 240px;
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+#tab-panel .qr-note {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--font-12);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+#tab-panel .qr-note:empty {
+  display: none;
+}
+
+/* ---------- 3. 服务 ---------- */
+
+#tab-panel .service-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+#tab-panel .service-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 150px;
+}
+
+#tab-panel .state-dot {
+  width: var(--space-3);
+  height: var(--space-3);
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+#tab-panel .service-state[data-state="running"] .state-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 var(--space-1) var(--success-soft);
+}
+
+#tab-panel .service-state[data-state="starting"] .state-dot {
+  background: var(--warning);
+  box-shadow: 0 0 0 var(--space-1) var(--warning-soft);
+}
+
+#tab-panel .service-state[data-state="stopped"] .state-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 var(--space-1) var(--danger-soft);
+}
+
+#tab-panel .state-label {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  line-height: 1.4;
+}
+
+#tab-panel .state-text {
+  display: block;
+  margin-top: 0;
+  font-size: var(--font-20);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+#tab-panel .stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  margin: 0;
+}
+
+#tab-panel .stat {
+  margin: 0;
+}
+
+#tab-panel .stat dt {
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  line-height: 1.4;
+}
+
+#tab-panel .stat dd {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-16);
+  line-height: 1.3;
+}
+
+#tab-panel .stat-number {
+  font-family: var(--font-mono);
+  font-size: var(--font-28);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+#tab-panel .stat-unit {
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+#tab-panel .service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+#tab-panel .service-actions .btn {
+  flex: 1 1 96px;
+  min-height: var(--space-10);
+  font-size: var(--font-14);
+}
+
+#tab-panel .op-note {
+  min-height: 1.6em;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+#tab-panel .op-note[data-kind="ok"] {
+  color: var(--success);
+}
+
+#tab-panel .op-note[data-kind="error"] {
+  color: var(--danger);
+}
+
+/* ---------- 4. 日志尾 ---------- */
+
+#tab-panel .log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+#tab-panel .log-updated {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+
+#tab-panel .log-path {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+#tab-panel .log-path-label {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--font-12);
+  line-height: 1.6;
+}
+
+#tab-panel .log-path-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+#tab-panel .log-path-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  white-space: normal;
+}
+
+#tab-panel .log-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+#tab-panel .log-lines {
+  max-height: 360px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--space-2) 0;
+  scrollbar-color: var(--border-strong) var(--surface-2);
+  scrollbar-width: thin;
+}
+
+#tab-panel .log-line {
+  display: grid;
+  grid-template-columns: 3.2em minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+
+#tab-panel .log-line:hover {
+  background: var(--surface);
+}
+
+#tab-panel .log-no {
+  color: var(--text-muted);
+  text-align: right;
+  user-select: none;
+}
+
+#tab-panel .log-text {
+  min-width: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+#tab-panel .log-empty {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  line-height: 1.6;
+}
+
+#tab-panel .log-empty.is-error {
+  color: var(--danger);
+}
+
+/* ---------- 响应式 ---------- */
+
+@media (min-width: 820px) {
+  #tab-panel .dash-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+
+  #tab-panel .dash-card--service,
+  #tab-panel .dash-card--logs {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 520px) {
+  #tab-panel .dash {
+    gap: var(--space-4);
+  }
+
+  #tab-panel .dash-head {
+    align-items: flex-start;
+  }
+
+  #tab-panel .dash-sync {
+    margin-left: 0;
+    white-space: normal;
+  }
+
+  #tab-panel .dash-card {
+    padding: var(--space-4);
+  }
+
+  #tab-panel .card-head {
+    align-items: flex-start;
+  }
+
+  #tab-panel .card-note {
+    max-width: 10em;
+  }
+
+  #tab-panel .qr-img {
+    width: 220px;
+  }
+
+  #tab-panel .service-actions .btn {
+    flex: 1 1 88px;
+  }
+
+  #tab-panel .log-updated {
+    width: 100%;
+    margin-left: 0;
+  }
+}

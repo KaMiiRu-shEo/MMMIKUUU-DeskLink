@@ -116,11 +116,266 @@
 
   <main>
     <section class="panel" id="tab-panel" role="tabpanel" aria-labelledby="tab-btn-panel">
-      <!-- 任务 28 填面板 -->
-      <div class="empty">
-        <strong>面板</strong>
-        连接信息、二维码、服务启停与日志会放在这里。
+      <!-- 任务 28：面板（只在本区块内搭四块，顺序固定：连接信息 / 二维码 / 服务 / 日志尾） -->
+      <link rel="stylesheet" href="/ui/dashboard.css">
+      <svg class="icon-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+        <symbol id="icon-copy" viewBox="0 0 24 24">
+          <rect x="9" y="9" width="11" height="11" rx="1.5"></rect>
+          <path d="M5 15V6a3 3 0 0 1 3-3h9"></path>
+        </symbol>
+        <symbol id="icon-eye" viewBox="0 0 24 24">
+          <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path>
+          <circle cx="12" cy="12" r="2.5"></circle>
+        </symbol>
+        <symbol id="icon-eye-off" viewBox="0 0 24 24">
+          <path d="m3 3 18 18"></path>
+          <path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17.4 17.4 0 0 1-3.5 3.9"></path>
+          <path d="M6.7 7.4A16.5 16.5 0 0 0 2.5 12s3.5 6 9.5 6c1.5 0 2.8-.4 4-1"></path>
+          <circle cx="12" cy="12" r="2.5"></circle>
+        </symbol>
+        <symbol id="icon-refresh" viewBox="0 0 24 24">
+          <path d="M20 11.5a8 8 0 1 1-2.5-5.8"></path>
+          <path d="M20 4v7h-7"></path>
+        </symbol>
+        <symbol id="icon-file" viewBox="0 0 24 24">
+          <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"></path>
+          <path d="M14 3v5h5"></path>
+        </symbol>
+        <symbol id="icon-play" viewBox="0 0 24 24">
+          <path d="M8 5.5v13l11-6.5Z"></path>
+        </symbol>
+        <symbol id="icon-stop" viewBox="0 0 24 24">
+          <rect x="6" y="6" width="12" height="12" rx="1"></rect>
+        </symbol>
+        <symbol id="icon-restart" viewBox="0 0 24 24">
+          <path d="M4 12a8 8 0 0 1 13.6-5.7L20 8.5"></path>
+          <path d="M20 4v4.5h-4.5"></path>
+          <path d="M20 12a8 8 0 0 1-13.6 5.7L4 15.5"></path>
+          <path d="M4 20v-4.5h4.5"></path>
+        </symbol>
+        <symbol id="icon-warning" viewBox="0 0 24 24">
+          <path d="M12 3 22 20H2Z"></path>
+          <path d="M12 9v5"></path>
+          <path d="M12 17.5v.01"></path>
+        </symbol>
+        <symbol id="icon-qr" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+          <rect x="14" y="14" width="3" height="3"></rect>
+          <rect x="19" y="14" width="2" height="2"></rect>
+          <rect x="14" y="19" width="2" height="2"></rect>
+          <rect x="19" y="19" width="2" height="2"></rect>
+        </symbol>
+      </svg>
+
+      <div class="dash">
+        <header class="dash-head">
+          <div>
+            <h2 class="dash-title">面板</h2>
+            <p class="dash-sub">手机要填的 IP、端口、token——在这里一眼看全，点一下就能复制。</p>
+          </div>
+          <p class="dash-sync" id="dash-sync" role="status" aria-live="polite">
+            <span class="sync-dot" aria-hidden="true"></span>
+            <span id="dash-sync-text">等待同步</span>
+          </p>
+        </header>
+
+        <div class="dash-grid">
+          <!-- 1. 连接信息 -->
+          <section class="dash-card dash-card--connect" aria-labelledby="connect-title">
+            <div class="card-head">
+              <h3 class="card-title" id="connect-title"><span class="card-mark" aria-hidden="true"></span>连接信息</h3>
+              <span class="card-note">手机端照此填写</span>
+            </div>
+
+            <div class="info-list">
+              <div class="info-row">
+                <span class="info-label">电脑名称</span>
+                <span class="info-value" id="info-pc-name">—</span>
+                <div class="info-actions">
+                  <button class="btn btn--quiet btn--small" type="button" data-copy-field="pcName"
+                          aria-label="复制电脑名称" disabled>
+                    <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                    <span class="btn-text">复制</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="info-row">
+                <span class="info-label">本机 IP</span>
+                <span class="info-value" id="info-host">—</span>
+                <div class="info-actions">
+                  <button class="btn btn--quiet btn--small" type="button" data-copy-field="host"
+                          aria-label="复制本机 IP" disabled>
+                    <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                    <span class="btn-text">复制</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="info-row">
+                <span class="info-label">服务端口</span>
+                <span class="info-value" id="info-port">—</span>
+                <div class="info-actions">
+                  <button class="btn btn--quiet btn--small" type="button" data-copy-field="port"
+                          aria-label="复制服务端口" disabled>
+                    <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                    <span class="btn-text">复制</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="info-row">
+                <span class="info-label">访问 token</span>
+                <span class="info-value info-value--token" id="info-token">••••••</span>
+                <div class="info-actions">
+                  <button class="btn btn--quiet btn--small token-toggle" id="token-toggle" type="button"
+                          aria-pressed="false" aria-label="显示 token" disabled>
+                    <svg class="icon icon-eye-on" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-eye"></use></svg>
+                    <svg class="icon icon-eye-off" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-eye-off"></use></svg>
+                    <span class="btn-text" id="token-toggle-text">显示</span>
+                  </button>
+                  <button class="btn btn--quiet btn--small" id="info-token-copy" type="button"
+                          data-copy-field="token" aria-label="复制 token" disabled>
+                    <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                    <span class="btn-text">复制</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="info-row">
+                <span class="info-label">就绪端口</span>
+                <span class="info-value" id="info-ready-port">—</span>
+                <div class="info-actions">
+                  <button class="btn btn--quiet btn--small" type="button" data-copy-field="readyPort"
+                          aria-label="复制就绪端口" disabled>
+                    <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                    <span class="btn-text">复制</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="connect-footer">
+              <button class="btn btn--primary btn--wide" id="copy-connection" type="button" disabled>
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                <span class="btn-text">复制整串连接信息</span>
+              </button>
+              <p class="hint">一行格式，与托盘「复制连接信息」一致——粘到手机设置里即可。</p>
+            </div>
+          </section>
+
+          <!-- 2. 二维码 -->
+          <section class="dash-card dash-card--qr" aria-labelledby="qr-title">
+            <div class="card-head">
+              <h3 class="card-title" id="qr-title"><span class="card-mark card-mark--accent2" aria-hidden="true"></span>二维码</h3>
+              <span class="card-note">60 秒后自动隐藏</span>
+            </div>
+
+            <div class="qr-body">
+              <button class="btn btn--accent2 btn--wide" id="qr-toggle" type="button"
+                      aria-expanded="false" aria-controls="qr-stage">
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-qr"></use></svg>
+                <span class="btn-text" id="qr-toggle-text">显示二维码（60 秒）</span>
+              </button>
+              <p class="qr-warn">
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-warning"></use></svg>
+                <span>此码含 token，请勿在公共场合展示。</span>
+              </p>
+              <div class="qr-stage" id="qr-stage" hidden>
+                <img class="qr-img" id="qr-img" alt="DeskLink 配对二维码" width="360" height="360">
+              </div>
+              <p class="qr-note" id="qr-note" role="status" aria-live="polite"></p>
+            </div>
+          </section>
+
+          <!-- 3. 服务 -->
+          <section class="dash-card dash-card--service" aria-labelledby="service-title">
+            <div class="card-head">
+              <h3 class="card-title" id="service-title"><span class="card-mark card-mark--success" aria-hidden="true"></span>服务</h3>
+              <span class="card-note">控制台不受启停影响</span>
+            </div>
+
+            <div class="service-body">
+              <div class="service-state" id="service-state" data-state="unknown">
+                <span class="state-dot" aria-hidden="true"></span>
+                <div>
+                  <span class="state-label">服务状态</span>
+                  <strong class="state-text" id="service-state-text">读取中</strong>
+                </div>
+              </div>
+              <dl class="stats">
+                <div class="stat">
+                  <dt>当前连接</dt>
+                  <dd><span class="stat-number" id="stat-peers">0</span><span class="stat-unit">个</span></dd>
+                </div>
+                <div class="stat">
+                  <dt>电源状态</dt>
+                  <dd><span id="stat-power">读取中</span></dd>
+                </div>
+              </dl>
+            </div>
+
+            <div class="service-actions" role="group" aria-label="服务操作">
+              <button class="btn btn--primary" id="svc-start" type="button" disabled>
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-play"></use></svg>
+                <span class="btn-text">启动</span>
+              </button>
+              <button class="btn btn--danger" id="svc-stop" type="button" disabled>
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-stop"></use></svg>
+                <span class="btn-text">停止</span>
+              </button>
+              <button class="btn btn--outline-accent2" id="svc-restart" type="button" disabled>
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-restart"></use></svg>
+                <span class="btn-text">重启</span>
+              </button>
+            </div>
+            <p class="op-note" id="service-note" role="status" aria-live="polite"></p>
+          </section>
+
+          <!-- 4. 日志尾 -->
+          <section class="dash-card dash-card--logs" aria-labelledby="logs-title">
+            <div class="card-head">
+              <h3 class="card-title" id="logs-title"><span class="card-mark card-mark--muted" aria-hidden="true"></span>日志尾</h3>
+              <span class="card-note" id="logs-meta">最近 100 行</span>
+            </div>
+
+            <div class="log-toolbar">
+              <button class="btn btn--quiet" id="logs-refresh" type="button">
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+                <span class="btn-text">刷新</span>
+              </button>
+              <button class="btn btn--quiet" id="logs-path-toggle" type="button"
+                      aria-expanded="false" aria-controls="log-path-box" disabled>
+                <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-file"></use></svg>
+                <span class="btn-text">打开日志文件</span>
+              </button>
+              <span class="log-updated" id="log-updated">尚未读取</span>
+            </div>
+
+            <div class="log-path" id="log-path-box" hidden>
+              <p class="log-path-label">浏览器不能直接打开本地路径——日志文件在：</p>
+              <div class="log-path-row">
+                <code class="log-path-text" id="log-path">尚未读取</code>
+                <button class="btn btn--quiet btn--small" id="log-path-copy" type="button" disabled>
+                  <svg class="icon" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                  <span class="btn-text">复制路径</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="log-box">
+              <div class="log-lines" id="log-lines" role="log" aria-label="日志内容"></div>
+              <p class="log-empty" id="log-empty">正在读取日志……</p>
+            </div>
+            <p class="hint">只显示日志文件末尾；完整内容请用编辑器打开上面的路径。</p>
+          </section>
+        </div>
       </div>
+
+      <p class="sr-only" id="copy-feedback" role="status" aria-live="polite"></p>
+      <script src="/ui/dashboard.js" defer></script>
     </section>
 
     <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
