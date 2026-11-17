@@ -1,0 +1,220 @@
+<!-- DeskLink 控制台 · 设置页（任务 29）
+     这是一个页面片段：由 settings.js 载入到 index.html 的 #settings-mount 里。
+     字段集合必须与 pc_agent/config.py 完全一致，不多一个、不少一个。 -->
+<div class="settings-page" id="settings-page">
+  <div class="settings-banner" id="settings-banner" role="status" aria-live="polite" data-tone="info" hidden>
+    <span class="settings-banner-dot" aria-hidden="true"></span>
+    <p class="settings-banner-text" id="settings-banner-text"></p>
+    <div class="settings-banner-actions">
+      <button class="btn btn-warning" id="settings-restart" type="button" hidden>立即重启服务</button>
+      <button class="btn btn-ghost" id="settings-banner-close" type="button">关闭提示</button>
+    </div>
+  </div>
+
+  <header class="settings-hero">
+    <p class="settings-eyebrow">CONFIG.JSON</p>
+    <h1 class="settings-title">设置</h1>
+    <p class="settings-lead">这里的修改会写回 <code>pc_agent/config.json</code>。带「改动后需重启」的字段，保存后要重启服务才会生效。</p>
+    <p class="settings-meta" id="settings-load-state" data-state="loading" role="status">正在读取配置…</p>
+  </header>
+
+  <form class="settings-form" id="settings-form" novalidate>
+    <!-- 01 连接：token / 服务端口 / 电脑名称 -->
+    <section class="settings-section" aria-labelledby="settings-section-connection">
+      <header class="settings-section-head">
+        <span class="settings-section-index" aria-hidden="true">01</span>
+        <div class="settings-section-heading">
+          <div class="settings-section-title-row">
+            <h2 class="settings-section-title" id="settings-section-connection">连接</h2>
+            <span class="settings-section-tag">改动后需重启</span>
+          </div>
+          <p class="settings-section-desc">手机靠这三项找到并连上这台电脑；token 是唯一的通行证。</p>
+        </div>
+      </header>
+
+      <div class="field-grid">
+        <div class="field field-wide" data-field="token">
+          <div class="field-head">
+            <label class="field-label" for="config-token">token</label>
+            <span class="field-tag">共享密钥</span>
+          </div>
+          <p class="field-desc" id="token-desc">手机与电脑共用的随机字符串，只允许字母、数字、下划线 _ 和短横线 -。建议用「随机生成」。</p>
+          <div class="control-row control-row--token">
+            <input class="input mono" id="config-token" name="token" type="password" autocomplete="new-password"
+                   spellcheck="false" data-validate="token" disabled
+                   aria-describedby="token-desc token-error">
+            <button class="btn btn-ghost" id="token-reveal" type="button" aria-pressed="false"
+                    aria-label="显示 token" disabled>显示</button>
+            <button class="btn btn-accent" id="token-random" type="button" disabled>随机生成</button>
+          </div>
+          <p class="field-error" id="token-error" role="alert" hidden></p>
+          <p class="field-hint" id="token-note" role="status" hidden></p>
+        </div>
+
+        <div class="field" data-field="port">
+          <label class="field-label" for="config-port">服务端口</label>
+          <p class="field-desc" id="port-desc">手机与桌面服务通信的端口，范围 1–65535；改完要重启服务才生效。</p>
+          <div class="control-row control-row--port">
+            <input class="input input-number" id="config-port" name="port" type="number" inputmode="numeric"
+                   min="1" max="65535" step="1" data-validate="port" disabled
+                   aria-describedby="port-desc port-current port-error">
+            <span class="current-chip" id="port-current">当前 8765</span>
+          </div>
+          <p class="field-error" id="port-error" role="alert" hidden></p>
+        </div>
+
+        <div class="field" data-field="pcName">
+          <label class="field-label" for="config-pc-name">电脑名称</label>
+          <p class="field-desc" id="pc-name-desc">显示在手机面板上的电脑名；留空则自动使用系统电脑名。</p>
+          <input class="input" id="config-pc-name" name="pcName" type="text" autocomplete="off"
+                 placeholder="留空则用电脑名" aria-describedby="pc-name-desc" disabled>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 日志：logLevel -->
+    <section class="settings-section" aria-labelledby="settings-section-log">
+      <header class="settings-section-head">
+        <span class="settings-section-index" aria-hidden="true">02</span>
+        <div class="settings-section-heading">
+          <div class="settings-section-title-row">
+            <h2 class="settings-section-title" id="settings-section-log">日志</h2>
+            <span class="settings-section-tag">改动后需重启</span>
+          </div>
+          <p class="settings-section-desc">决定 logs/agent.log 记录多少细节；排查问题时才需要调低级别。</p>
+        </div>
+      </header>
+
+      <div class="field-grid">
+        <div class="field field-wide" data-field="logLevel">
+          <label class="field-label" for="config-log-level">日志级别</label>
+          <p class="field-desc" id="log-level-desc">DEBUG 最详细，INFO 是日常推荐，WARNING 只记录警告，ERROR 只记录错误。</p>
+          <div class="control-row">
+            <select class="input select" id="config-log-level" name="logLevel" data-validate="logLevel" disabled
+                    aria-describedby="log-level-desc log-level-error">
+              <option value="DEBUG">DEBUG</option>
+              <option value="INFO" selected>INFO</option>
+              <option value="WARNING">WARNING</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+          </div>
+          <p class="field-error" id="log-level-error" role="alert" hidden></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 Debug：debug.enabled / debug.mockPerfIntervalMs -->
+    <section class="settings-section" aria-labelledby="settings-section-debug">
+      <header class="settings-section-head">
+        <span class="settings-section-index" aria-hidden="true">03</span>
+        <div class="settings-section-heading">
+          <div class="settings-section-title-row">
+            <h2 class="settings-section-title" id="settings-section-debug">Debug</h2>
+            <span class="settings-section-tag">改动后需重启</span>
+          </div>
+          <p class="settings-section-desc">开发排查用的模拟数据通道；日常使用建议保持关闭。</p>
+        </div>
+      </header>
+
+      <div class="field-grid">
+        <div class="field" data-field="debug-enabled">
+          <label class="field-label" for="config-debug-enabled">启用 Debug 通道</label>
+          <p class="field-desc" id="debug-enabled-desc">打开后允许通过 Debug 通道注入模拟性能数据；日常使用建议关闭。</p>
+          <div class="control-row">
+            <label class="switch" for="config-debug-enabled">
+              <input class="switch-input" id="config-debug-enabled" name="debug.enabled" type="checkbox"
+                     role="switch" aria-describedby="debug-enabled-desc" disabled>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-text" id="debug-enabled-text">已关闭</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="field" data-field="debugInterval">
+          <label class="field-label" for="config-debug-interval">模拟性能间隔（毫秒）</label>
+          <p class="field-desc" id="debug-interval-desc">Debug 开启时，每隔多少毫秒推送一次模拟性能数据，范围 100–60000。</p>
+          <div class="control-row">
+            <input class="input input-number" id="config-debug-interval" name="debug.mockPerfIntervalMs"
+                   type="number" inputmode="numeric" min="100" max="60000" step="1"
+                   data-validate="debugInterval" disabled
+                   aria-describedby="debug-interval-desc debug-lock debug-interval-error">
+          </div>
+          <p class="field-lock" id="debug-lock">Debug 已关闭，此项不可编辑。</p>
+          <p class="field-error" id="debug-interval-error" role="alert" hidden></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 采集器：collectors.afterburner.* -->
+    <section class="settings-section" aria-labelledby="settings-section-afterburner">
+      <header class="settings-section-head">
+        <span class="settings-section-index" aria-hidden="true">04</span>
+        <div class="settings-section-heading">
+          <div class="settings-section-title-row">
+            <h2 class="settings-section-title" id="settings-section-afterburner">采集器</h2>
+            <span class="settings-section-tag">改动后需重启</span>
+          </div>
+          <p class="settings-section-desc">从 MSI Afterburner 读取温度、占用等性能数据；没有安装就不要开启。</p>
+        </div>
+      </header>
+
+      <div class="field-grid">
+        <div class="field field-wide" data-field="abEnabled">
+          <label class="field-label" for="config-ab-enabled">启用 Afterburner 采集</label>
+          <p class="field-desc" id="ab-enabled-desc">开启后由电脑端读取 MSI Afterburner 的温度、风扇、占用等数据。</p>
+          <div class="control-row">
+            <label class="switch" for="config-ab-enabled">
+              <input class="switch-input" id="config-ab-enabled" name="collectors.afterburner.enabled"
+                     type="checkbox" role="switch" aria-describedby="ab-enabled-desc" disabled>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-text" id="ab-enabled-text">已关闭</span>
+            </label>
+          </div>
+          <p class="field-lock" id="ab-lock">采集器已关闭，下方四项不可编辑。</p>
+        </div>
+
+        <div class="field" data-field="abHost">
+          <label class="field-label" for="config-ab-host">主机地址</label>
+          <p class="field-desc" id="ab-host-desc">Afterburner 远程服务所在的主机地址，通常就是本机 127.0.0.1。</p>
+          <input class="input mono" id="config-ab-host" name="collectors.afterburner.host" type="text"
+                 autocomplete="off" spellcheck="false" data-validate="abHost" disabled
+                 aria-describedby="ab-host-desc ab-host-error">
+          <p class="field-error" id="ab-host-error" role="alert" hidden></p>
+        </div>
+
+        <div class="field" data-field="abPort">
+          <label class="field-label" for="config-ab-port">采集端口</label>
+          <p class="field-desc" id="ab-port-desc">Afterburner 远程服务的端口，默认 82，范围 1–65535。</p>
+          <input class="input input-number" id="config-ab-port" name="collectors.afterburner.port" type="number"
+                 inputmode="numeric" min="1" max="65535" step="1" data-validate="abPort" disabled
+                 aria-describedby="ab-port-desc ab-port-error">
+          <p class="field-error" id="ab-port-error" role="alert" hidden></p>
+        </div>
+
+        <div class="field" data-field="abUsername">
+          <label class="field-label" for="config-ab-username">用户名</label>
+          <p class="field-desc" id="ab-username-desc">连接 Afterburner 远程服务用的用户名。</p>
+          <input class="input" id="config-ab-username" name="collectors.afterburner.username" type="text"
+                 autocomplete="off" spellcheck="false" disabled aria-describedby="ab-username-desc">
+        </div>
+
+        <div class="field" data-field="abPassword">
+          <label class="field-label" for="config-ab-password">密码</label>
+          <p class="field-desc" id="ab-password-desc">连接 Afterburner 远程服务用的密码；只保存在本机 config.json。</p>
+          <input class="input" id="config-ab-password" name="collectors.afterburner.password" type="password"
+                 autocomplete="new-password" spellcheck="false" disabled aria-describedby="ab-password-desc">
+        </div>
+      </div>
+    </section>
+  </form>
+
+  <div class="settings-actions" id="settings-actions">
+    <div class="settings-actions-inner">
+      <p class="save-state" id="save-state" data-tone="muted" role="status">正在读取配置…</p>
+      <div class="action-buttons">
+        <button class="btn btn-ghost" id="settings-reload" type="button" disabled>重新加载</button>
+        <button class="btn btn-primary" id="settings-save" type="button" disabled>保存</button>
+      </div>
+    </div>
+  </div>
+</div>
