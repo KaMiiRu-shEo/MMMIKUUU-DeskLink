@@ -37,6 +37,7 @@ scripts/     check-env.ps1 等开发脚本
 ## 待办
 
 - [ ] 一键启动：双击根目录 `启动DeskLink.bat`（首次使用先把 `pc_agent/config.example.json` 复制为 `pc_agent/config.json` 并填入 token；字段含义见 [`pc_agent/config.example.说明.md`](pc_agent/config.example.说明.md)）。README 的「首次配置 / 故障排查」正式章节在任务 91 补齐。
+- [ ] 关闭行为：**关掉浏览器标签不会退出服务**，8765 与 8766 只在托盘右键「退出」（或 Ctrl+C / 系统关机）时按「先停服务、再停控制台」释放；开机自启命令行固定带 `--silent`，开机时不弹浏览器（任务 30 已实现，正式章节在任务 91 补齐）。
 
 开工自检：
 

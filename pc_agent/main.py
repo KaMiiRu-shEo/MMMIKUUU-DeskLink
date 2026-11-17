@@ -4,7 +4,8 @@
 
     python main.py --version          # 版本号
     python main.py --check-config     # 只校验配置
-    python main.py                    # 启动服务
+    python main.py                    # 启动服务、托盘，并打开控制台
+    python main.py --silent           # 开机自启用：不自动打开浏览器
     python main.py --no-tray          # 无托盘（排查用）
 
 端口 8765 上同时提供 ``/ws`` 与 ``/status``（F-01：单一 aiohttp 应用，不另起 websockets）。
@@ -12,6 +13,11 @@
 任务 27 起拆成两个站点：
 - **控制台站点** 127.0.0.1:8766（``/ui`` 与 ``/api/*``）由本文件常驻持有，进程活着它就在；
 - **服务站点** 0.0.0.0:8765（``/ws`` 与 ``/status``）交给 runtime.AgentRuntime，可反复启停。
+
+关闭行为（任务 30）
+------------------
+浏览器关标签 ≠ 退出：8765 与 8766 只在进程退出时释放（托盘「退出」、Ctrl+C、
+系统关机）。单实例冲突时**不静默退出**，而是打开控制台再退出。
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import asyncio
 import logging
 import signal
 import sys
+import webbrowser
 from functools import partial
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -32,12 +39,17 @@ from config import AGENT_VERSION, AgentConfig, ConfigError, load_config, resolve
 from debug import DebugChannel
 from http_server import status as status_handler
 from runtime import AgentRuntime, AgentStartError, local_ipv4
+from tray import Tray
 from ui_routes import CONSOLE_HOST, CONSOLE_PORT, build_ui_app
 from ws_server import ConnectionHub, handle_client
 
 log = logging.getLogger("desklink")
 
 MUTEX_NAME = r"Local\DeskLinkAgent"
+# 控制台地址：托盘、单实例二次启动、启动时自动打开都只用这一份
+CONSOLE_URL = "http://{}:{}/ui".format(CONSOLE_HOST, CONSOLE_PORT)
+# 使用者拍板（2026-11-17）：托盘 tooltip 不显示连接数；开机自启默认关闭（不自动写注册表）
+TRAY_SHOW_PEERS = False
 LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 # 日志落盘位置固定为项目根目录的 logs\agent.log，与启动时的当前目录无关。
 LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
@@ -86,83 +98,24 @@ class SingleInstance:
             self._mutex = None
 
 
-class TrayController:
-    """pystray 托盘：状态 / 复制连接信息 / 退出。失败只告警，不拖垮服务。"""
-
-    def __init__(self, config: AgentConfig, runtime: AgentRuntime, request_stop: Any) -> None:
-        self._config = config
-        self._runtime = runtime
-        self._request_stop = request_stop
-        self._icon: Any = None
-
-    def _image(self) -> Any:
-        from PIL import Image, ImageDraw
-
-        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((4, 4, 60, 60), radius=14, fill=(76, 175, 80, 255))
-        draw.text((24, 20), "D", fill=(255, 255, 255, 255))
-        return image
-
-    def _connection_text(self) -> str:
-        host = local_ipv4()
-        return f"http://{host}:{self._config.port}  token={self._config.token or '<未设置>'}"
-
-    def _copy_connection(self) -> None:
-        try:
-            import win32clipboard
-
-            win32clipboard.OpenClipboard()
-            try:
-                win32clipboard.EmptyClipboard()
-                win32clipboard.SetClipboardText(self._connection_text())
-            finally:
-                win32clipboard.CloseClipboard()
-            log.info("连接信息已复制到剪贴板")
-        except Exception as exc:  # noqa: BLE001
-            log.warning("复制连接信息失败：%s", exc)
-
-    def _show_status(self) -> None:
-        status = self._runtime.status()
-        log.info(
-            "状态：pcName=%s 运行=%s 连接数=%d power=%s 端口=%d",
-            self._config.effective_pc_name,
-            "是" if status["running"] else "否",
-            status["peers"],
-            status["powerState"],
-            self._config.port,
-        )
-
-    def start(self) -> bool:
-        try:
-            import pystray
-
-            menu = pystray.Menu(
-                pystray.MenuItem("状态", lambda: self._show_status()),
-                pystray.MenuItem("复制连接信息", lambda: self._copy_connection()),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("退出", lambda: self._request_stop()),
-            )
-            self._icon = pystray.Icon("DeskLink", self._image(), "DeskLink PC Agent", menu)
-            import threading
-
-            threading.Thread(target=self._icon.run, name="desklink-tray", daemon=True).start()
-            return True
-        except Exception as exc:  # noqa: BLE001 - 托盘是可选能力
-            log.warning("托盘不可用，服务继续以无窗口方式运行：%s", exc)
-            self._icon = None
-            return False
-
-    def stop(self) -> None:
-        if self._icon is not None:
-            try:
-                self._icon.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            self._icon = None
+def _open_console(url: str = CONSOLE_URL) -> None:
+    """用默认浏览器打开控制台；失败只告警，绝不影响服务。"""
+    try:
+        opened = webbrowser.open(url)
+    except Exception as exc:  # noqa: BLE001 - 浏览器问题不许拖垮常驻进程
+        log.warning("打开浏览器失败，请手动打开 %s：%s", url, exc)
+        return
+    if opened is False:
+        log.warning("系统没有可用的浏览器，请手动打开 %s", url)
 
 
-async def run_agent(config: AgentConfig, *, use_tray: bool = True) -> int:
+async def run_agent(
+    config: AgentConfig,
+    *,
+    use_tray: bool = True,
+    open_console_on_start: bool = True,
+    show_peers: bool = False,
+) -> int:
     """薄壳：先起常驻的控制台站点，再起可启停的服务站点，最后等退出信号。
 
     顺序不能反：控制台必须先于服务站点起来，页面才有地方展示「启动失败」的原因；
@@ -207,15 +160,31 @@ async def run_agent(config: AgentConfig, *, use_tray: bool = True) -> int:
     log.info("  HTTP    http://%s:%d/status", host, config.port)
     log.info("  控制台  http://%s:%d/ui", CONSOLE_HOST, CONSOLE_PORT)
 
-    # 3) 托盘（可选能力，失败只告警）
-    tray: TrayController | None = None
+    # 3) 托盘（可选能力，失败只告警）。托盘动作全部投递回本事件循环执行。
+    tray: Tray | None = None
     if use_tray:
-        tray = TrayController(
+        tray = Tray(
             config,
             runtime,
-            lambda: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(request_exit("托盘退出"))),
+            loop=loop,
+            # 托盘线程不能直接跑协程：先回到事件循环，再排一个 Task
+            request_exit=lambda reason: loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(request_exit(reason))
+            ),
+            # 控制台可能刚改过 config.json：重新读盘，别拿启动时的旧配置起服务
+            config_loader=lambda: load_config(config_path),
+            show_peers=show_peers,
         )
-        tray.start()
+        if tray.start():
+            log.info("托盘已就绪：右键图标打开菜单，左键/双击直接打开控制台")
+        else:
+            log.warning("托盘不可用：服务继续运行，控制台仍可手动打开 %s", CONSOLE_URL)
+
+    # 双击启动（非 --silent）时自动打开控制台；开机自启带 --silent，不弹浏览器
+    if open_console_on_start:
+        _open_console(CONSOLE_URL)
+    else:
+        log.info("静默启动（--silent）：不自动打开浏览器，控制台地址 %s", CONSOLE_URL)
 
     # 4) Ctrl+C / SIGTERM 也走同一条退出路径（Windows 上 add_signal_handler 不可用，失败忽略）
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -226,11 +195,18 @@ async def run_agent(config: AgentConfig, *, use_tray: bool = True) -> int:
 
     await stop_event.wait()
 
-    # 5) 收尾：先停托盘，再停服务（退出时保持旧行为，先广播 power.off），最后停控制台
+    # 5) 收尾顺序（任务 30 硬性要求）：先停服务并广播 power.off，再停控制台，最后停托盘。
+    #    每一步都单独兜底：前一步失败也必须继续释放后面的端口，退出后 8765/8766 不许残留。
+    try:
+        await runtime.stop(announce_power_off=True)
+    except Exception as exc:  # noqa: BLE001 - 退出阶段不抛
+        log.exception("停止服务站点失败（继续退出）：%s", exc)
+    try:
+        await console_runner.cleanup()
+    except Exception as exc:  # noqa: BLE001
+        log.exception("停止控制台站点失败（继续退出）：%s", exc)
     if tray is not None:
         tray.stop()
-    await runtime.stop(announce_power_off=True)
-    await console_runner.cleanup()
     log.info("已退出")
     return 0
 
@@ -297,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"DeskLink PC Agent {AGENT_VERSION}")
     parser.add_argument("--config", metavar="PATH", help="配置文件路径（默认脚本同目录 config.json）")
     parser.add_argument("--check-config", action="store_true", help="只校验配置并退出")
+    parser.add_argument("--silent", action="store_true", help="静默启动（开机自启用）：不自动打开浏览器")
     parser.add_argument("--no-tray", action="store_true", help="不启动托盘图标")
     args = parser.parse_args(argv)
 
@@ -330,13 +307,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         guard = SingleInstance()
         try:
             if not guard.acquire():
-                log.error("已有一个 DeskLink PC Agent 在运行，本次启动退出")
-                return 3
+                # 第二次双击不许静默退出：把已有的控制台打开，让用户看到「它已经在跑了」
+                log.info("已有一个 DeskLink PC Agent 在运行，本次改为打开控制台：%s", CONSOLE_URL)
+                _open_console(CONSOLE_URL)
+                return 0
         except Exception as exc:  # noqa: BLE001 - 互斥体失败不阻塞主功能
             log.warning("单实例互斥体不可用：%s", exc)
 
     try:
-        return asyncio.run(run_agent(config, use_tray=not args.no_tray))
+        return asyncio.run(
+            run_agent(
+                config,
+                use_tray=not args.no_tray,
+                open_console_on_start=not args.silent,
+                show_peers=TRAY_SHOW_PEERS,
+            )
+        )
     except KeyboardInterrupt:
         return 0
 

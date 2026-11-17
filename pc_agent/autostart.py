@@ -1,4 +1,4 @@
-"""开机自启（任务 27 建立读写契约，任务 30 会接托盘菜单继续完善）。
+"""开机自启（任务 27 建立读写契约，任务 30 接托盘菜单并补上 --silent）。
 
 只写当前用户的注册表（HKEY_CURRENT_USER），**不需要管理员权限**，也不碰系统级键：
 路径 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run，值名 DeskLinkAgent。
@@ -6,7 +6,7 @@
 写进去的命令行必须指向「当前实际运行方式」：
 - 源码运行：用同一目录下的 pythonw.exe 启动 main.py 的绝对路径（python.exe 会弹黑窗）；
 - 打包成 exe 后：直接写 exe 的绝对路径。
-任务 30 会给命令补上 --silent（开机时不打开浏览器），届时改 describe() 一处即可。
+两种情况都带 --silent：开机时不自动打开浏览器，只起进程与托盘。
 """
 
 from __future__ import annotations
@@ -23,6 +23,9 @@ except ImportError:  # pragma: no cover - 本项目只在 Windows 上跑
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_KEY_DISPLAY = "HKCU\\" + RUN_KEY_PATH
 VALUE_NAME = "DeskLinkAgent"
+
+# 开机自启固定带这个参数：main.py 收到后不自动打开浏览器（详见 README 关闭行为）
+SILENT_FLAG = "--silent"
 
 
 class AutostartError(Exception):
@@ -42,16 +45,16 @@ def main_script() -> Path:
 
 
 def describe() -> str:
-    """返回「现在这台机器应该写进注册表」的完整命令行。"""
+    """返回「现在这台机器应该写进注册表」的完整命令行（固定带 --silent）。"""
     executable = Path(sys.executable)
     if executable.name.lower().startswith("python"):
         # 源码运行：换成同目录的 pythonw.exe，避免开机弹黑窗
         windowless = executable.with_name("pythonw.exe")
         if windowless.is_file():
             executable = windowless
-        return '"{}" "{}"'.format(executable, main_script())
+        return '"{}" "{}" {}'.format(executable, main_script(), SILENT_FLAG)
     # 打包后 sys.executable 就是 exe 自己
-    return '"{}"'.format(executable)
+    return '"{}" {}'.format(executable, SILENT_FLAG)
 
 
 def stored_command() -> str | None:
