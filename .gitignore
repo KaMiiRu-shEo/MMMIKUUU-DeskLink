@@ -20,6 +20,18 @@ venv/
 pc_agent/config.json
 logs/
 
+# 打包产物（任务 31）：build/ 是 PyInstaller 的中间目录，dist/ 里的 exe 走发布附件，都不入库
+# 注意 *.spec 不在这里——spec 是源码，必须提交
+build/
+dist/
+*.exe
+
+# 测试临时目录（pytest 的 basetemp / 缓存目录，跑一次就出现一次，不属于交付物）
+pytest-basetemp-*/
+pytest-cache-files-*/
+pytest-of-*/
+.pytest-*/
+
 # 本机环境备份与测试脚手架（不属于交付物）
 *-acl-recovery/
 .venvlib/

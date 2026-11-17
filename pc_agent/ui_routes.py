@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import sys
 import tempfile
 import time
 from functools import partial
@@ -59,8 +60,25 @@ log = logging.getLogger("desklink.ui")
 CONSOLE_HOST = "127.0.0.1"
 CONSOLE_PORT = 8766
 
-# 前端静态资源目录（打包成 exe 后也能按 __file__ 找到）
-WEB_DIR = Path(__file__).resolve().parent / "web_ui"
+def _web_dir() -> Path:
+    """控制台前端目录，查找顺序（任务 31）：
+
+    1. `sys._MEIPASS/web_ui` —— 打包成 exe 后，文件是 spec 的 datas 解出来的副本；
+    2. `Path(__file__).parent/web_ui` —— 源码运行时（以及任何没打包的场合）。
+
+    打包后 `__file__` 落在临时解包目录，直接用会指错地方（页面就 404），
+    所以必须先认 `sys._MEIPASS`；它不存在时再退回脚本同级目录。
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        packaged = Path(meipass) / "web_ui"
+        if packaged.is_dir():
+            return packaged
+    return Path(__file__).resolve().parent / "web_ui"
+
+
+# 前端静态资源目录（打包成 exe 后也能找到，查找顺序见 _web_dir）
+WEB_DIR = _web_dir()
 
 # 只允许这几种后缀；其它一律 403（.py/.json/.ini 之类不给下载）
 ALLOWED_SUFFIXES = {".html", ".js", ".css", ".svg", ".png"}

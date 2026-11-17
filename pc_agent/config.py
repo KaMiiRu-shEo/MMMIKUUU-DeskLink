@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,17 @@ class AgentConfig:
 
 
 def default_config_path() -> Path:
+    """config.json 的默认位置（任务 31）。
+
+    - **打包成 exe 后**：exe 同目录（`Path(sys.executable).parent`）。
+      PyInstaller 的 onefile 会把所有文件解到一个临时目录（`sys._MEIPASS`），
+      每次启动路径都不一样、退出就删，配置写进去等于没写——用户改完重启就丢。
+    - **源码运行时**：仍是 pc_agent 同目录（原行为不变）。
+
+    判断依据是 `sys.frozen`（PyInstaller 起的进程里为 True），不是 `__file__`。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().with_name(DEFAULT_CONFIG_NAME)
     return Path(__file__).resolve().with_name(DEFAULT_CONFIG_NAME)
 
 

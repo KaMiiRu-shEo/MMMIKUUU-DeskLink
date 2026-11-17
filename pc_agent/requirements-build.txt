@@ -1,0 +1,15 @@
+# DeskLink PC 端「打包用」依赖（任务 31）
+# 与 pc_agent/requirements.txt 分开：那份是业务依赖，一个字不许改；这里只放造 exe 的工具。
+# 生成方式：`.venv\Scripts\python.exe -m pip install --no-cache-dir pyinstaller` 之后跑
+#           `.venv\Scripts\python.exe -m pip freeze`，取真实版本号（2026-11-17 实测）。
+# 安装：`.venv\Scripts\python.exe -m pip install -r pc_agent/requirements-build.txt`
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+# 下面四行是 pyinstaller 自己带上的依赖，同样按 pip freeze 的真实版本钉住
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+setuptools==84.2.1
+
+# 注意：以后若要重新生成 pc_agent/requirements.txt，别直接 `pip freeze > requirements.txt`，
+# 否则上面这些打包依赖会被一起写进业务依赖清单（违反了任务 31 的硬性要求）。

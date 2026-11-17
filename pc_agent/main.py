@@ -51,8 +51,20 @@ CONSOLE_URL = "http://{}:{}/ui".format(CONSOLE_HOST, CONSOLE_PORT)
 # 使用者拍板（2026-11-17）：托盘 tooltip 不显示连接数；开机自启默认关闭（不自动写注册表）
 TRAY_SHOW_PEERS = False
 LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
-# 日志落盘位置固定为项目根目录的 logs\agent.log，与启动时的当前目录无关。
-LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
+def _log_dir() -> Path:
+    """日志目录（任务 31）：源码运行 = 项目根/logs（原行为不变）；打包后 = exe 同目录/logs。
+
+    onefile 打包的 `__file__` 落在临时解包目录（`sys._MEIPASS`，退出即删），
+    日志写进去等于没写，所以打包后必须用 `sys.executable` 的父目录。
+    配置与日志放同一个可写目录，用户排查问题时一眼就能找到。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "logs"
+    return Path(__file__).resolve().parents[1] / "logs"
+
+
+# 日志落盘位置固定为 <可写目录>\logs\agent.log，与启动时的当前目录无关。
+LOG_DIR = _log_dir()
 LOG_FILE = LOG_DIR / "agent.log"
 LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志文件 5MB 后轮转
 LOG_BACKUP_COUNT = 3  # 最多保留 3 个历史日志（agent.log.1 ~ agent.log.3）
