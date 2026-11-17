@@ -5,6 +5,20 @@
     <!-- 网络通信：本任务只声明，后续 WebSocket / HTTP 使用 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!--
+        任务 33：扫码导入需要相机。只在用户点「扫码导入」时才申请运行时权限；
+        拒绝也不影响设置页手动填写（硬性要求 3）。
+    -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!--
+        没有相机的设备（例如部分平板/模拟器）也能安装：required=false 只是告诉应用商店
+        本应用不强制要求相机；运行到扫码入口时会给出中文提示，设置页其余功能一律可用。
+    -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
     <!-- 前台服务：后续 CoreService 使用，本任务不启动服务 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />

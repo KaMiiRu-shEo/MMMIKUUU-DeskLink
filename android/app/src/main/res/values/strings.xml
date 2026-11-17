@@ -298,7 +298,21 @@
     <string name="settings_group_reserved">预留</string>
     <string name="settings_group_debug">Debug</string>
 
-    <!-- 连接 -->
+    <!-- 连接：任务 33 新增「扫码导入」一行；相机被拒时这一行仍然不影响手动填写 -->
+    <string name="settings_scan_title">扫码导入（扫电脑上的二维码）</string>
+    <string name="settings_scan_value">扫一次自动填好</string>
+    <string name="settings_scan_action">扫码</string>
+    <string name="settings_scan_note">电脑端点出二维码后扫一下；手机不保存二维码、不留历史。</string>
+    <string name="settings_scan_camera_denied">相机未授权，可到系统设置里开启，或继续手动填写</string>
+    <string name="settings_scan_imported">已导入并重连：%1$s:%2$d</string>
+    <string name="settings_scan_save_failed">扫码成功，但保存失败：本次配置没有写入（详情见日志页）。</string>
+    <string name="settings_gallery_title">从相册选图导入</string>
+    <string name="settings_gallery_value">识别截图里的二维码</string>
+    <string name="settings_gallery_action">选图</string>
+    <string name="settings_gallery_note">从相册或截图里选一张二维码图片；只读一次，不保存图片。</string>
+    <string name="settings_gallery_decoding">正在识别图片…</string>
+    <string name="settings_gallery_no_qr">图片里没有找到二维码</string>
+    <string name="settings_gallery_failed">图片识别失败：%1$s</string>
     <string name="settings_label_pc_host">PC 地址</string>
     <string name="settings_label_ws_port">WS 端口</string>
     <string name="settings_label_token">token</string>
@@ -379,6 +393,15 @@
     <string name="settings_debug_skip_wol_note">点「开机」不发唤醒包、不探测，直接判定成功。</string>
     <string name="settings_debug_ws_raw">记录 WS 原始消息</string>
     <string name="settings_debug_ws_raw_note">把收发的 JSON 原文记进调试事件（任务 14 使用）。</string>
+
+    <!-- 任务 33：全屏扫码界面（QrScanDialog） -->
+    <string name="qr_scan_title">扫码导入</string>
+    <string name="qr_scan_hint">把电脑上的二维码放进取景框，识别后会自动填入。</string>
+    <string name="qr_scan_scanning">正在识别…</string>
+    <string name="qr_scan_retry">重试</string>
+    <string name="qr_scan_cancel">关闭</string>
+    <string name="qr_scan_no_token_note">二维码只在这次扫描里使用，手机上不缓存、不留历史。</string>
+    <string name="qr_scan_generic_failure">扫码失败，请重试。</string>
 
     <!-- 保存状态与版本号 -->
     <string name="settings_save_saving">正在保存…</string>

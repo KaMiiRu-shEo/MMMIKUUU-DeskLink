@@ -1,6 +1,8 @@
 package com.mmmikuuu.desklink.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -84,13 +86,18 @@ import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.service.KeepAlive
+import com.mmmikuuu.desklink.ui.qr.ConnectPayload
+import com.mmmikuuu.desklink.ui.qr.QrImageDecoder
+import com.mmmikuuu.desklink.ui.qr.QrScanDialog
 import com.mmmikuuu.desklink.ui.icons.BackIcon
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.TitleTextStyle
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -220,6 +227,40 @@ class SettingsActivity : ComponentActivity() {
     private fun SettingsContent(form: SettingsForm, saveState: SaveState, keepAliveTick: Int) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        val t = LocalTokens.current
+
+        // 任务 33：扫码界面是否打开 / 相机权限是否被拒 / 顶部一次性提示
+        var scanning by remember { mutableStateOf(false) }
+        var cameraDenied by remember { mutableStateOf(false) }
+        var importNotice by remember { mutableStateOf<ImportNotice?>(null) }
+        // 用户拍板增加的「从相册选图识别」：识别中禁用再次拉起，失败原因常驻一行
+        var galleryBusy by remember { mutableStateOf(false) }
+        var galleryError by remember { mutableStateOf<String?>(null) }
+
+        // 只有用户点「扫码导入」且当前没授权时才申请；被拒只记状态 + 提示，绝不锁住手动输入
+        val cameraPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                cameraDenied = false
+                scanning = true
+            } else {
+                cameraDenied = true
+                Toast.makeText(
+                    context,
+                    R.string.settings_scan_camera_denied,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        // 顶部提示 4 秒后自动收起；importNotice 每次都是新对象，扫同一台电脑也会重新计 4 秒
+        LaunchedEffect(importNotice) {
+            if (importNotice != null) {
+                delay(4_000L)
+                importNotice = null
+            }
+        }
 
         // Debug 分组是否可见：内存标记，进程结束就回到隐藏（见 DevOptions 注释）
         var unlocked by remember { mutableStateOf(DevOptions.unlocked) }
@@ -298,6 +339,93 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * 扫码成功后的**唯一写入口**（任务 33 硬性要求 2：先校验再写）。
+         *
+         * 进到这里时 [ConnectPayload] 已经由 QrPayload.parse 校验过；解析失败的二维码
+         * 在扫码界面就被拦下，根本不会调用本方法，所以设置文件一个字都不会变。
+         *
+         * 走 [SettingsStore.submit] 而不是直接 save：submit 用应用级协程 + 500ms 防抖，
+         * 即使扫码后立刻退出设置页，写盘也不会被取消；同时它会作废扫码前还没落盘的旧请求，
+         * 避免旧快照后到、把刚导入的 IP / token 又覆盖回去。
+         *
+         * 成功与否以「内存配置里真的出现了这三项新值」为准（settings 只在落盘成功后更新）。
+         * 日志只写 host:port，token 一律用「已隐藏」代替（硬性要求 4）。
+         */
+        fun importPayload(payload: ConnectPayload) {
+            scope.launch {
+                val updated = form.settings.copy(
+                    pcHost = payload.host,
+                    pcWsPort = payload.port,
+                    authToken = payload.token
+                )
+                store.submit(updated)
+                // 最多等 3 秒：500ms 防抖 + IO 写盘通常几十毫秒，超时按失败处理
+                val applied = withTimeoutOrNull(3_000L) {
+                    store.settings.first {
+                        it.pcHost == payload.host &&
+                            it.pcWsPort == payload.port &&
+                            it.authToken == payload.token
+                    }
+                }
+                if (applied == null) {
+                    // 失败原因已由 SettingsStore 写进日志页；这里只提示「没写入」
+                    Toast.makeText(
+                        context,
+                        R.string.settings_scan_save_failed,
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                // 用落盘后的真实配置刷新表单：输入的 host / port / token 三行立即变成新值
+                form.reloadFrom(applied)
+                importNotice = ImportNotice(
+                    text = context.getString(
+                        R.string.settings_scan_imported,
+                        payload.host,
+                        payload.port
+                    )
+                )
+                Log.i(TAG, "扫码导入成功：${payload.host}:${payload.port}（凭据已隐藏）")
+                // 配置变化会经 CoreService 的 settings 订阅触发重连；这里再点一次「立即重连」，
+                // 保证即使扫到与当前完全相同的配置，也会真的重新握手一次。
+                PcStateProvider.connectNow()
+            }
+        }
+
+        // 用户拍板（2026-11-17）：支持从相册选图识别，作为相机扫码之外的第二条路径。
+        // GetContent 不需要存储权限，也不要求长期授权；图片只读一次，不落地、不缓存。
+        val galleryLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri == null) {
+                Log.i(TAG, "用户取消了相册选图，配置不变")
+            } else {
+                galleryError = null
+                galleryBusy = true
+                scope.launch {
+                    try {
+                        val result = QrImageDecoder.decode(context, uri)
+                        result.onSuccess { payload ->
+                            importPayload(payload)
+                        }.onFailure { failure ->
+                            val reason = failure.message
+                                ?: context.getString(R.string.settings_gallery_no_qr)
+                            galleryError = reason
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.settings_gallery_failed, reason),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } finally {
+                        // 无论成功、失败还是协程被取消，都恢复可点状态
+                        galleryBusy = false
+                    }
+                }
+            }
+        }
+
         // 大屏/横屏上限宽 760dp 并居中：否则一行说明会被拉到 3000px，读起来很累，
         // 小屏（360dp）不受影响，仍然铺满可用宽度。
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -312,7 +440,37 @@ class SettingsActivity : ComponentActivity() {
                     ),
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg)
             ) {
-                ConnectionSection(form)
+                // 任务 33：扫码导入成功后的顶部一次性提示（只出现 host:port，绝不带 token）
+                importNotice?.let { notice ->
+                    ListInlineBanner(
+                        text = notice.text,
+                        color = t.success,
+                        background = t.successSoft
+                    )
+                }
+                ConnectionSection(
+                    form = form,
+                    cameraDenied = cameraDenied,
+                    galleryBusy = galleryBusy,
+                    galleryError = galleryError,
+                    onPickGallery = {
+                        if (!galleryBusy) {
+                            galleryError = null
+                            galleryLauncher.launch("image/*")
+                        }
+                    },
+                    onScanRequest = {
+                        // 已授权直接进扫码；没授权先申请，拒绝后仍保留本页所有手动输入
+                        if (context.checkSelfPermission(Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            cameraDenied = false
+                            scanning = true
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    }
+                )
                 WakeSection(form)
                 DeskSection(
                     form = form,
@@ -383,16 +541,74 @@ class SettingsActivity : ComponentActivity() {
                 Spacer(modifier = Modifier.height(Tokens.Space.xl))
             }
         }
+
+        // 全屏扫码界面：扫描成功 / 关闭都走这里；Dialog 销毁时 QrScanner 会释放相机
+        if (scanning) {
+            QrScanDialog(
+                onDismiss = { scanning = false },
+                onScanned = { payload ->
+                    scanning = false
+                    importPayload(payload)
+                }
+            )
+        }
     }
 
     // ------------------------------------------------------------------
     // 分组：连接
     // ------------------------------------------------------------------
 
-    /** 连接：PC 地址 / WS 端口 / token（§12 第 1 行）。 */
+    /**
+     * 连接：扫码导入 + PC 地址 / WS 端口 / token（§12 第 1 行）。
+     *
+     * 扫码导入放在最上面：换电脑 / 换 token 时，用户第一眼看到的就是「不用手抄」这条路。
+     * 相机权限被拒时只在行下方多一条警告说明，输入框完全不受影响（硬性要求 3）。
+     */
     @Composable
-    private fun ConnectionSection(form: SettingsForm) {
+    private fun ConnectionSection(
+        form: SettingsForm,
+        cameraDenied: Boolean,
+        galleryBusy: Boolean,
+        galleryError: String?,
+        onPickGallery: () -> Unit,
+        onScanRequest: () -> Unit
+    ) {
+        val t = LocalTokens.current
         ListSectionCard(title = stringResource(R.string.settings_group_connection)) {
+            ListNavRow(
+                title = stringResource(R.string.settings_scan_title),
+                value = stringResource(R.string.settings_scan_value),
+                subtitle = stringResource(R.string.settings_scan_note),
+                onClick = onScanRequest,
+                actionText = stringResource(R.string.settings_scan_action)
+            )
+            if (cameraDenied) {
+                ListNote(
+                    text = stringResource(R.string.settings_scan_camera_denied),
+                    color = t.warning
+                )
+            }
+            ListRowDivider()
+            // 用户拍板增加的相册路径：不需要相机权限，相机被拒时也能用
+            ListNavRow(
+                title = stringResource(R.string.settings_gallery_title),
+                value = if (galleryBusy) {
+                    stringResource(R.string.settings_gallery_decoding)
+                } else {
+                    stringResource(R.string.settings_gallery_value)
+                },
+                subtitle = stringResource(R.string.settings_gallery_note),
+                onClick = onPickGallery,
+                valueHighlighted = !galleryBusy,
+                actionText = stringResource(R.string.settings_gallery_action)
+            )
+            if (galleryError != null) {
+                ListNote(
+                    text = stringResource(R.string.settings_gallery_failed, galleryError),
+                    color = t.danger
+                )
+            }
+            ListRowDivider()
             ListTextField(
                 label = stringResource(R.string.settings_label_pc_host),
                 value = form.text(TextFieldId.PC_HOST),
@@ -1551,7 +1767,9 @@ internal fun ListNavRow(
     value: String,
     subtitle: String?,
     onClick: () -> Unit,
-    valueHighlighted: Boolean = true
+    valueHighlighted: Boolean = true,
+    // 右侧按钮文字：默认「选择」；扫码导入这类动作用自己的动词（任务 33）
+    actionText: String = "选择"
 ) {
     val t = LocalTokens.current
     Row(
@@ -1584,7 +1802,7 @@ internal fun ListNavRow(
         // 右侧「选择 + 右箭头」：箭头复用任务 22 的 BackIcon 旋转 180°，
         // 与主面板三点抽屉每一行的「›」是同一份绘制代码。
         ListTextButton(
-            text = "选择",
+            text = actionText,
             onClick = onClick,
             trailingChevron = true
         )
@@ -2067,5 +2285,16 @@ internal fun clampScrimPercent(value: Int): Int {
         AppearanceConfig.SCRIM_PERCENT_MAX
     )
 }
+
+/**
+ * 扫码导入成功后顶部那条一次性提示（任务 33）。
+ *
+ * 为什么不用 String：用户连续扫同一台电脑时文字完全一样，State 不会变化、
+ * LaunchedEffect 也不会重启，提示就不会再出现。带上 [at] 让每次导入都是新对象。
+ */
+private data class ImportNotice(
+    val text: String,
+    val at: Long = SystemClock.elapsedRealtime()
+)
 
 

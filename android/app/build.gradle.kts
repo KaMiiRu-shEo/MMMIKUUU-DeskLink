@@ -61,6 +61,9 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.datastore.preferences)
+    // 任务 33：二维码解码。只引 zxing:core（纯 JVM），相机预览用系统 Camera2 + TextureView，
+    // 不引 CameraX / ML Kit —— 用户只授权新增这一个依赖。
+    implementation(libs.zxing.core)
 
     // JVM 单元测试
     testImplementation(libs.junit)
