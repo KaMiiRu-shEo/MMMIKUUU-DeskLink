@@ -18,8 +18,8 @@ android {
         // 必须锁在 34：升到 35 会触发 dataSync 前台服务的 6 小时上限（F-22）
         targetSdk = 34
         // v0.6 收口（任务 20）：台账 42A / 88 条要求继续 bump，本轮升到 0.7.0/7
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 10
+        versionName = "0.10.0"
     }
 
     compileOptions {
