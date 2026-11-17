@@ -50,7 +50,9 @@ function Get-BrowserCount {
 }
 
 function Get-PortListeners {
-    $lines = & netstat -ano | Select-String -Pattern ':8765|:8766'
+    # 只认「LISTENING」且端口号后面必须跟空白：否则 127.0.0.1:8766 的对端临时端口、
+    # 以及 TIME_WAIT 里的历史连接都会被误判成"端口没释放"。
+    $lines = & netstat -ano | Select-String -Pattern ':8765\s|:8766\s' | Where-Object { $_.Line -match 'LISTENING' }
     return @($lines)
 }
 
