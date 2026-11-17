@@ -596,7 +596,7 @@
 }
 
 .btn-ghost {
-  background: transparent;
+  background: none;
 }
 
 /* ---------- 8. 底部固定操作条 ---------- */
