@@ -332,7 +332,7 @@ class ModeControllerTest {
     // 第 4 / 5 / 6 行：PowerOn / BootCompleted
     // ------------------------------------------------------------------
 
-    /** 开关打开：解冻 + 进桌搭（先启动后台、再启动前台）+ 亮屏。 */
+    /** 开关打开：解冻 + 进桌搭（前台 → 后台 → 前台再置顶）+ 亮屏。 */
     @Test
     fun row4_powerOn_switchOn_entersDesk() = runTest {
         val h = Harness(this)
@@ -348,8 +348,8 @@ class ModeControllerTest {
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         assertTrue("必须解冻", h.packages.suspended.isEmpty())
         assertEquals(
-            "顺序必须是先后台、后前台",
-            listOf("launch:$LIVE2D", "launch:$CLOCK"),
+            "2026-11-19 按使用者反馈：先前台、后后台，最后再把前台置顶",
+            listOf("launch:$CLOCK", "launch:$LIVE2D", "launch:$CLOCK"),
             h.packages.calls.filter { it.startsWith("launch:") }
         )
         assertTrue("桌搭动作之后要亮屏", h.actions.calls.contains("wake"))
@@ -518,7 +518,7 @@ class ModeControllerTest {
         assertFalse(h.arbiter.manualFreeze.value)
     }
 
-    /** 桌搭模式：解冻 → 等 1 秒 → 先启动后台、再启动前台；已在运行的后台跳过启动。 */
+    /** 桌搭模式：解冻 → 等 1 秒 → 先启动前台、再启动后台；已在运行的后台跳过启动。 */
     @Test
     fun row13_enterDesk_runningBackgroundIsSkipped() = runTest {
         val h = Harness(this)
@@ -531,8 +531,8 @@ class ModeControllerTest {
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         assertEquals(
-            "后台进程还在运行 → 只解冻，不再 am start",
-            listOf("launch:$CLOCK"),
+            "后台进程还在运行 → 只解冻，不再 am start；前台启动 + 置顶各一次",
+            listOf("launch:$CLOCK", "launch:$CLOCK"),
             h.packages.calls.filter { it.startsWith("launch:") }
         )
         val steps = h.controller.state.value.steps

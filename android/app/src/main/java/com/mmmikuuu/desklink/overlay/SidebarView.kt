@@ -594,6 +594,50 @@ object SidebarOverlay {
     fun isShowing(context: Context): Boolean {
         return OverlayHost.get(context.applicationContext).isShowing(ID)
     }
+
+    /**
+     * 主面板回到前台（任务 90C 追加，2026-11-19）。
+     *
+     * 90B 的显隐只看 `UiMode`：PANEL 隐藏、DESK/DESKTOP 显示。但主面板被 Home / 其他 App 顶走时
+     * `UiMode` 仍然是 PANEL，小条就会一直隐藏——用户点完主面板的「桌面模式」还没切过去、
+     * 或直接按 Home 离开时，就再也找不到小条入口。
+     *
+     * 现在补一条「主面板可见性」信号：
+     * - 主面板可见：按原规则（PANEL 隐藏，DESK/DESKTOP 保持显示）；
+     * - 主面板不可见（[onMainPanelHidden]）：无论 UiMode 是什么，都把入口小条放回来。
+     *
+     * 这条信号只影响「入口在不在」，不改 UiMode，也不改冻结。
+     */
+    fun onMainPanelVisible(context: Context) {
+        val appContext = context.applicationContext
+        val mode = ModeController.get(appContext).uiMode
+        if (mode == UiMode.PANEL) {
+            hide(appContext)
+        } else {
+            // 用 showFromMode：已在显示就跳过，避免主面板每次 onStart 都白重建一次小条
+            showFromMode(appContext, mode)
+        }
+    }
+
+    /**
+     * 主面板离开前台（任务 90C 追加，2026-11-19）：把入口小条放回来。
+     *
+     * 直接走 [showNow]（绕过 [show] 的 PANEL 守卫）：主面板已经看不见了，
+     * 即使状态机还停在 PANEL，用户也需要一个能重新打开面板的入口。
+     * 悬浮面板正在显示时不抢（收起面板时它会自己把小条放回来）。
+     */
+    fun onMainPanelHidden(context: Context) {
+        val appContext = context.applicationContext
+        if (FloatingPanelOverlay.isShowing(appContext)) {
+            Log.i(TAG, "主面板不可见：悬浮面板正在显示，本次不恢复小条")
+            return
+        }
+        if (isShowing(appContext)) {
+            Log.i(TAG, "主面板不可见：小条已在显示，本次不重建")
+            return
+        }
+        showNow(appContext, "主面板不可见，恢复小条")
+    }
 }
 
 /**

@@ -102,6 +102,7 @@ import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.diagnose
 import com.mmmikuuu.desklink.net.shouldShowErrorBanner
 import com.mmmikuuu.desklink.overlay.OverlaySelfTest
+import com.mmmikuuu.desklink.overlay.SidebarOverlay
 import com.mmmikuuu.desklink.service.CoreService
 import com.mmmikuuu.desklink.service.KeepAlive
 import com.mmmikuuu.desklink.ui.icons.BackIcon
@@ -256,11 +257,15 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         Log.i(TAG, "主面板可见 → 开启 /status 轮询")
         PcStateProvider.setPanelVisible(true)
+        // 任务 90C 追加（2026-11-19）：主面板可见时按原规则收 / 留小条；见 SidebarOverlay.onMainPanelVisible
+        SidebarOverlay.onMainPanelVisible(this)
     }
 
     /** 面板不可见 → 轮询立刻停（内部取消 HTTP 调用，1 秒内停住）。 */
     override fun onStop() {
         Log.i(TAG, "主面板不可见 → 停止 /status 轮询")
+        // 任务 90C 追加（2026-11-19）：主面板被 Home / 其他 App / 进模式顶走后，把入口小条放回来
+        SidebarOverlay.onMainPanelHidden(this)
         PcStateProvider.setPanelVisible(false)
         super.onStop()
     }

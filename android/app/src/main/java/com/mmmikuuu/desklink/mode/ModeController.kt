@@ -594,12 +594,17 @@ class ModeController(
     /**
      * 表第 13 行 —— `EnterDesk`
      *
-     * - 动作：`unsuspend` 全部 → `delay 1s`（[Protocol.FREEZE_CMD_DELAY]）→ **先启动后台、再启动前台**；
+     * - 动作：`unsuspend` 全部 → 切 DESK → `delay 1s` → **先启动前台 → 后台 → 再置顶前台**；
      * - 结果：[UiMode.DESK]。
      *
-     * 顺序与任务 07 的实测修正一致（`PLAN.md` §6.4 字面写的「前台→后台」是错的）：
-     * 先起前台会让 Live2D 的悬浮窗盖在翻页时钟上面。另外**已在运行的后台应用只解冻、不 `am start`**，
-     * 否则 Live2D 会弹出软件界面而不是保留桌面悬浮形态（台账第 50 条）。
+     * 2026-11-19 按使用者反馈改了两处：
+     * 1. **先切模式、再启动应用**：启动第三方应用可能耗时（am start 超时 + monkey 回退），
+     *    原顺序会把模式一直停在 PANEL，小条因此不显示；
+     * 2. **先前台、后后台**：后台的 `am start` 一旦超时/卡住，前台就永远轮不到，
+     *    表现成「只启动了后台、没启动前台」；先前台能保证主画面一定出现。
+     *
+     * **已在运行的后台应用仍然只解冻、不 `am start`**（台账第 50 条），避免 Live2D
+     * 弹出软件界面而不是保留桌面悬浮形态；这一条没有改。
      */
     private suspend fun enterDesk(extras: List<String>, reason: String) {
         val settings = settingsProvider()
@@ -633,6 +638,12 @@ class ModeController(
             )
         }
 
+        // 2026-11-19 按使用者反馈改：**先切模式，再启动应用**。
+        // 原因：启动第三方应用可能耗时（am start 超时 + monkey 回退），原先模式要等全部启动完才切，
+        // 小条会一直按 PANEL 隐藏，看起来像「桌搭模式下小条不显示」。模式先到 DESK，小条立刻出现，
+        // 应用随后起来不影响状态机语义（解冻已经完成，DESK 本来就是本次事件的结果）。
+        setUiMode(UiMode.DESK, reason)
+
         // 步骤 2：等 1 秒（FREEZE_CMD_DELAY，全工程唯一来源）
         delay(Protocol.FREEZE_CMD_DELAY)
 
@@ -649,19 +660,39 @@ class ModeController(
             )
         }
 
-        // 步骤 4：先启动没在运行的后台，再启动前台（保证时钟最终在最上层）
+        // 步骤 4：先启动前台（时钟），再启动没在运行的后台，最后再把前台置顶一次。
+        // 2026-11-19 按使用者反馈改：原顺序是「后台 → 前台」，后台的 am start 一旦超时/卡住，
+        // 前台就永远轮不到，表现成「只启动了后台、没启动前台」。前台先起，保证主画面一定出现；
+        // 后台随后启动；最后再拉一次前台，避免后台应用启动后抢走焦点（实测 FloatingViewerActivity 会）。
         var launchFailures = 0
-        needLaunch.forEach { pkg ->
-            val launched = packages.launch(pkg)
-            if (!launched.success) launchFailures += 1
-            steps += launchToStep(launched)
-        }
         if (foreground != null) {
             val launched = packages.launch(foreground)
             if (!launched.success) launchFailures += 1
             steps += launchToStep(launched)
         } else {
             Log.w(TAG, "enterDesk：配置里没有前台应用，只解冻 / 启动后台")
+        }
+        needLaunch.forEach { pkg ->
+            val launched = packages.launch(pkg)
+            if (!launched.success) launchFailures += 1
+            steps += launchToStep(launched)
+        }
+
+        // 前台再置顶一次：后台应用（尤其 Live2D 的 FloatingViewerActivity）启动后可能抢走焦点，
+        // 只按「先前台、后后台」会变成「后台盖住前台」。最后再把前台拉回最上层；
+        // 失败不重复计入 launchFailures（第一次已经成功拉起，这里只是置顶）。
+        if (foreground != null) {
+            val again = packages.launch(foreground)
+            if (again.success) {
+                steps += ModeStep(
+                    pkg = foreground,
+                    kind = ModeStepKind.LAUNCH,
+                    success = true,
+                    detail = "前台已再次置顶"
+                )
+            } else {
+                Log.w(TAG, "前台再次置顶失败：${again.reason}")
+            }
         }
 
         val message = when {
@@ -673,7 +704,6 @@ class ModeController(
             else -> "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台已置顶"
         }
         _state.update { it.copy(steps = steps.toList(), message = message) }
-        setUiMode(UiMode.DESK, reason)
     }
 
     /**
