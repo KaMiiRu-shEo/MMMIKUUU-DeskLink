@@ -270,7 +270,7 @@ class ModeController(
                 ModeEvent.EnterDesk -> enterDesk(item.extras, "用户点「桌搭模式」")
                 ModeEvent.EnterDesktop -> enterDesktop(item.extras, "用户点「桌面模式」")
                 ModeEvent.ReturnToConsole -> enterConsole(item.extras)
-                ModeEvent.BootCompleted -> handleBootCompleted(item.extras)
+                ModeEvent.BootCompleted -> handleBootCompleted()
                 ModeEvent.OrientationChanged -> handleOrientationChanged()
             }
         } catch (e: CancellationException) {
@@ -434,11 +434,25 @@ class ModeController(
     }
 
     /**
-     * 表第 6 行 —— `BootCompleted`：等价于 [ModeEvent.PowerOn]（按 `autoEnterDeskOnBoot`）。
+     * 表第 6 行 —— `BootCompleted`：手机开机完成。
+     *
+     * 2026-11-18 按使用者拍板改：这里**不再**等价于 [ModeEvent.PowerOn]，也不看
+     * `autoEnterDeskOnBoot`。原因有两条：
+     * 1. `autoEnterDeskOnBoot` 的语义是「**电脑**开机（power.on）时自动进桌搭」，
+     *    设置文案也是这么写的，手机启动不该套用它；
+     * 2. 这台 HyperOS 每次应用进程冷启动都会补发一次 `BOOT_COMPLETED`；套用后会把
+     *    刚打开的主面板顶进桌搭，再被 90A 的收尾观察者当成「用户离开控制台」关掉
+     *    （2026-11-18 23:07:07 实测）。
+     *
+     * 所以这里只记日志：常驻服务已由 [com.mmmikuuu.desklink.service.BootReceiver] 拉起，
+     * 模式保持启动时的 [UiMode.PANEL]；也不清 `autoFreeze`——约定的清除点仍然只有 `power.on`。
      */
-    private suspend fun handleBootCompleted(extras: List<String>) {
-        Log.i(TAG, "BootCompleted：手机开机完成，按表等价于 PowerOn（看 autoEnterDeskOnBoot）")
-        handlePowerOn(SOURCE_BOOT, extras)
+    private suspend fun handleBootCompleted() {
+        Log.i(
+            TAG,
+            "BootCompleted：手机开机完成 → 只启动常驻服务，不自动进桌搭" +
+                "（autoEnterDeskOnBoot 只对电脑 power.on 生效）"
+        )
     }
 
     // ------------------------------------------------------------------
@@ -850,9 +864,6 @@ class ModeController(
 
         /** `power.on` 的来源标注。 */
         private const val SOURCE_POWER_ON = "PowerOn"
-
-        /** 开机广播的来源标注。 */
-        private const val SOURCE_BOOT = "BootCompleted"
 
         /** 进程内单例（`start()` 幂等；重复调用不会起第二套队列）。 */
         @Volatile

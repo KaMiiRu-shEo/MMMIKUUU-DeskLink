@@ -17,8 +17,9 @@ import com.mmmikuuu.desklink.mode.ModeEvent
  *
  * ### 它做什么
  * 1. 先把常驻前台服务 [CoreService] 拉起来（连接、亮灭屏接收器都在服务里）；
- * 2. 再投递 [ModeEvent.BootCompleted] —— 按 `PLAN.md` §6.4，它**等价于 `PowerOn`**，
- *    是否进桌搭由 `autoEnterDeskOnBoot` 决定（判断全在 [ModeController] 里）。
+ * 2. 再投递 [ModeEvent.BootCompleted] —— 按 `PLAN.md` §6.4（2026-11-18 修订），
+ *    它**不再等价于 `PowerOn`**：手机启动只拉起常驻服务、保持 PANEL；
+ *    `autoEnterDeskOnBoot` 只对电脑 `power.on` 生效。
  *
  * 注意 `targetSdk 34` 是刻意不升的（F-22）：升到 35 后 `dataSync` 前台服务不允许从
  * `BOOT_COMPLETED` 启动，这个接收器就会失效。
@@ -32,7 +33,7 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        Log.i(TAG, "收到 BOOT_COMPLETED：先启动常驻服务，再投递 BootCompleted（等价于 PowerOn）")
+        Log.i(TAG, "收到 BOOT_COMPLETED：先启动常驻服务，再投递 BootCompleted（只拉服务，不进桌搭）")
         try {
             CoreService.start(context)
         } catch (e: Exception) {

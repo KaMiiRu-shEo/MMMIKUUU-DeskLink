@@ -34,7 +34,7 @@ import org.junit.Test
  * 覆盖点：
  * - 第 1 行 `ScreenOn`（含 120 秒冷却、开关 `autoShowPanelOnScreenOn`）；
  * - 第 2 / 3 行 `PowerOff`（开关开 / 关）；
- * - 第 4 / 5 / 6 行 `PowerOn`（开关开 / 关）与 `BootCompleted`；
+ * - 第 4 / 5 行 `PowerOn`（开关开 / 关）与第 6 行 `BootCompleted`（只拉服务、不进桌搭）；
  * - 第 7 / 8 行 `WsDown`（DESK 才冻结）/ `WsUp`（不清 autoFreeze）；
  * - 第 9 / 10 / 11 行 `WakeClicked` / `WakeSuccess`（两个分支）/ `WakeFailed`；
  * - 第 12 行 `ToggleManualFreeze`、第 13 行 `EnterDesk` / `EnterDesktop` / `OrientationChanged`；
@@ -372,15 +372,16 @@ class ModeControllerTest {
         assertTrue("必须亮屏", h.actions.calls.contains("wake"))
     }
 
-    /** BootCompleted 等价于 PowerOn。 */
+    /** BootCompleted 只拉服务、不进桌搭（2026-11-18 按使用者拍板改）。 */
     @Test
-    fun row6_bootCompleted_equalsPowerOn() = runTest {
+    fun row6_bootCompleted_doesNotEnterDesk() = runTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.BootCompleted)
         advanceUntilIdle()
 
-        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue(h.packages.calls.contains("launch:$CLOCK"))
+        assertEquals("手机启动不进桌搭", UiMode.PANEL, h.controller.state.value.uiMode)
+        assertTrue("不许启动任何桌搭应用", h.packages.calls.none { it.startsWith("launch:") })
+        assertFalse("不许亮屏（亮屏属于 power.on）", h.actions.calls.contains("wake"))
     }
 
     // ------------------------------------------------------------------

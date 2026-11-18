@@ -379,8 +379,8 @@ fun ControlContent(
         // 可用区的宽高比决定排法：宽扁（横屏）两块并排，竖长两块上下排
         val wide = controlLayoutOf(maxWidth.value, maxHeight.value) == ControlLayout.WIDE
 
-        // 操作块里网格的最小高度：宽扁是一行按钮，竖长是两行按钮
-        val gridMin = if (wide) buttonHeight else buttonHeight * 2 + buttonGap
+        // 操作块里网格的最小高度：宽扁一行三格；竖长三行、每行一枚（2026-11-18 按使用者拍板改）
+        val gridMin = if (wide) buttonHeight else buttonHeight * 3 + buttonGap * 2
 
         // ① 状态块：连接四态 + 电脑名（块头右侧给「当前模式」）
         val statusBlock: @Composable (Modifier) -> Unit = { blockModifier ->
@@ -511,7 +511,9 @@ fun ControlContent(
                                 )
                             }
                         } else {
-                            // 竖长：第一行「开机」独占（主操作更大），第二行是模式按钮
+                            // 竖长：三枚操作**竖排三行、等高等宽**（2026-11-18 按使用者拍板改）。
+                            // 原来「开机」独占一整行、被操作块的剩余高度拉成一块巨卡；
+                            // 现在三行都吃 1/3 高度，谁都不比谁大，操作块也不会留出空洞。
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -541,8 +543,7 @@ fun ControlContent(
                                         } else {
                                             Modifier.height(buttonHeight)
                                         }
-                                    ),
-                                horizontalArrangement = Arrangement.spacedBy(buttonGap)
+                                    )
                             ) {
                                 DesktopModeButton(
                                     compact = false,
@@ -550,19 +551,27 @@ fun ControlContent(
                                     showLabels = showLabels,
                                     highlight = uiMode == UiMode.DESKTOP,
                                     onClick = onEnterDesktop,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (roomy) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.height(buttonHeight)
+                                        }
+                                    )
+                            ) {
                                 DeskModeButton(
                                     compact = false,
                                     reduceMotion = reduceMotion,
                                     showLabels = showLabels,
                                     highlight = uiMode == UiMode.DESK,
                                     onClick = onEnterDesk,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }
