@@ -100,7 +100,6 @@ import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.diagnose
-import com.mmmikuuu.desklink.net.formatOnlineClock
 import com.mmmikuuu.desklink.net.shouldShowErrorBanner
 import com.mmmikuuu.desklink.overlay.OverlaySelfTest
 import com.mmmikuuu.desklink.service.CoreService
@@ -1358,7 +1357,7 @@ class MainActivity : ComponentActivity() {
         diagnose(lastOnlineAt, System.currentTimeMillis())
 
     /**
-     * 状态块里的「上次在线：11-15 22:28（2 分钟前）」一行（任务 26 引入，任务 90A 改口径）。
+     * 状态块里的「上次在线：2 分钟前」一行（任务 26 引入，任务 90A 改口径）。
      *
      * 三条规则：
      * 1. **在线时不显示**（连接中也不显示）：判断在纯函数
@@ -1384,7 +1383,7 @@ class MainActivity : ComponentActivity() {
             AgoUnit.HOURS -> stringResource(R.string.connection_history_hours, span.amount)
             AgoUnit.DAYS -> stringResource(R.string.connection_history_days, span.amount)
         }
-        val line = stringResource(R.string.connection_history_status, formatOnlineClock(at), ago)
+        val line = stringResource(R.string.connection_history_status, ago)
         // 任务 90A：在线 / 连接中整行不显示 —— 计算照做（只是一次字符串格式化），画不画由纯函数定
         return line.takeIf { shouldShowLastOnlineLine(state, it) }
     }

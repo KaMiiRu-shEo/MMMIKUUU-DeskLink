@@ -84,7 +84,7 @@ import com.mmmikuuu.desklink.ui.theme.Tokens
 val LocalMoreEntryAction = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
- * 状态块里「上次在线：11-15 22:28（2 小时前）」那一行的插槽（任务 26）。
+ * 状态块里「上次在线：2 小时前」那一行的插槽（任务 26；任务 90A 起只显示相对时间）。
  *
  * 为什么也是插槽：这行要「当前时间 + 配置里的时间戳」才算得出文案，而 [ControlContent]
  * 的对外签名被任务 25A 钉住了（主面板与悬浮面板共用同一个函数，不许再加参数）。
@@ -420,7 +420,7 @@ fun ControlContent(
                     fontSize = detailSize,
                     color = TEXT_SECONDARY
                 )
-                // 任务 26：状态块里的第二行事实「上次在线：11-15 22:28（2 分钟前）」；
+                // 任务 26：状态块里的第二行事实「上次在线：2 分钟前」（任务 90A 起只显示相对时间）；
                 // 从没连上过时不显示（那种情况由错误横幅的「从未连接成功」负责说清）；
                 // 任务 90A：在线时这一行整行不渲染，判断在 [shouldShowLastOnlineLine]。
                 lastOnlineHint?.let { hint ->
