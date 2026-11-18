@@ -3,6 +3,7 @@ package com.mmmikuuu.desklink.overlay
 import android.content.Context
 import android.graphics.Rect
 import android.os.Build
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.mmmikuuu.desklink.util.Dp
@@ -17,21 +18,25 @@ import kotlin.math.roundToInt
  * 2. dp 与 px 互相换算：生产环境一律走 util/Dp.kt 这个唯一入口，另外提供不依赖 Context 的纯函数给单测；
  * 3. 边界钳制：最小 80×48dp，最大不超安全区。
  *
- * ### 任务 16 去重结论（这里是**唯一**入口）
+ * ### 任务 16 / 90B 去重结论（这里是**唯一**入口）
  * 合并前「读屏幕尺寸」这件事有三份代码：
  * - 本文件的 [safeAreaPx] / [safeAreaDp]（任务 14 新建）；
  * - SidebarView.readSafeArea + readLegacySafeArea（任务 09）；
  * - FloatingPanelView.readScreenBounds（任务 10）。
  *
  * 合并后的分工：
- * - [safeAreaPx]：唯一的安全区实现（含 API 30 以下的 displayMetrics 兜底）。
+ * - [safeAreaPx(context)]：唯一的安全区实现（含 API 30 以下的 displayMetrics 兜底）。
  *   SidebarView 的安全区读数已经改为转调本方法，不再自己写一遍 WindowMetrics；
+ * - [safeAreaPx(context, view, portrait)]：任务 90B 把「窗口 attach 之后用 rootWindowInsets 校准」
+ *   也收进了本文件。原来 SidebarView 自己留了一份 mergeSafeArea，虽然语义是「真机补偿」，
+ *   但本质上仍是同一套安全区算法的第二个实现；现在全工程只有本文件算安全区；
  * - [screenBoundsPx]：唯一的「整屏矩形」实现。FloatingPanelView 要「屏幕居中」，
- *   用的是整屏矩形（面板居中天然避开系统栏），不是安全区，所以是另一个语义、但共用同一套读取代码；
- * - **保留** SidebarView.mergeSafeArea / readSafeAreaFromWindow：这不是重复实现，而是
- *   「窗口 attach 之后用 rootWindowInsets 再校准一次」的真机补偿 —— 本机 HyperOS 在旋转瞬间
- *   从 applicationContext 读到的 insets 可能还是上一个方向的（任务 09 实测记录），
- *   rootWindowInsets 才是系统按当前方向派发给这个窗口的。它只做「两路取更保守的一边」，见那边注释。
+ *   用的是整屏矩形（面板居中天然避开系统栏），不是安全区，所以是另一个语义、但共用同一套读取代码。
+ *
+ * 为什么要按方向校正：本机 HyperOS 在旋转瞬间会从 applicationContext 读到**上一个方向**的
+ * bounds 与 insets（任务 09 实测：横屏时 statusBars 仍报在 top=138）。如果横屏时还拿竖屏的
+ * 1440 宽当右边缘，小条 x 就会算到 3200 宽屏幕的正中间 —— 这正是任务 90B 要修的「横屏一块砖」。
+ * 校正办法见 [safeAreaPx(context, view, portrait)] 的注释。
  */
 // 预留：默认关闭，启用见 README
 object OverlayGeometryHelper {
@@ -125,6 +130,103 @@ object OverlayGeometryHelper {
             }
         }
         return legacySafeAreaPx(context)
+    }
+
+    /**
+     * 读指定方向的安全区（像素），**还没有窗口**时用。
+     *
+     * 如果 [safeAreaPx] 算出来的形状和 [portrait] 不一致（旋转瞬间 WindowMetrics 还停在旧方向），
+     * 这里先把整屏矩形摆正，返回**整屏可用区**（不扣 insets），绝不返回旧方向的右边；
+     * 等窗口 attach 后由 [safeAreaPx(context, view, portrait)] 再按真实 insets 校准。
+     *
+     * 这样即使第一次拿到的是旧方向数据，小条也不会被摆到 3200 宽屏幕的正中间，
+     * 最多是暂时贴着屏幕最右边一帧（随后被 attach 校准）。
+     */
+    fun safeAreaPx(context: Context, portrait: Boolean): Rect {
+        val metricsArea = safeAreaPx(context)
+        if (matchesOrientation(metricsArea, portrait)) return metricsArea
+        return orientBounds(screenBoundsPx(context), portrait)
+    }
+
+    /**
+     * 读「已经 attach 的悬浮窗」当前方向的安全区（像素）。
+     *
+     * 任务 90B：把原来 SidebarView 里的「attach 后用 rootWindowInsets 再校准一次」收进本文件，
+     * 这样全工程只有一套安全区算法。两道校正都是为了修「横屏小条跑到屏幕中间」：
+     *
+     * 1. **整屏矩形按当前方向摆正**：WindowMetrics 在旋转瞬间可能还是上一个方向的 1440×3200；
+     *    如果当前是横屏（portrait=false），先把矩形交换成 3200×1440，再扣 insets。
+     * 2. **形状不一致就丢弃 WindowMetrics 的安全区**：如果 [safeAreaPx] 算出来的区域
+     *    仍然是竖屏形状（高 > 宽），说明它读到的是旧方向，此时只用「摆正后的整屏矩形扣窗口 insets」，
+     *    绝不把旧方向的右边（1440）并进来 —— 并进来就会得到 x=1398 的屏幕中间位置。
+     *
+     * 方向一致时仍按任务 09 的老口径「两路取更保守的一边」（上/左取大、下/右取小），
+     * 因为 HyperOS 横屏时可能把刘海 inset 报在 top=138 而不是 left=138；宁可留白，也不越界。
+     *
+     * @param view 已 attach 的悬浮窗根视图；null（还没 attach）时退回 [safeAreaPx]
+     * @param portrait 当前方向，由配置回调给出，比 applicationContext 的配置更及时
+     */
+    fun safeAreaPx(context: Context, view: View?, portrait: Boolean): Rect {
+        val metricsArea = safeAreaPx(context)
+        if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return safeAreaPx(context, portrait)
+        }
+        val windowInsets = view.rootWindowInsets ?: return safeAreaPx(context, portrait)
+        val insets = windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.statusBars() or
+                WindowInsets.Type.navigationBars() or
+                WindowInsets.Type.displayCutout()
+        )
+        if (insets.left == 0 && insets.top == 0 && insets.right == 0 && insets.bottom == 0) {
+            // 窗口还没真正布局：insets 全 0 时用它会把状态栏也算进安全区。
+            // 如果 WindowMetrics 还是旧方向，至少把整屏矩形摆正（见 safeAreaPx(context, portrait)），
+            // 绝不拿旧方向的右边当右边缘。
+            return safeAreaPx(context, portrait)
+        }
+
+        val bounds = orientBounds(screenBoundsPx(context), portrait)
+        val fromWindow = Rect(
+            bounds.left + insets.left,
+            bounds.top + insets.top,
+            bounds.right - insets.right,
+            bounds.bottom - insets.bottom
+        )
+        if (fromWindow.width() <= 0 || fromWindow.height() <= 0) {
+            return safeAreaPx(context, portrait)
+        }
+
+        if (!matchesOrientation(metricsArea, portrait)) {
+            // WindowMetrics 还是旧方向：整屏矩形已经摆正、窗口 insets 也是当前方向的，直接采用
+            return fromWindow
+        }
+        return Rect(
+            maxOf(metricsArea.left, fromWindow.left),
+            maxOf(metricsArea.top, fromWindow.top),
+            minOf(metricsArea.right, fromWindow.right),
+            minOf(metricsArea.bottom, fromWindow.bottom)
+        )
+    }
+
+    /**
+     * 把整屏矩形摆正到指定方向：方向不一致时交换宽高（左上角保持不变）。
+     *
+     * 只处理「整块屏幕」这种从 (0,0) 开始的矩形；本工程的悬浮窗都绑在默认显示器上，
+     * 不会出现分屏偏移，所以这样交换是安全的。
+     */
+    private fun orientBounds(bounds: Rect, portrait: Boolean): Rect {
+        val boundsPortrait = bounds.height() >= bounds.width()
+        if (boundsPortrait == portrait) return Rect(bounds)
+        return Rect(
+            bounds.left,
+            bounds.top,
+            bounds.left + bounds.height(),
+            bounds.top + bounds.width()
+        )
+    }
+
+    /** 这个矩形是不是指定方向的形状（高 >= 宽 = 竖屏）。 */
+    private fun matchesOrientation(area: Rect, portrait: Boolean): Boolean {
+        return portrait == (area.height() >= area.width())
     }
 
     /**

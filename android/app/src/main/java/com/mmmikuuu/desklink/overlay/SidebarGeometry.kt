@@ -58,6 +58,39 @@ object SidebarGeometry {
     }
 
     /**
+     * 把「某个方向读到的保存值（px）」解成最终窗口 y（任务 90B）。
+     *
+     * 规则与界面口径完全一致，抽成纯函数后可以直接单测：
+     * - [storedYPx] 为 null（没保存过 / y=0）→ 垂直居中；
+     * - 有保存值但超出当前方向安全区 → 钳回边界。
+     *
+     * 注意：调用方必须自己按**当前方向**取保存值（[readStoredYDp] + Dp.px），
+     * 不允许把竖屏的 y 直接拿来横屏用（那正是「旋转后跑到中间」的根因之一）。
+     *
+     * @param storedYPx 当前方向保存的 y（px）；null 表示这个方向从没拖过
+     * @param safeTop 当前方向安全区顶部（px）
+     * @param safeBottom 当前方向安全区底部（px）
+     * @param stripHeight 小条高度（px）
+     */
+    fun resolveY(storedYPx: Int?, safeTop: Int, safeBottom: Int, stripHeight: Int): Int {
+        val max = maxY(safeTop, safeBottom, stripHeight)
+        val requested = storedYPx ?: centeredY(safeTop, max)
+        return clampY(requested, safeTop, max)
+    }
+
+    /**
+     * 判断「安全区变化后是否需要把 y 写回当前方向」。
+     *
+     * - 从没拖过（[storedDp] 为 null）：返回 null，保持「未保存」语义，下次仍按新安全区居中；
+     * - 有保存值且没被钳制改变：返回 null，不写盘（系统栏显隐不该反复写 DataStore）；
+     * - 有保存值且被钳制改变：返回要写回的 dp。
+     */
+    fun writeBackYDp(storedDp: Int?, resolvedDp: Int): Int? {
+        if (storedDp == null) return null
+        return if (storedDp != resolvedDp) resolvedDp else null
+    }
+
+    /**
      * 贴右边缘的 x：小条右边与安全区右边对齐。
      */
     fun rightEdgeX(safeRight: Int, stripWidth: Int): Int {

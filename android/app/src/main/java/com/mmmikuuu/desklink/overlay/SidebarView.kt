@@ -2,7 +2,7 @@ package com.mmmikuuu.desklink.overlay
 
 import android.content.Context
 import android.content.res.Configuration
-import android.os.Build
+import android.graphics.Rect
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
@@ -22,12 +22,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.mode.ModeController
+import com.mmmikuuu.desklink.mode.ModeState
+import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -112,6 +119,24 @@ class SidebarView(
 
     private var frameScheduled = false
 
+    /**
+     * 「按新安全区重排」是否已经排进下一帧。
+     *
+     * 旋转与系统栏 insets 变化会连续来好几个回调；这里合并成一次，
+     * 也避免在 inset 分发过程中直接 updateViewLayout 造成递归布局。
+     */
+    private var geometryRecomputePosted = false
+
+    /**
+     * 已经排队等待写回磁盘的 y（dp，当前方向）；null 表示没有待写值。
+     *
+     * 用途：inset 连续变化时可能多次触发「钳回后写回」，但同一个值只该写一次盘。
+     */
+    private var pendingWriteBackDp: Int? = null
+
+    /** 正在写「钳制结果」的协程；开始拖动时取消，避免旧值后写覆盖用户刚拖的位置。 */
+    private var writeBackJob: Job? = null
+
     /** 本次拖动开始时的窗口 y（px）。 */
     private var dragStartYPx = 0
 
@@ -140,6 +165,12 @@ class SidebarView(
         safeArea = readSafeArea()
 
         val view = ComposeView(ctx)
+        // 任务 90B：系统栏显隐、手势条切换、刘海变化都会回调这里。
+        // 只安排一次「下一帧重排」，不在这里直接改窗口参数（否则会在 inset 分发过程中再次触发布局）。
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            requestGeometryRecompute(v, "窗口 insets 变化")
+            insets
+        }
         view.setContent {
             SidebarStrip(
                 onDragStart = { handleDragStart() },
@@ -155,21 +186,15 @@ class SidebarView(
         }
         composeView = view
 
-        // addView 之后 layoutParams 才是窗口参数，而且此时才拿得到「真实的窗口 insets」。
-        // 很多 ROM（含本机 HyperOS）在旋转瞬间用 WindowMetrics 读到的 insets 还是旧方向的，
-        // 所以这里再用 attach 之后的 rootWindowInsets 校准一次安全区，最后把位置钳回合法范围。
+        // addView 之后 layoutParams 才是窗口参数，而且此时才拿得到「这个窗口真实的 insets」。
+        // 很多 ROM（含本机 HyperOS）在旋转瞬间用 WindowMetrics 读到的 bounds / insets 还是旧方向的，
+        // 所以这里用 OverlayGeometryHelper 的窗口版安全区（唯一入口）重新校准一次，再把位置钳回合法范围。
         view.post {
             val lp = view.layoutParams as? WindowManager.LayoutParams
             if (lp != null) {
                 currentYPx = lp.y
             }
-            safeArea = mergeSafeArea(view)
-            applyWindowLayout(currentYPx)
-            Log.i(
-                TAG,
-                "小条 attach 后校准：安全区 left=${safeArea.left} top=${safeArea.top} " +
-                    "right=${safeArea.right} bottom=${safeArea.bottom} y=$currentYPx"
-            )
+            recomputeGeometry(view, "attach 后校准")
         }
         return view
     }
@@ -182,28 +207,60 @@ class SidebarView(
      */
     override fun onOrientationChanged(portrait: Boolean) {
         this.portrait = portrait
+        // 方向变了，待写回的旧方向值作废（否则可能把竖屏的钳制结果写进横屏槽位）
+        writeBackJob?.cancel()
+        writeBackJob = null
+        pendingWriteBackDp = null
         val view = composeView ?: return
         // 先按当前能读到的值排一次，避免这一帧停在越界位置
-        view.post { relayoutForOrientation(view) }
-        // 旋转瞬间系统栏 insets 可能还没稳定（实测会短暂变成 0），400ms 后再校一次
-        view.postDelayed({ relayoutForOrientation(view) }, RELAYOUT_SETTLE_MS)
+        requestGeometryRecompute(view, "屏幕方向变化 portrait=$portrait")
+        // 旋转瞬间系统栏 insets 可能还没稳定（实测会短暂变成 0 或停在旧方向），400ms 后再校一次
+        view.postDelayed({
+            if (composeView === view) {
+                recomputeGeometry(view, "方向变化 400ms 后校正")
+            }
+        }, RELAYOUT_SETTLE_MS)
     }
 
     /**
-     * 按当前方向重排小条：重新取安全区 → 取该方向保存的 y → 钳制 → 更新窗口。
+     * 安排一次「按当前安全区重排」，同一帧内多个 insets / 配置回调只算一次。
+     *
+     * 必须 post 到下一帧：inset 分发过程中直接 updateViewLayout 可能再次触发 insets，
+     * 形成递归布局；post 之后回调已经结束，改窗口参数是安全的。
      */
-    private fun relayoutForOrientation(view: View) {
-        safeArea = mergeSafeArea(view)
+    private fun requestGeometryRecompute(view: View, reason: String) {
+        if (geometryRecomputePosted) return
+        geometryRecomputePosted = true
+        view.post {
+            geometryRecomputePosted = false
+            if (composeView === view) {
+                recomputeGeometry(view, reason)
+            }
+        }
+    }
+
+    /**
+     * 按当前方向重排小条：重新取安全区 → 取**当前方向**槽位保存的 y → 钳制 → 更新窗口。
+     *
+     * 任务 90B 的两条关键语义：
+     * 1. 读取和写回都用**当前方向**的槽位（portrait / landscape 各一份），绝不拿竖屏的值去横屏用；
+     * 2. y 超出当前方向安全区时钳回边界，并把钳制后的值写回**当前方向**的槽位，
+     *    这样下次旋转回来不会又跳回一个越界值。
+     */
+    private fun recomputeGeometry(view: View, reason: String) {
+        safeArea = readSafeArea(view)
         val height = stripHeightPx()
         val max = SidebarGeometry.maxY(safeArea.top, safeArea.bottom, height)
         val storedDp = SidebarGeometry.readStoredYDp(settingsStore.settings.value, portrait)
-        val requested = storedDp?.let { Dp.px(appContext, it) }
-            ?: SidebarGeometry.centeredY(safeArea.top, max)
-        applyWindowLayout(requested)
+        val requestedPx = storedDp?.let { dp -> Dp.px(appContext, dp) }
+        val y = SidebarGeometry.resolveY(requestedPx, safeArea.top, safeArea.bottom, height)
+        applyWindowLayout(y)
+        persistWriteBackIfNeeded(storedDp, y, reason)
         Log.i(
             TAG,
-            "旋转后重排：portrait=$portrait 安全区=${safeArea.top}..${safeArea.bottom} " +
-                "小条 y=$currentYPx（最大值 $max）"
+            "安全区重排（$reason）：portrait=$portrait 安全区=${safeArea.left}..${safeArea.right} / " +
+                "${safeArea.top}..${safeArea.bottom} 小条 x=${SidebarGeometry.rightEdgeX(safeArea.right, Dp.px(appContext, STRIP_WIDTH_DP))} " +
+                "y=$currentYPx（最大值 $max，保存值=${storedDp ?: "无，居中"}dp）"
         )
     }
 
@@ -232,11 +289,9 @@ class SidebarView(
         safeArea = area
         val width = Dp.px(appContext, STRIP_WIDTH_DP)
         val height = stripHeightPx()
-        val max = SidebarGeometry.maxY(area.top, area.bottom, height)
         val storedDp = SidebarGeometry.readStoredYDp(settingsStore.settings.value, portrait)
-        val requested = storedDp?.let { Dp.px(appContext, it) }
-            ?: SidebarGeometry.centeredY(area.top, max)
-        val y = SidebarGeometry.clampY(requested, area.top, max)
+        val requestedPx = storedDp?.let { dp -> Dp.px(appContext, dp) }
+        val y = SidebarGeometry.resolveY(requestedPx, area.top, area.bottom, height)
         currentYPx = y
         Log.i(
             TAG,
@@ -263,6 +318,10 @@ class SidebarView(
         dragStartYPx = lp?.y ?: currentYPx
         dragAccumulatedPx = 0f
         safeArea = readSafeArea()
+        // 用户开始拖了：取消尚未完成的「旋转后写回」，否则旧值可能晚一步落盘，把新位置盖掉
+        writeBackJob?.cancel()
+        writeBackJob = null
+        pendingWriteBackDp = null
     }
 
     /**
@@ -372,6 +431,40 @@ class SidebarView(
         }
     }
 
+    /**
+     * 安全区变化把 y 钳回边界后，把结果写回**当前方向**的槽位（任务 90B）。
+     *
+     * 只写「本来有保存值、且钳制后变了」的情况：
+     * - 从没拖过（storedDp=null）：保持 null，下次显示仍按新安全区居中；
+     * - 没越界：不写盘，避免系统栏每显隐一次就写一次 DataStore。
+     */
+    private fun persistWriteBackIfNeeded(storedDp: Int?, resolvedYPx: Int, reason: String) {
+        val resolvedDp = Dp.toDp(appContext, resolvedYPx)
+        val writeBackDp = SidebarGeometry.writeBackYDp(storedDp, resolvedDp) ?: return
+        if (pendingWriteBackDp == writeBackDp) {
+            Log.d(TAG, "钳制结果 ${writeBackDp}dp 已在写盘队列里，本次不重复写")
+            return
+        }
+        pendingWriteBackDp = writeBackDp
+        val portraitSnapshot = portrait
+        // 上一次写回还没结束就取消它：只保留最新一次，避免旧值后写覆盖
+        writeBackJob?.cancel()
+        writeBackJob = scope.launch {
+            val updated = SidebarGeometry.withStoredYDp(
+                settings = settingsStore.settings.value,
+                portrait = portraitSnapshot,
+                yDp = writeBackDp
+            )
+            val saved = settingsStore.save(updated)
+            if (pendingWriteBackDp == writeBackDp) pendingWriteBackDp = null
+            Log.i(
+                TAG,
+                "安全区变化后写回当前方向：portrait=$portraitSnapshot ${storedDp}dp → ${writeBackDp}dp" +
+                    "（$reason），写入${if (saved) "成功" else "失败"}"
+            )
+        }
+    }
+
     // ------------------------------------------------------------------
     // 几何
     // ------------------------------------------------------------------
@@ -384,76 +477,38 @@ class SidebarView(
     }
 
     /**
-     * 读安全区。
+     * 读安全区（窗口还没 attach 时用）。
      *
-     * **任务 16 去重**：这里原来自己写了一遍 WindowMetrics + displayMetrics 兜底，
-     * 与 OverlayGeometryHelper.safeAreaPx 是两份实现。现在统一转调那一个入口，
+     * **任务 16 / 90B 去重**：这里原来自己写了一遍 WindowMetrics + displayMetrics 兜底，
+     * 与 OverlayGeometryHelper.safeAreaPx 是两份实现；后来又在 SidebarView 留了一份
+     * mergeSafeArea + readSafeAreaFromWindow。现在两种读法都收进 OverlayGeometryHelper，
      * 小条只负责把 Rect 换成自己的 SidebarSafeArea（单位仍是 px，语义完全不变）。
-     *
-     * 唯一保留的额外逻辑是下面的 [mergeSafeArea]：窗口 attach 之后用 rootWindowInsets 再校准一次，
-     * 这一条是任务 09 实测出来的真机补偿，不是重复实现。
      */
     private fun readSafeArea(): SidebarSafeArea {
-        val area = OverlayGeometryHelper.safeAreaPx(appContext)
+        // 传当前方向：旋转瞬间 WindowMetrics 可能还是旧方向，helper 会先摆正再返回
+        return toSidebarSafeArea(OverlayGeometryHelper.safeAreaPx(appContext, portrait))
+    }
+
+    /**
+     * 读「已经 attach 的窗口」在当前方向下的安全区。
+     *
+     * 算法（含方向校正与两路取保守边）全在 OverlayGeometryHelper.safeAreaPx(context, view, portrait)，
+     * 本方法只做类型转换；这里传 [portrait] 而不是让 helper 自己读配置，
+     * 是为了避开旋转瞬间 applicationContext 配置滞后的坑。
+     */
+    private fun readSafeArea(view: View): SidebarSafeArea {
+        return toSidebarSafeArea(
+            OverlayGeometryHelper.safeAreaPx(appContext, view, portrait)
+        )
+    }
+
+    /** Rect → SidebarSafeArea（同一个东西的两种类型，纯转换）。 */
+    private fun toSidebarSafeArea(area: Rect): SidebarSafeArea {
         return SidebarSafeArea(
             left = area.left,
             top = area.top,
             right = area.right,
             bottom = area.bottom
-        )
-    }
-
-    /**
-     * 合并两路安全区，取**更保守**的一边。
-     *
-     * 为什么需要两路：
-     * - WindowMetrics 的 insets 用 getInsetsIgnoringVisibility（不受瞬时隐藏影响），
-     *   但本机 HyperOS 在旋转瞬间会给出上一个方向的 top inset；
-     * - 窗口的 rootWindowInsets 是系统按当前方向派发的，旋转后准，
-     *   但全屏应用把系统栏藏起来时可能暂时是 0（于是底部会算到 3200，把导航栏也算进去）。
-     *
-     * 取「上/左取较大、下/右取较小」，宁可留白，也绝不让小条压进状态栏或导航栏。
-     */
-    private fun mergeSafeArea(view: View): SidebarSafeArea {
-        val metricsArea = readSafeArea()
-        val windowArea = readSafeAreaFromWindow(view) ?: return metricsArea
-        return SidebarSafeArea(
-            left = maxOf(metricsArea.left, windowArea.left),
-            top = maxOf(metricsArea.top, windowArea.top),
-            right = minOf(metricsArea.right, windowArea.right),
-            bottom = minOf(metricsArea.bottom, windowArea.bottom)
-        )
-    }
-
-    /**
-     * 从「已经 attach 的窗口」读 insets，换算安全区。
-     *
-     * 为什么不能只信 WindowMetrics：本机 HyperOS 上，旋转瞬间从 applicationContext 读到的
-     * insets 可能还是上一个方向（实测横屏时 statusBars 仍报在 top=138），
-     * 而 rootWindowInsets 是系统按当前方向直接派发给这个窗口的，最可靠。
-     *
-     * 读不到（未 attach / 版本过低 / insets 全 0）时返回 null，让调用方退回 WindowMetrics 估算。
-     */
-    @Suppress("DEPRECATION")
-    private fun readSafeAreaFromWindow(view: View): SidebarSafeArea? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val insets = view.rootWindowInsets ?: return null
-        // 任务 16 去重：整屏矩形也走 OverlayGeometryHelper 的唯一入口（原来这里自己读了一次
-        // currentWindowMetrics，是同一份代码的第三次复制）。
-        val bounds = OverlayGeometryHelper.screenBoundsPx(appContext)
-        val left = insets.systemWindowInsetLeft
-        val top = insets.systemWindowInsetTop
-        val right = insets.systemWindowInsetRight
-        val bottom = insets.systemWindowInsetBottom
-        if (left == 0 && top == 0 && right == 0 && bottom == 0) {
-            // 全是 0 说明窗口还没真正布局，这时用它会把状态栏也算进安全区
-            return null
-        }
-        return SidebarSafeArea(
-            left = bounds.left + left,
-            top = bounds.top + top,
-            right = bounds.right - right,
-            bottom = bounds.bottom - bottom
         )
     }
 }
@@ -474,14 +529,47 @@ object SidebarOverlay {
     /**
      * 显示（或重新显示）侧边小条。
      *
-     * 重复调用是安全的：宿主会先隐后显，可用于「Live2D 重新显示后把小条压回最上层」。
+     * 任务 90B 起多了两道判断：
+     * 1. 第一次调用时绑定状态机（**只读**）；之后「PANEL 隐藏、离开 PANEL 显示」由订阅负责；
+     * 2. 当前是 [UiMode.PANEL] 时直接保持隐藏：用户已经在主面板里了，再放一条小条没有意义。
      *
-     * 任务 10 起，点一下小条会弹出悬浮控制面板 [FloatingPanelOverlay]；
-     * 面板显示期间小条是收起的，这时调用本方法会被直接忽略（面板收起后会自动把小条放回来），
+     * 重复调用仍是安全的：宿主对同 id 是「先隐后显」，可用于把窗口压回最上层
+     * （任务 09 的 Live2D 场景，CoreService.keepSidebarOnTop 依赖这个行为）。
+     *
+     * 面板显示期间调用会被忽略（面板收起后会自动把小条放回来），
      * 否则 CoreService 的「进桌搭后把小条压回最上层」会在面板打开时把小条也拉到面板上面。
      */
     fun show(context: Context) {
         val appContext = context.applicationContext
+        // 先确保显隐订阅已经挂上：冷启动时 CoreService 只调一次 show，这里就是唯一挂载点
+        SidebarVisibilityBinding.bind(appContext)
+        val mode = ModeController.get(appContext).uiMode
+        if (mode == UiMode.PANEL) {
+            // 主面板是「小条要打开的地方」本身：把可能残留的窗口收掉，保持隐藏
+            OverlayHost.get(appContext).hide(ID)
+            Log.i(TAG, "当前是主面板（PANEL）：小条保持隐藏")
+            return
+        }
+        showNow(appContext, "调用方 show")
+    }
+
+    /**
+     * 状态机离开 PANEL 时由 [SidebarVisibilityBinding] 调用。
+     *
+     * 小条已经在显示时不重复 show：重复 show 对同 id 是先隐后显，会白重建一次窗口
+     * （位置也要重新读盘）。真正需要「压到最上层」的是 CoreService.keepSidebarOnTop，
+     * 它仍直接调用 [show]，行为不变。
+     */
+    internal fun showFromMode(appContext: Context, mode: UiMode) {
+        if (OverlayHost.get(appContext).isShowing(ID)) {
+            Log.i(TAG, "离开主面板（${mode.displayName}）：小条已在显示，本次不重建")
+            return
+        }
+        showNow(appContext, "离开主面板（${mode.displayName}）")
+    }
+
+    /** 真正的建窗入口；只有 [show] 与 [showFromMode] 能到这里。 */
+    private fun showNow(appContext: Context, reason: String) {
         if (FloatingPanelOverlay.isShowing(appContext)) {
             Log.i(TAG, "悬浮控制面板正在显示：本次不显示小条（收起面板时会自动恢复）")
             return
@@ -493,10 +581,10 @@ object SidebarOverlay {
             FloatingPanelOverlay.show(appContext)
         }
         host.show(ID, content, content.windowParams())
-        Log.i(TAG, "请求显示侧边小条：id=$ID")
+        Log.i(TAG, "请求显示侧边小条：id=$ID（$reason）")
     }
 
-    /** 隐藏侧边小条（服务停止、或需要临时收起时调用）。 */
+    /** 隐藏侧边小条（服务停止、进主面板、或需要临时收起时调用）。 */
     fun hide(context: Context) {
         OverlayHost.get(context.applicationContext).hide(ID)
         Log.i(TAG, "请求隐藏侧边小条：id=$ID")
@@ -505,6 +593,108 @@ object SidebarOverlay {
     /** 侧边小条当前是否挂着窗口。 */
     fun isShowing(context: Context): Boolean {
         return OverlayHost.get(context.applicationContext).isShowing(ID)
+    }
+}
+
+/**
+ * 小条显隐的宿主抽象（任务 90B）。
+ *
+ * 生产实现把两个方法接到 [SidebarOverlay] → [OverlayHost]；单测用假实现记录调用顺序。
+ * 抽出来是为了让「PANEL 隐藏、非 PANEL 显示」这条策略能用 JVM 单测覆盖，
+ * 不必启动 Android 或真的建窗口。
+ */
+internal interface SidebarVisibilityHost {
+    /** 让小条出现。 */
+    fun showSidebar()
+
+    /** 让小条消失（交给 OverlayHost.hide，按固定顺序 disposeComposition → removeView）。 */
+    fun hideSidebar()
+}
+
+/**
+ * 小条显隐控制器（任务 90B）。
+ *
+ * 只读 [ModeState.uiMode]，规则只有一条：
+ * - [UiMode.PANEL] → [SidebarVisibilityHost.hideSidebar]；
+ * - [UiMode.DESK] / [UiMode.DESKTOP] → [SidebarVisibilityHost.showSidebar]。
+ *
+ * 用 distinctUntilChanged：状态里 busy / message / steps 的刷新不会反复触发 show/hide。
+ * 它**不改** UiMode，也不碰冻结链路，只是状态的消费者。
+ */
+internal class SidebarVisibilityController(
+    private val host: SidebarVisibilityHost,
+    private val scope: CoroutineScope
+) {
+
+    private var job: Job? = null
+
+    /** 订阅模式流；重复调用会先取消上一份订阅，保证只有一条。 */
+    fun bind(state: StateFlow<ModeState>) {
+        job?.cancel()
+        job = scope.launch {
+            state
+                .map { it.uiMode }
+                .distinctUntilChanged()
+                .collect { mode -> apply(mode) }
+        }
+    }
+
+    /** 停止订阅（服务停止时调用；窗口本身由调用方负责收）。 */
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    /** 单条模式对应的动作；单测直接调用它也能验证策略。 */
+    fun apply(mode: UiMode) {
+        if (mode == UiMode.PANEL) {
+            host.hideSidebar()
+        } else {
+            host.showSidebar()
+        }
+    }
+}
+
+/**
+ * 生产环境的小条显隐绑定（任务 90B）。
+ *
+ * 为什么放在 overlay 层而不是 CoreService：任务 90B 的写入范围只到 overlay 四个文件，
+ * 而 CoreService 已经有一条「进桌搭后重新 show」的订阅；这里再加一条**只读**的模式订阅，
+ * 两个订阅互不改状态，也不会有第二个真相。
+ *
+ * 生命周期：进程级单例，服务停止时不会主动解绑（下次服务启动再 show 时复用同一份订阅）；
+ * 窗口的创建与移除仍全部走 OverlayHost。
+ */
+private object SidebarVisibilityBinding {
+
+    private var controller: SidebarVisibilityController? = null
+
+    /** 幂等：只创建一次订阅。 */
+    fun bind(context: Context) {
+        if (controller != null) return
+        synchronized(this) {
+            if (controller != null) return
+            val appContext = context.applicationContext
+            val host = object : SidebarVisibilityHost {
+                override fun showSidebar() {
+                    // 再读一次模式：订阅值与真正执行之间可能刚好又切回 PANEL
+                    val mode = ModeController.get(appContext).uiMode
+                    if (mode == UiMode.PANEL) return
+                    SidebarOverlay.showFromMode(appContext, mode)
+                }
+
+                override fun hideSidebar() {
+                    SidebarOverlay.hide(appContext)
+                }
+            }
+            // 用 Dispatchers.Main（非 immediate）：让首次状态回调排在当前 show 之后，
+            // 避免冷启动时「订阅先 show 一次、show() 又 show 一次」重复建窗。
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+            controller = SidebarVisibilityController(host, scope).also {
+                it.bind(ModeController.get(appContext).state)
+            }
+            Log.i(TAG, "小条显隐订阅已挂上：PANEL 隐藏，DESK/DESKTOP 显示")
+        }
     }
 }
 

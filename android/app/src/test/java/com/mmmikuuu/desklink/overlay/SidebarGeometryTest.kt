@@ -129,6 +129,72 @@ class SidebarGeometryTest {
         assertTrue(base.overlays.none { it.id == SidebarGeometry.INSTANCE_ID })
     }
 
+    /**
+     * 任务 90B 验收 ①：横竖屏切换后，y 用各自方向的槽位解算，结果都落在自己的安全区内。
+     *
+     * 用的是任务 09 / 90B 的真机实测值：竖屏安全区 138..3144、横屏 138..1384、小条 336px。
+     */
+    @Test
+    fun resolveY_eachOrientationStaysInsideItsOwnSafeArea() {
+        val stripHeight = 336
+        val portraitTop = 138
+        val portraitBottom = 3144
+        val landscapeTop = 138
+        val landscapeBottom = 1384
+
+        // 竖屏拖过 y=624dp（2184px）；横屏拖过 y=49dp（172px）
+        val portraitY = SidebarGeometry.resolveY(2184, portraitTop, portraitBottom, stripHeight)
+        val landscapeY = SidebarGeometry.resolveY(172, landscapeTop, landscapeBottom, stripHeight)
+
+        assertEquals(2184, portraitY)
+        assertEquals(172, landscapeY)
+        assertTrue(portraitY in portraitTop..(portraitBottom - stripHeight))
+        assertTrue(landscapeY in landscapeTop..(landscapeBottom - stripHeight))
+    }
+
+    /**
+     * 任务 90B 验收 ②：把竖屏的保存值错拿到横屏用（旧代码的典型错误）时必须钳回横屏边界，
+     * 不能原样保留 2184（那样小条会跑到屏幕中间或屏幕外）。
+     */
+    @Test
+    fun resolveY_clampsStoredValueFromWrongOrientation() {
+        // 横屏最大 y = 1384 - 336 = 1048
+        assertEquals(1048, SidebarGeometry.resolveY(2184, 138, 1384, 336))
+        // 反向：横屏的 172 落在竖屏区间内，原样保留
+        assertEquals(172, SidebarGeometry.resolveY(172, 138, 3144, 336))
+    }
+
+    /** 任务 90B 验收 ②：超界值（负数 / 超大）一律钳回当前方向的安全区边界。 */
+    @Test
+    fun resolveY_clampsOutOfRangeValues() {
+        assertEquals(138, SidebarGeometry.resolveY(-9999, 138, 1384, 336))
+        assertEquals(1048, SidebarGeometry.resolveY(99999, 138, 1384, 336))
+    }
+
+    /** 任务 90B 验收 ③：y=0 在读取阶段视为未保存，解算时必须居中，而不是贴到屏幕最上面。 */
+    @Test
+    fun resolveY_treatsZeroAsUnsetAndCenters() {
+        val settingsWithZero = SidebarGeometry.withStoredYDp(AppSettings(), portrait = true, yDp = 0)
+        assertNull(SidebarGeometry.readStoredYDp(settingsWithZero, portrait = true))
+
+        val safeTop = 138
+        val safeBottom = 3144
+        val stripHeight = 336
+        val expected = SidebarGeometry.centeredY(
+            safeTop,
+            SidebarGeometry.maxY(safeTop, safeBottom, stripHeight)
+        )
+        assertEquals(expected, SidebarGeometry.resolveY(null, safeTop, safeBottom, stripHeight))
+    }
+
+    /** 写回只发生在「本来有值且被钳制改变」时；没拖过 / 没越界都不写盘。 */
+    @Test
+    fun writeBackYDp_onlyWhenClamped() {
+        assertNull(SidebarGeometry.writeBackYDp(null, 555))
+        assertNull(SidebarGeometry.writeBackYDp(624, 624))
+        assertEquals(1048, SidebarGeometry.writeBackYDp(2184, 1048))
+    }
+
     /** 已有实例时原地替换（不追加第二个），x/width/height 等字段必须原样保留。 */
     @Test
     fun withStoredYDp_updatesInPlaceAndKeepsOtherGeometryFields() {
