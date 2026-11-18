@@ -32,7 +32,7 @@ import java.io.File
  * 7. 蒙层强度读写都钳进 0–80；
  * 8. 任务 26：lastOnlineAt 往返持久化；
  * 9. 任务 26：v2 → v3 迁移后旧值（ip / token / 桌搭 / 三张背景图 / 主题模式）全保留、lastOnlineAt=null；
- * 10. 任务 26：写「上次在线时间」有 1 分钟防抖，且不会冲掉别的字段。
+ * 10. 任务 26 / 90A：每次「非在线 → 在线」都写一次「上次在线时间」（不再有 1 分钟防抖），且不会冲掉别的字段。
  *
  * 说明：这里用真实的 DataStore（落在项目内的 `app/build/tmp` 下），不 mock 文件系统，
  * 这样「写进去的东西到底能不能读回来」才是真的被验证过。
@@ -554,13 +554,14 @@ class SettingsStoreTest {
     }
 
     /**
-     * 用例 10：写「上次在线时间」的防抖与副作用（任务 26）。
+     * 用例 10：每次「非在线 → 在线」都写一次（任务 90A 去掉了同分钟防抖）。
      *
-     * 期望：1 分钟内重复记录只写一次盘；超过 1 分钟才允许再写；
-     * 并且写这个字段不许把用户的 ip / token / 外观冲掉（这是「只改一个字段」的底线）。
+     * 期望：同一分钟内连续记录也要落盘，后一次必须覆盖前一次 ——
+     * 这正是「上次在线永远不更新」的根因修复（v0.10 在这里被 1 分钟防抖静默跳过）。
+     * 另外写这个字段不许把用户的 ip / token / 外观冲掉（「只改一个字段」的底线）。
      */
     @Test
-    fun recordLastOnlineAtDebouncesWithinOneMinute() = runTest {
+    fun recordLastOnlineAtWritesOnEveryTransition() = runTest {
         val base = 1_700_000_000_000L
         assertTrue(
             store.save(
@@ -572,17 +573,17 @@ class SettingsStoreTest {
             )
         )
 
-        assertTrue("第一次记录必须落盘", store.recordLastOnlineAt(base))
+        assertTrue("第一次跃迁必须落盘", store.recordLastOnlineAt(base))
         assertEquals(base, store.load().lastOnlineAt)
 
-        assertFalse(
-            "同一分钟内再记一次必须被防抖掉",
+        assertTrue(
+            "30 秒后第二次跃迁也必须落盘（不再有 1 分钟防抖）",
             store.recordLastOnlineAt(base + 30_000L)
         )
-        assertEquals("被防抖跳过时磁盘值不许变", base, store.load().lastOnlineAt)
+        assertEquals("磁盘值必须被刷新", base + 30_000L, store.load().lastOnlineAt)
 
-        assertTrue("超过 1 分钟后允许再写", store.recordLastOnlineAt(base + 61_000L))
-        assertEquals(base + 61_000L, store.load().lastOnlineAt)
+        assertTrue("第三次跃迁同样要写", store.recordLastOnlineAt(base + 45_000L))
+        assertEquals(base + 45_000L, store.load().lastOnlineAt)
 
         // 只该改这一个字段：其它配置一个都不许丢
         val after = store.load()
@@ -592,7 +593,8 @@ class SettingsStoreTest {
 
         // 非法时间戳（0 / 负数）直接忽略，不写盘
         assertFalse("0 不是合法时间戳", store.recordLastOnlineAt(0L))
-        assertEquals(base + 61_000L, store.load().lastOnlineAt)
+        assertFalse("负数不是合法时间戳", store.recordLastOnlineAt(-1L))
+        assertEquals(base + 45_000L, store.load().lastOnlineAt)
     }
 
     // ------------------------------------------------------------------

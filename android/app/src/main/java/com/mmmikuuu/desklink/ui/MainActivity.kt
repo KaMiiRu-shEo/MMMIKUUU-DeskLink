@@ -58,6 +58,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,7 +99,6 @@ import com.mmmikuuu.desklink.net.LinkDiagnosis
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.PcStateProvider
-import com.mmmikuuu.desklink.net.agoSpanOf
 import com.mmmikuuu.desklink.net.diagnose
 import com.mmmikuuu.desklink.net.formatOnlineClock
 import com.mmmikuuu.desklink.net.shouldShowErrorBanner
@@ -113,13 +113,21 @@ import com.mmmikuuu.desklink.ui.panel.ControlContent
 import com.mmmikuuu.desklink.ui.panel.LocalConnectAction
 import com.mmmikuuu.desklink.ui.panel.LocalLastOnlineHint
 import com.mmmikuuu.desklink.ui.panel.LocalMoreEntryAction
+import com.mmmikuuu.desklink.ui.panel.lastOnlineAgoOf
+import com.mmmikuuu.desklink.ui.panel.shouldShowLastOnlineLine
 import com.mmmikuuu.desklink.ui.panel.uiModeText
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.ThemeMode
 import com.mmmikuuu.desklink.ui.theme.TitleFont
 import com.mmmikuuu.desklink.ui.theme.Tokens
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -151,6 +159,31 @@ class MainActivity : ComponentActivity() {
      * 用户加完回来那条提示会自动消失，不需要重启 App。
      */
     private val keepAliveTick = mutableIntStateOf(0)
+
+    /**
+     * 「上次在线」相对时间的刷新基准（任务 90A）。
+     *
+     * 只有状态块那一行需要「多久以前」，所以不必做全局时钟：主面板可见期间每
+     * [MINUTE_TICK_MS] 更新一次这个时间戳，组合层据此重算那一行。
+     * 面板不可见（onPause）时计时协程立刻取消 —— 后台继续跑就是耗电 bug，
+     * 也不许用「每秒 delay(1000)」那种循环（硬性要求 4）。
+     */
+    private val minuteTick = mutableLongStateOf(System.currentTimeMillis())
+
+    /** 每分钟计时的协程；onPause 取消、onResume 重起，同一时刻最多一个。 */
+    private var minuteTickJob: Job? = null
+
+    /** 计时协程的作用域：onDestroy 整体取消，绝不留活过 Activity 的任务。 */
+    private val minuteTickScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * 控制台是否已经请求过收尾（任务 90A）。
+     *
+     * 为什么要这个标记：主面板点按钮会立刻收尾，紧接着「模式离开 PANEL」的状态观察者还会再收到一次，
+     * 没有标记就会重复 `finishAndRemoveTask()`。它只是去重，不参与任何业务判断。
+     */
+    @Volatile
+    private var consoleFinished = false
 
     /**
      * Android 13+ 的通知权限申请器。
@@ -242,12 +275,61 @@ class MainActivity : ComponentActivity() {
         isForeground = true
         // 每次回到主面板都重新读一次保活状态（任务 15：主面板只加这一条提示条）
         keepAliveTick.intValue = keepAliveTick.intValue + 1
+        // 任务 90A：面板可见了才开「每分钟重算上次在线」的计时器（不可见时必须停）
+        startMinuteTick()
     }
 
     /** 一旦不可见就置 false：被系统拦掉的启动不会走到这里，所以它能当「是否成功」的判据。 */
     override fun onPause() {
         isForeground = false
+        // 任务 90A：面板一不可见就停算相对时间，后台不允许继续跑计时器
+        stopMinuteTick()
         super.onPause()
+    }
+
+    /** Activity 销毁：把计时协程的作用域整体取消，绝不留活到进程结束的任务。 */
+    override fun onDestroy() {
+        minuteTickScope.cancel()
+        super.onDestroy()
+    }
+
+    /**
+     * 启动「每分钟重算上次在线」的计时器（任务 90A）。
+     *
+     * 只在面板可见（onResume ~ onPause）期间运行；已经在跑就什么也不做。
+     * 第一个 tick 立刻把基准设成当前时间，保证刚打开面板时那一行不是旧值。
+     */
+    private fun startMinuteTick() {
+        if (minuteTickJob != null) return
+        minuteTick.longValue = System.currentTimeMillis()
+        minuteTickJob = minuteTickScope.launch {
+            while (isActive) {
+                // 60 秒一次：粒度到分钟就够了；**不是**每秒循环（硬性要求 4）
+                delay(MINUTE_TICK_MS)
+                minuteTick.longValue = System.currentTimeMillis()
+            }
+        }
+        Log.i(TAG, "面板可见：开启「上次在线」每分钟重算（间隔 ${MINUTE_TICK_MS}ms）")
+    }
+
+    /** 停止计时器（onPause）：取消协程，下一次 onResume 重新起一个。 */
+    private fun stopMinuteTick() {
+        minuteTickJob?.cancel()
+        minuteTickJob = null
+    }
+
+    /**
+     * 把每分钟计时器重新对齐到「现在」（任务 90A）。
+     *
+     * 为什么需要：计时器是 onResume 时起跑的，如果断开发生在两个 tick 之间，
+     * 「刚刚 → 1 分钟前」最多要等两个周期才看得见。刚进入离线 / 错误时把计时器
+     * 重起一次，下一次重算就正好落在 60 秒后，验收口径「等 1 分钟变 1 分钟前」才对得上。
+     * 面板不可见（计时器没在跑）时什么也不做 —— 后台本来就不许算。
+     */
+    private fun reanchorMinuteTick() {
+        if (minuteTickJob == null) return
+        stopMinuteTick()
+        startMinuteTick()
     }
 
     /**
@@ -308,11 +390,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 从控制台进入某个模式：先投事件，再把本任务从「最近任务」里移除。
+     * 从控制台进入某个模式：先投事件，再走**唯一**那一处收尾 [finishConsole]。
      *
      * 为什么移除：控制台只是起点，进入桌面/桌搭之后用户不该再把它当成一个还可以「返回」的页面；
      * 留在最近任务里既容易误触（一划又回到面板），也会和桌搭模式抢前台。
-     * 前台服务、悬浮小条、状态机都不依赖这个 Activity，`finishAndRemoveTask()` 不会影响它们。
+     * 前台服务、悬浮小条、状态机都不依赖这个 Activity，finishAndRemoveTask() 不会影响它们。
+     *
+     * 任务 90A：这里不再自己调 finishAndRemoveTask()，而是和「悬浮面板进模式」那条路径
+     * 共用同一个收尾方法 [finishConsole]（悬浮面板那条由 MainPanelScreen 里的状态观察者触发）。
      */
     private fun leaveConsole(
         modeController: ModeController,
@@ -320,7 +405,25 @@ class MainActivity : ComponentActivity() {
         why: String
     ) {
         modeController.dispatch(event)
-        Log.i(TAG, "$why → 已投递 ${event.name}，控制台退出并从最近任务移除")
+        Log.i(TAG, "$why → 已投递 ${event.name}")
+        finishConsole("从主面板进模式：${event.name}")
+    }
+
+    /**
+     * 控制台的**唯一收尾实现**（任务 90A）：记一行日志，然后把本任务从「最近任务」移除。
+     *
+     * 两个触发点都只调这一个方法，别的任何地方都不许再直接调 finishAndRemoveTask()：
+     * 1. **主面板**点「桌面模式 / 桌搭模式」→ [leaveConsole] 投完事件立刻收尾
+     *    （按下即离场，不用等冻结跑完）；
+     * 2. **悬浮面板**的「桌面 / 桌搭切换」→ 只投事件，由 [MainPanelScreen] 里那条
+     *    ModeController.state 观察者在模式真正离开 PANEL 时收尾。
+     *
+     * 幂等：Activity 已经在 finish 时再调一次不会出事（[consoleFinished] 兜住重复调用）。
+     */
+    private fun finishConsole(reason: String) {
+        if (consoleFinished) return
+        consoleFinished = true
+        Log.i(TAG, "控制台退场（${reason}）：已从最近任务移除")
         finishAndRemoveTask()
     }
 
@@ -351,11 +454,34 @@ class MainActivity : ComponentActivity() {
         val modeController = remember(context) { ModeController.get(context) }
         val modeState by modeController.state.collectAsState()
 
+        // 任务 90A：控制台的第二条收尾路径 —— 只读 ModeController.state，
+        // 模式一旦离开 PANEL（例如悬浮面板点了「桌面 / 桌搭切换」），本任务就从最近任务移除。
+        // 主面板自己的两个按钮还会在 leaveConsole 里立刻收尾；两处都只调 finishConsole 一个实现。
+        LaunchedEffect(modeController) {
+            var previous = modeController.state.value.uiMode
+            modeController.state.collect { latest ->
+                val current = latest.uiMode
+                if (shouldExitConsole(previous, current)) {
+                    finishConsole("模式 ${previous.displayName} → ${current.displayName}")
+                }
+                previous = current
+            }
+        }
+
+        // 任务 90A：刚进入「离线 / 错误」（状态块开始显示「上次在线」）的那一刻，
+        // 把每分钟计时器重新对齐，保证 60 秒后的那次重算正好把「刚刚」变成「1 分钟前」。
+        LaunchedEffect(pcState) {
+            if (pcState == PcState.Offline || pcState is PcState.Error) {
+                reanchorMinuteTick()
+            }
+        }
+
         // 三点抽屉的开关：抽屉里的内容在下面 MoreBottomSheet 里，这里只存「开 / 关」
         var showMoreSheet by remember { mutableStateOf(false) }
 
-        // 任务 26：状态块里的「上次在线：…」一行（从没连上过时是 null，就不显示）
-        val lastOnlineHint = lastOnlineStatusLine(lastOnlineAt)
+        // 任务 26 / 90A：状态块里的「上次在线：…」一行
+        // （从没连上过、或当前在线时是 null；离线 / 错误时才显示，且每分钟重算一次）
+        val lastOnlineHint = lastOnlineStatusLine(pcState, lastOnlineAt, minuteTick.longValue)
         // 任务 26：状态块右侧「重新连接」按钮的动作 —— 只投一条指令，重连在 IO 线程里做
         val onConnectNow = remember { { PcStateProvider.connectNow() } }
 
@@ -1232,26 +1358,35 @@ class MainActivity : ComponentActivity() {
         diagnose(lastOnlineAt, System.currentTimeMillis())
 
     /**
-     * 状态块里的「上次在线：11-15 22:28（2 小时前）」一行（任务 26）。
+     * 状态块里的「上次在线：11-15 22:28（2 分钟前）」一行（任务 26 引入，任务 90A 改口径）。
      *
-     * 返回 null = 从没连上过，这时状态块不显示这一行
-     * （那种情况由错误横幅的「从未连接成功」负责说清，两处不重复说同一件事）。
+     * 三条规则：
+     * 1. **在线时不显示**（连接中也不显示）：判断在纯函数
+     *    [com.mmmikuuu.desklink.ui.panel.shouldShowLastOnlineLine] 里，内容层还会再挡一次；
+     * 2. **相对时间粒度到分钟**：换算写在纯函数
+     *    [com.mmmikuuu.desklink.ui.panel.lastOnlineAgoOf]（不到 1 分钟「刚刚」、1 分钟就是「1 分钟前」）；
+     * 3. **每分钟重算**：时间基准是 [minuteTick]，只在面板可见期间更新（onResume 起 / onPause 停）。
      *
-     * 时刻用 [formatOnlineClock]（手机当前时区），「多久」用 [agoSpanOf] 的口径：
-     * 10 分钟内「刚刚」、1 小时内按分钟、24 小时内按小时、再久按天（使用者拍板）。
-     * 时间基准取组合时刻：这一行只在状态 / 配置变化时重组，不是秒表。
+     * 返回 null = 这次不画这一行（从没连上过 / 当前在线 / 连接中）。
+     * 「从没连上过」由错误横幅的「从未连接成功」负责说清，两处不重复说同一件事。
+     *
+     * @param state 电脑四态（只用来判断这一行该不该出现）
+     * @param lastOnlineAt 上次在线时间戳；null / <= 0 = 从未连上过
+     * @param now 当前时间（毫秒），由调用方传入，方便单测固定时间
      */
     @Composable
-    private fun lastOnlineStatusLine(lastOnlineAt: Long?): String? {
+    private fun lastOnlineStatusLine(state: PcState, lastOnlineAt: Long?, now: Long): String? {
         val at = lastOnlineAt?.takeIf { it > 0L } ?: return null
-        val span = agoSpanOf(lastOnlineDiagnosis(at)) ?: return null
+        val span = lastOnlineAgoOf(now, at)
         val ago = when (span.unit) {
             AgoUnit.JUST_NOW -> stringResource(R.string.connection_history_just_now)
             AgoUnit.MINUTES -> stringResource(R.string.connection_history_minutes, span.amount)
             AgoUnit.HOURS -> stringResource(R.string.connection_history_hours, span.amount)
             AgoUnit.DAYS -> stringResource(R.string.connection_history_days, span.amount)
         }
-        return stringResource(R.string.connection_history_status, formatOnlineClock(at), ago)
+        val line = stringResource(R.string.connection_history_status, formatOnlineClock(at), ago)
+        // 任务 90A：在线 / 连接中整行不显示 —— 计算照做（只是一次字符串格式化），画不画由纯函数定
+        return line.takeIf { shouldShowLastOnlineLine(state, it) }
     }
 
     /**
@@ -1315,8 +1450,34 @@ class MainActivity : ComponentActivity() {
  */
 private const val MAX_BACKGROUND_EDGE = 1920
 
+/**
+ * 「上次在线」相对时间的重算间隔（任务 90A）。
+ *
+ * 一分钟一次：验收口径是「断开后显示刚刚，1 分钟后变成 1 分钟前」，粒度到分钟；
+ * 不用每秒循环，也不在面板不可见时继续跑（见 MainActivity.startMinuteTick / stopMinuteTick）。
+ */
+private const val MINUTE_TICK_MS: Long = 60_000L
+
 /** 背景图读盘 / 解码的日志 tag（与页面共用 MainActivity，方便 logcat 一条命令过滤）。 */
 private const val BACKGROUND_TAG = "MainActivity"
+
+/**
+ * 控制台「该不该在模式变化时收尾」的唯一判据（任务 90A，纯函数、有 JVM 单测）。
+ *
+ * 规则（只读 ModeController 给的两次模式，不自己算任何东西）：
+ * - 模式**离开了 PANEL**（进桌面 / 桌搭）→ 收尾，控制台从最近任务消失；
+ * - 变化后仍然是 PANEL（回到主面板 / 关机回面板 / 亮屏弹面板）→ 不收尾，控制台当然要在；
+ * - 模式根本没变（例如已经在桌面模式里再点一次同一个按钮）→ 不收尾。
+ *
+ * 为什么单独抽成纯函数：主面板按钮与悬浮面板切换键两条入口最终都要落到这条规则上，
+ * 抽出来才能在 JVM 单测里把三种情况全部锁住（见 `ui/ConsoleExitTest`）。
+ *
+ * @param previous 上一次的界面模式
+ * @param current 这一次的界面模式
+ * @return true = 现在应该把控制台从最近任务里移除
+ */
+internal fun shouldExitConsole(previous: UiMode, current: UiMode): Boolean =
+    previous != current && current != UiMode.PANEL
 
 /**
  * 主面板上的点击回调集合。

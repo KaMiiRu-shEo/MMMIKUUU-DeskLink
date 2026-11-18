@@ -176,19 +176,27 @@ class SettingsStore(
     }
 
     /**
-     * 记录「最后一次连上电脑」的时刻（任务 26，唯一调用方是
-     * [com.mmmikuuu.desklink.net.PcStateProvider] 的「跃迁到在线」那一下）。
+     * 记录「最后一次连上电脑」的时刻（任务 26 引入，任务 90A 去掉同分钟防抖）。
      *
-     * 三条约束照任务书执行：
-     * 1. **防抖**：离上一次记录不到 [LAST_ONLINE_MIN_INTERVAL_MS]（1 分钟）就直接跳过，不写盘；
-     * 2. **不在主线程**：本方法本身是挂起的，[save] 内部还会再切一次 `Dispatchers.IO`；
-     * 3. **失败不影响界面**：写不进去只是返回 false，异常已经在 [writeToDisk] 里兜住并写了 `Log.e`，
-     *    不会抛给状态流（一次磁盘满不该把连接状态流打断）。
+     * **唯一调用方**是 [com.mmmikuuu.desklink.net.PcStateProvider] 的「跃迁到在线」那一下；
+     * 而「这一次算不算跃迁」由网络层按**状态**判断（`isOnlineTransition`：上一次不是在线、
+     * 这一次是在线），**不按时间差判断** —— 所以本方法不再做任何时间窗拦截：被调用就写盘。
+     *
+     * 为什么改（任务 90A）：任务 26 在这里加了「同一分钟只写一次」的防抖，
+     * 一分钟内断开再连上会被静默跳过，用户看到的现象就是「上次在线」永远停在第一次连上的时刻
+     * （真机日志原文：`上次在线时间在 1 分钟内已记录过，本次跳过（防抖）`）。
+     * 一次跃迁就是一次真实的「非在线 → 在线」，每次都必须刷新，不再有"抖动"要压。
+     *
+     * 三条约束照旧：
+     * 1. **不在主线程**：本方法本身是挂起的，[save] 内部还会再切一次 `Dispatchers.IO`；
+     * 2. **失败不影响界面**：写不进去只是返回 false，异常已经在 [writeToDisk] 里兜住并写了 `Log.e`，
+     *    不会抛给状态流（一次磁盘满不该把连接状态流打断）；
+     * 3. **不丢别的字段**：接着内存里的当前配置写，不清空 PC 地址 / token / 外观。
      *
      * 还没读过盘时先 [load] 一次：否则拿全默认值写回去，会把用户的 PC 地址 / token 全部冲掉。
      *
      * @param at 事件发生的毫秒时间戳；<= 0 视为无效值，直接忽略（0 会显示成「1970 年前」）
-     * @return true = 真的落盘了；false = 被防抖跳过 / 写失败 / 参数无效
+     * @return true = 真的落盘了；false = 写失败 / 参数无效
      */
     suspend fun recordLastOnlineAt(at: Long): Boolean {
         if (at <= 0L) {
@@ -197,13 +205,16 @@ class SettingsStore(
         }
         if (!hasLoadedFromDisk) load()
         return fieldWriteMutex.withLock {
-            val previous = _settings.value.lastOnlineAt
-            if (previous != null && at - previous < LAST_ONLINE_MIN_INTERVAL_MS) {
-                // 同一分钟内又连上（1/2/5/10 秒退避重连的抖动）：按防抖规则不再写盘
-                Log.d(TAG, "上次在线时间在 1 分钟内已记录过，本次跳过（防抖）")
-                return@withLock false
+            // 任务 90A：这里不再判断「距上次不到 1 分钟就跳过」。
+            // 跃迁判断在 PcStateProvider 里按状态做（上一次不是在线 → 这一次是在线），
+            // 走到这里就说明这是一次真实的重新连上，必须写。
+            val saved = save(_settings.value.copy(lastOnlineAt = at))
+            if (saved) {
+                // 验收时要能在 logcat 里数出「断开重连 3 次 = 3 条记录」，所以每次写成功都留一行
+                // （只写时间戳，不带 token / 地址这类敏感信息）
+                Log.i(TAG, "已记录上次在线时间：$at")
             }
-            save(_settings.value.copy(lastOnlineAt = at))
+            saved
         }
     }
 
@@ -633,14 +644,6 @@ class SettingsStore(
 
         /** 当前支持的配置结构版本。改结构时必须 +1 并补一个迁移函数。 */
         const val CURRENT_SCHEMA_VERSION: Int = 3
-
-        /**
-         * 「上次在线时间」的写盘防抖窗口（毫秒）。
-         *
-         * 任务 26 硬性要求「同一分钟只写一次」：退避重连（1/2/5/10 秒）会在几十秒内反复
-         * 跃迁到在线，不防抖的话一次掉线就能写十几次盘。
-         */
-        const val LAST_ONLINE_MIN_INTERVAL_MS: Long = 60_000L
 
         /** 任务 15：配置"读失败"（DataStore 坏 / JSON 坏）的提示去重 key。 */
         const val TOAST_KEY_READ: String = "settings_store_read"

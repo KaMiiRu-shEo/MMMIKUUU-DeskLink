@@ -1,5 +1,7 @@
 package com.mmmikuuu.desklink.ui.panel
 
+import com.mmmikuuu.desklink.net.AgoSpan
+import com.mmmikuuu.desklink.net.AgoUnit
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import org.junit.Assert.assertEquals
@@ -74,5 +76,63 @@ class ControlContentLogicTest {
     @Test
     fun layoutIsTall_whenSquare() {
         assertEquals(ControlLayout.TALL, controlLayoutOf(300f, 300f))
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90A：「上次在线」这一行
+    // ------------------------------------------------------------------
+
+    /** 在线时整行不渲染：哪怕调用方把文案递进来了，也不许画「上次在线」。 */
+    @Test
+    fun lastOnlineLineHidden_whenOnline() {
+        assertFalse(shouldShowLastOnlineLine(PcState.Online, "上次在线：11-18 22:00（刚刚）"))
+    }
+
+    /** 连接中也不显示：那时还不知道连不连得上，这一行没有意义。 */
+    @Test
+    fun lastOnlineLineHidden_whenConnecting() {
+        assertFalse(shouldShowLastOnlineLine(PcState.Connecting, "上次在线：11-18 22:00（刚刚）"))
+    }
+
+    /** 离线 / 错误才显示（用户需要知道「多久没连上」）。 */
+    @Test
+    fun lastOnlineLineShown_whenOfflineOrError() {
+        val line = "上次在线：11-18 22:00（刚刚）"
+        assertTrue(shouldShowLastOnlineLine(PcState.Offline, line))
+        assertTrue(shouldShowLastOnlineLine(PcState.Error(LinkError.HostUnreachable), line))
+    }
+
+    /** 调用方没提供（悬浮面板不递这一行）或从没连上过：不显示。 */
+    @Test
+    fun lastOnlineLineHidden_whenNoHint() {
+        assertFalse(shouldShowLastOnlineLine(PcState.Offline, null))
+        assertFalse(shouldShowLastOnlineLine(PcState.Offline, "   "))
+    }
+
+    /** 相对时间粒度到分钟：满 1 分钟就是「1 分钟前」，不是「刚刚」。 */
+    @Test
+    fun lastOnlineAgo_minuteGranularity() {
+        val base = 1_700_000_000_000L
+        assertEquals(AgoSpan(0L, AgoUnit.JUST_NOW), lastOnlineAgoOf(base, base))
+        assertEquals(AgoSpan(0L, AgoUnit.JUST_NOW), lastOnlineAgoOf(base + 59_000L, base))
+        assertEquals(
+            "满 1 分钟必须显示 1 分钟前",
+            AgoSpan(1L, AgoUnit.MINUTES),
+            lastOnlineAgoOf(base + 60_000L, base)
+        )
+        assertEquals(AgoSpan(59L, AgoUnit.MINUTES), lastOnlineAgoOf(base + 59L * 60_000L, base))
+    }
+
+    /** 小时 / 天分档，以及手机时间被往回调时的兜底（不许出现负的分钟数）。 */
+    @Test
+    fun lastOnlineAgo_hoursDaysAndClockBackwards() {
+        val base = 1_700_000_000_000L
+        assertEquals(AgoSpan(1L, AgoUnit.HOURS), lastOnlineAgoOf(base + 60L * 60_000L, base))
+        assertEquals(AgoSpan(1L, AgoUnit.DAYS), lastOnlineAgoOf(base + 24L * 60L * 60_000L, base))
+        assertEquals(
+            "时钟回拨按刚刚处理",
+            AgoSpan(0L, AgoUnit.JUST_NOW),
+            lastOnlineAgoOf(base - 5_000L, base)
+        )
     }
 }

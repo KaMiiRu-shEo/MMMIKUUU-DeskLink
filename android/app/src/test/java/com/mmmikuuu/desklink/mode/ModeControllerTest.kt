@@ -9,6 +9,7 @@ import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.DeskSetup
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.net.Protocol
+import com.mmmikuuu.desklink.ui.shouldExitConsole
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -603,6 +604,80 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90A：两条入口都要走到「控制台收尾」
+    // ------------------------------------------------------------------
+
+    /**
+     * 入口一：主面板点「桌面模式」。
+     *
+     * 状态机把模式送出 PANEL，唯一的收尾判据 [shouldExitConsole] 必须成真，
+     * 控制台才会从最近任务里消失（判据本身在 ui/ConsoleExitTest 里另有四条）。
+     */
+    @Test
+    fun consoleExit_mainPanelDesktop_leavesPanel() = runTest {
+        val h = Harness(this)
+        val before = h.controller.state.value.uiMode
+        assertEquals("前提：控制台起点是 PANEL", UiMode.PANEL, before)
+
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+        advanceUntilIdle()
+
+        val after = h.controller.state.value.uiMode
+        assertEquals(UiMode.DESKTOP, after)
+        assertTrue("主面板进桌面模式后必须收尾", shouldExitConsole(before, after))
+    }
+
+    /** 入口一（另一个按钮）：主面板点「桌搭模式」同样要把控制台收掉。 */
+    @Test
+    fun consoleExit_mainPanelDesk_leavesPanel() = runTest {
+        val h = Harness(this)
+        val before = h.controller.state.value.uiMode
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        val after = h.controller.state.value.uiMode
+        assertEquals(UiMode.DESK, after)
+        assertTrue("主面板进桌搭模式后必须收尾", shouldExitConsole(before, after))
+    }
+
+    /**
+     * 入口二：悬浮面板的「桌面 / 桌搭切换」（ToggleManualFreeze）。
+     *
+     * 悬浮面板碰不到 MainActivity，它只投这一条事件；控制台能收掉靠的就是
+     * 「模式离开 PANEL」这条状态判据 —— 所以两条入口最终落在同一个收尾点上。
+     */
+    @Test
+    fun consoleExit_floatingPanelToggle_leavesPanel() = runTest {
+        val h = Harness(this)
+        val before = h.controller.state.value.uiMode
+
+        h.controller.dispatch(ModeEvent.ToggleManualFreeze)
+        advanceUntilIdle()
+
+        val after = h.controller.state.value.uiMode
+        assertEquals("面板里点切换 → 进桌面模式", UiMode.DESKTOP, after)
+        assertTrue("悬浮面板进模式后同样必须收尾", shouldExitConsole(before, after))
+    }
+
+    /** 反例：悬浮面板「回到主面板」把模式变回 PANEL —— 控制台当然要在，不许收尾。 */
+    @Test
+    fun consoleExit_returnToConsole_keepsConsole() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        val before = h.controller.state.value.uiMode
+        assertEquals(UiMode.DESK, before)
+
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+        advanceUntilIdle()
+
+        val after = h.controller.state.value.uiMode
+        assertEquals(UiMode.PANEL, after)
+        assertFalse("回到面板不许收尾", shouldExitConsole(before, after))
     }
 
     // ------------------------------------------------------------------

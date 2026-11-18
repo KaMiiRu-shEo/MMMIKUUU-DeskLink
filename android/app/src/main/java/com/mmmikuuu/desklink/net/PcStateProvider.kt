@@ -39,6 +39,23 @@ sealed interface PcState {
 }
 
 /**
+ * 「这一次是不是从非在线跃迁到在线」—— 写「上次在线时间」的**唯一判据**（任务 90A）。
+ *
+ * 为什么单独抽成纯函数：这个判断原来直接写死在 [PcStateProvider] 的 init 里，
+ * 没法单测；抽出来之后「同一次在线只写第一次、掉线再连上才写第二次」这条规则
+ * 就能在 JVM 单测里锁住（见 `net/LastOnlineTransitionTest`）。
+ *
+ * 判据只看**状态**，与时间差无关：绝不能因为「距上次不到 1 分钟」就跳过 ——
+ * 那正是 v0.10「上次在线永远不更新」的根因（任务 26 的写盘防抖）。
+ *
+ * @param previous 上一次的电脑四态（状态源里保存的旧值）
+ * @param current 这一次重算出来的四态
+ * @return true = 该写一次「上次在线时间」
+ */
+internal fun isOnlineTransition(previous: PcState, current: PcState): Boolean =
+    previous != PcState.Online && current == PcState.Online
+
+/**
  * 电脑侧发生的**一次性信号**（任务 08 使用）。
  *
  * 为什么不能只看 [PcState]：`PcState.Offline` 既可能是「收到 `power.off`」，
@@ -193,9 +210,10 @@ object PcStateProvider {
                 val previous = _state.value
                 // 四态的写入口只在这里（判定逻辑见 [deriveState]）
                 _state.value = newState
-                // 任务 26：只在「没在线 → 在线」的那一下记一次上次在线时间
-                // （在线 → 在线 的重算、其它三态之间的切换都不记，避免每次帧刷新都写盘）
-                if (previous != PcState.Online && newState == PcState.Online) {
+                // 任务 26 / 90A：只在「没在线 → 在线」的那一下记一次上次在线时间
+                // （在线 → 在线 的重算、其它三态之间的切换都不记，避免每次帧刷新都写盘）。
+                // 判据是纯函数 [isOnlineTransition]：看状态、不看时间差。
+                if (isOnlineTransition(previous, newState)) {
                     // 先在本进程里记下「曾经连上过」，这样紧接着掉线也能立刻判成离线
                     hadOnlineBefore.value = true
                     // 连上了：手动连接不再算失败，错误横幅随之收起

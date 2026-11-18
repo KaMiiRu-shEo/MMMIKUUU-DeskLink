@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.mode.UiMode
+import com.mmmikuuu.desklink.net.AgoSpan
+import com.mmmikuuu.desklink.net.AgoUnit
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
 import com.mmmikuuu.desklink.ui.icons.BackIcon
@@ -122,6 +124,66 @@ internal enum class ControlLayout {
 internal fun controlLayoutOf(widthDp: Float, heightDp: Float): ControlLayout =
     if (widthDp > heightDp) ControlLayout.WIDE else ControlLayout.TALL
 
+/*
+ * ============================================================================
+ * 任务 90A：状态块里「上次在线」那一行 —— 什么时候画、画多久以前
+ * ============================================================================
+ */
+
+/**
+ * 状态块里「上次在线：…」这一行**该不该渲染**（任务 90A，纯函数、有 JVM 单测）。
+ *
+ * 规则：**在线时不渲染**（在线就是事实，不需要在旁边补一句「上次在线」），
+ * 连接中也不渲染（那时还不知道连不连得上，这一行没有意义）；
+ * 只有离线 / 错误时才显示 —— 那两种状态下用户才知道"多久没连上"。
+ *
+ * 为什么判在内容层而不是只靠调用方：主面板与悬浮面板共用这一份内容，
+ * 把「在线不画」的规则放在这里，任何调用点都不会画错（调用方仍然可以递 null 表示不提供）。
+ *
+ * @param state 电脑四态
+ * @param hint 调用方算好的整行文案；null / 空白 = 这次不提供（例如悬浮面板高度固定，不递这一行）
+ */
+internal fun shouldShowLastOnlineLine(state: PcState, hint: String?): Boolean {
+    if (hint.isNullOrBlank()) return false
+    return when (state) {
+        PcState.Offline, is PcState.Error -> true
+        PcState.Online, PcState.Connecting -> false
+    }
+}
+
+/** 一分钟的毫秒数（相对时间换算用；本文件只此一处）。 */
+private const val MINUTE_MS = 60_000L
+
+/** 一天有多少分钟（相对时间换算用）。 */
+private const val MINUTES_PER_DAY = 24L * 60L
+
+/**
+ * 把「上次在线时间」换算成相对时间（任务 90A：**粒度到分钟**）。
+ *
+ * 口径：
+ * - 不到 1 分钟 → `JUST_NOW`（界面念「刚刚」）；
+ * - 1–59 分钟 → `MINUTES`（「N 分钟前」，**1 分钟就显示 1**，这是本任务验收的第 3 条）；
+ * - 1–23 小时 → `HOURS`；
+ * - 24 小时以上 → `DAYS`。
+ *
+ * 与 [com.mmmikuuu.desklink.net.agoSpanOf] 的区别：那个是任务 26 定的宽松口径
+ * （10 分钟内一律「刚刚」），本任务**没有动它**（它的边界仍由 LinkDiagnosisTest 锁着）；
+ * 本函数是状态块专用的分钟口径，两者互不影响。
+ * 手机时间被往回调过时（now < at）按「刚刚」处理，绝不出现负的分钟数。
+ *
+ * @param now 当前时间（毫秒）；由调用方传入，本函数不读时钟，单测才能固定时间
+ * @param at 上次在线时间（毫秒）
+ */
+internal fun lastOnlineAgoOf(now: Long, at: Long): AgoSpan {
+    val elapsed = (now - at).coerceAtLeast(0L)
+    val minutes = elapsed / MINUTE_MS
+    return when {
+        minutes <= 0L -> AgoSpan(0L, AgoUnit.JUST_NOW)
+        minutes < 60L -> AgoSpan(minutes, AgoUnit.MINUTES)
+        minutes < MINUTES_PER_DAY -> AgoSpan(minutes / 60L, AgoUnit.HOURS)
+        else -> AgoSpan(minutes / MINUTES_PER_DAY, AgoUnit.DAYS)
+    }
+}
 
 /**
  * 控制面板的**唯一一份**内容（任务书 §11.1 / §11.2；任务 22 图标化；任务 25A 按样片重排）。
@@ -218,8 +280,11 @@ fun ControlContent(
     // 悬浮面板不提供 → 操作块头右侧就没有这一枚，内容层不需要知道调用方是谁。
     val onMore = LocalMoreEntryAction.current
 
-    // 任务 26：主面板会递进「上次在线：…」与「连接」按钮；悬浮面板都不递
+    // 任务 26 / 90A：主面板会递进「上次在线：…」与「连接」按钮；悬浮面板都不递。
+    // 「在线时不渲染这一行」的规则统一在这里判（纯函数 shouldShowLastOnlineLine）：
+    // 即使调用方递进来了，在线 / 连接中也整行不画。
     val lastOnlineHint = LocalLastOnlineHint.current
+        ?.takeIf { shouldShowLastOnlineLine(state, it) }
     val onConnectNow = LocalConnectAction.current
 
     // 紧凑版（悬浮窗）必须自己画 0.75 的面板底：窗口是透明的，不画就是一片透明。
@@ -355,8 +420,9 @@ fun ControlContent(
                     fontSize = detailSize,
                     color = TEXT_SECONDARY
                 )
-                // 任务 26：状态块里的第二行事实「上次在线：11-15 22:28（2 小时前）」；
-                // 从没连上过时不显示（那种情况由错误横幅的「从未连接成功」负责说清）
+                // 任务 26：状态块里的第二行事实「上次在线：11-15 22:28（2 分钟前）」；
+                // 从没连上过时不显示（那种情况由错误横幅的「从未连接成功」负责说清）；
+                // 任务 90A：在线时这一行整行不渲染，判断在 [shouldShowLastOnlineLine]。
                 lastOnlineHint?.let { hint ->
                     Text(
                         text = hint,
