@@ -472,6 +472,11 @@
     <string name="transition_cancel">取消</string>
     <string name="transition_image_load_failed">背景图读不到，已改用纯色背景。</string>
 
+    <!-- 任务 90IA：模式切换遮罩的标题（三种切换各一句，动词开头；28sp 展示档用霞鹜文楷） -->
+    <string name="mode_transition_title_desktop">正在进入桌面模式</string>
+    <string name="mode_transition_title_desk">正在进入桌搭模式</string>
+    <string name="mode_transition_title_console">正在回到主面板</string>
+
     <!-- ============ 任务 22：主面板组焕新（三点抽屉 / 图标短标签） ============ -->
     <!-- 右上角三点按钮的无障碍描述：它是纯图标按钮，读屏时必须说清这是「更多」入口 -->
     <string name="main_more">更多</string>

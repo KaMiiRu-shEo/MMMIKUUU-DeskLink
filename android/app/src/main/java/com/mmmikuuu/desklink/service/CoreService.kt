@@ -398,7 +398,8 @@ class CoreService : Service() {
         val targetPackage = resolveTransitionTarget(transition.target)
         val controller = ModeController.get(this)
         val shown = try {
-            ModeTransitionOverlay.show(this) {
+            // 任务 90IA：目标模式显式传进去（标题按它选），遮罩内部不再反查状态机
+            ModeTransitionOverlay.show(this, transition.target) {
                 // 首帧已绘制才回执；状态机收到后才执行 startActivity / goHome
                 controller.notifyTransitionReady(transition.id, true)
             }

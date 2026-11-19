@@ -26,13 +26,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.WakeController
@@ -43,6 +42,7 @@ import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
+import com.mmmikuuu.desklink.mode.ModeTransitionTarget
 import com.mmmikuuu.desklink.overlay.OverlayContent
 import com.mmmikuuu.desklink.overlay.OverlayHost
 import com.mmmikuuu.desklink.overlay.WindowParams
@@ -105,15 +105,8 @@ private const val REASON_SIZE_SP = 16f
 /** 背景图读不到时的说明字号（sp）。 */
 private const val NOTE_SIZE_SP = 14f
 
-/**
- * 有背景图时，蒙层强度的可读性下限（%）。
- *
- * 设置页允许把 appearance.scrimPercent 调到 0；但过渡页是**白字压在图片上**，
- * 浅色照片 + 0% 蒙层会让标题直接看不见。所以过渡页在实际渲染时至少压 35%，
- * 用户调得更高就按用户的来（上限仍是 80）。
- * 无图时不加这一层：令牌底色本身已经够深。
- */
-private const val MIN_IMAGE_SCRIM_PERCENT = 35
+// 蒙层下限（有图时至少 35%）只有一处定义：ui/ModeTransitionContent.kt 的
+// ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT（任务 90IA 起，任务 13 的过渡页与模式遮罩共用）。
 
 /**
  * 过渡页（任务 13，任务书 §10）。
@@ -706,7 +699,7 @@ class TransitionOverlay : Activity() {
             val viewHeight = if (view.height > 0) view.height else resources.displayMetrics.heightPixels
 
             val bitmap = withContext(NonCancellable + Dispatchers.IO) {
-                val decoded = decodeSampledBitmap(uri, viewWidth, viewHeight)
+                val decoded = decodeSampledBitmap(this@TransitionOverlay, uri, viewWidth, viewHeight)
                 if (decoded == null) {
                     null
                 } else {
@@ -742,63 +735,6 @@ class TransitionOverlay : Activity() {
             view.visibility = View.VISIBLE
             view.alpha = 0f
             view.animate().alpha(1f).setDuration(TransitionRules.ENTER_FADE_MS).start()
-        }
-    }
-
-    /**
-     * 读原图尺寸 → 算 `inSampleSize` → 采样解码 → 按 EXIF 方向摆正。
-     *
-     * 全程最多同时持有一张「采样后」的 Bitmap；原图从来不会被整张解码。
-     */
-    private fun decodeSampledBitmap(uri: Uri, viewWidth: Int, viewHeight: Int): Bitmap? {
-        // 任务 25 去重：读尺寸 / 二次解码的公共部分在 BackgroundBitmap.kt；
-        // 这里只保留过渡页自己的 fitCenter 采样（TransitionRules）与 EXIF 摆正。
-        val bounds = readImageBounds(this, uri, TAG) ?: return null
-        val sampleSize = TransitionRules.calculateInSampleSize(
-            bounds.width,
-            bounds.height,
-            viewWidth,
-            viewHeight
-        )
-        val decoded = decodeImageWithSample(this, uri, sampleSize, TAG) ?: return null
-
-        Log.i(
-            TAG,
-            "背景图解码：原图 ${bounds.width}x${bounds.height}，目标 ${viewWidth}x${viewHeight}，" +
-                "inSampleSize=$sampleSize，解码后 ${decoded.width}x${decoded.height}"
-        )
-        return rotateByExif(decoded, readExifRotation(uri))
-    }
-
-    /** 读 EXIF 方向（手机相册里的照片常见 90° / 180° / 270°）。失败按不旋转处理。 */
-    private fun readExifRotation(uri: Uri): Int = try {
-        contentResolver.openInputStream(uri)?.use { input ->
-            val exif = ExifInterface(input)
-            when (
-                exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            ) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        } ?: 0
-    } catch (e: Exception) {
-        Log.w(TAG, "读取 EXIF 方向失败，按不旋转处理：${e.message}")
-        0
-    }
-
-    /** 按 EXIF 角度旋转；旋转会产生第二张 Bitmap，所以先回收原来那张（采样后尺寸不大）。 */
-    private fun rotateByExif(source: Bitmap, degrees: Int): Bitmap {
-        if (degrees == 0) return source
-        return try {
-            val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-            val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-            if (rotated !== source) source.recycle()
-            rotated
-        } catch (e: Exception) {
-            Log.e(TAG, "按 EXIF 旋转背景图失败，按原方向显示", e)
-            source
         }
     }
 
@@ -914,6 +850,77 @@ class TransitionOverlay : Activity() {
     }
 }
 
+// ----------------------------------------------------------------------
+// 背景图解码（任务 13 的过渡页与任务 90IA 的模式遮罩共用，同一个 TAG 口径）
+// ----------------------------------------------------------------------
+
+/**
+ * 读原图尺寸 → 算 `inSampleSize` → 采样解码 → 按 EXIF 方向摆正。
+ *
+ * 全程最多同时持有一张「采样后」的 Bitmap；原图从来不会被整张解码。
+ * 任务 90IA 把这三个方法从 [TransitionOverlay] 里提出来，加上 Context 参数，
+ * 让 [ModeTransitionOverlay] 的窗口内容也能复用同一套解码（而不是再写一份）。
+ *
+ * @param context 只用 applicationContext 读 ContentResolver，不会泄漏 Activity
+ * @param sampleSizeOf 采样倍数策略：过渡页 Activity 用 fitCenter（默认），
+ *   模式切换遮罩用 [ModeTransitionStyle.coverSampleSize]（90IA 拍板 centerCrop）
+ */
+private fun decodeSampledBitmap(
+    context: Context,
+    uri: Uri,
+    viewWidth: Int,
+    viewHeight: Int,
+    sampleSizeOf: (srcWidth: Int, srcHeight: Int, viewWidth: Int, viewHeight: Int) -> Int =
+        { srcWidth, srcHeight, width, height ->
+            TransitionRules.calculateInSampleSize(srcWidth, srcHeight, width, height)
+        }
+): Bitmap? {
+    // 任务 25 去重：读尺寸 / 二次解码的公共部分在 BackgroundBitmap.kt；
+    // 这里只保留调用方自己的采样策略与 EXIF 摆正。
+    val bounds = readImageBounds(context, uri, TAG) ?: return null
+    val sampleSize = sampleSizeOf(bounds.width, bounds.height, viewWidth, viewHeight)
+    val decoded = decodeImageWithSample(context, uri, sampleSize, TAG) ?: return null
+
+    Log.i(
+        TAG,
+        "背景图解码：原图 ${bounds.width}x${bounds.height}，目标 ${viewWidth}x${viewHeight}，" +
+            "inSampleSize=$sampleSize，解码后 ${decoded.width}x${decoded.height}"
+    )
+    return rotateByExif(decoded, readExifRotation(context, uri))
+}
+
+/** 读 EXIF 方向（手机相册里的照片常见 90° / 180° / 270°）。失败按不旋转处理。 */
+private fun readExifRotation(context: Context, uri: Uri): Int = try {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        val exif = ExifInterface(input)
+        when (
+            exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        ) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    } ?: 0
+} catch (e: Exception) {
+    Log.w(TAG, "读取 EXIF 方向失败，按不旋转处理：${e.message}")
+    0
+}
+
+/** 按 EXIF 角度旋转；旋转会产生第二张 Bitmap，所以先回收原来那张（采样后尺寸不大）。 */
+private fun rotateByExif(source: Bitmap, degrees: Int): Bitmap {
+    if (degrees == 0) return source
+    return try {
+        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
+        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (rotated !== source) source.recycle()
+        rotated
+    } catch (e: Exception) {
+        Log.e(TAG, "按 EXIF 旋转背景图失败，按原方向显示", e)
+        source
+    }
+}
+
 /**
  * 一次过渡页的显示配置（从 Intent 解析出来的快照）。
  *
@@ -936,13 +943,16 @@ private data class TransitionSnapshot(
     /**
      * 实际绘制用的蒙层 alpha。
      *
-     * 先按设置钳 0–80，再抬到 [MIN_IMAGE_SCRIM_PERCENT]：过渡页是白字压图，
+     * 先按设置钳 0–80，再抬到 [ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT]：过渡页是白字压图，
      * 没有下限时浅色照片会让标题消失。这个下限只作用于**有图**的情况。
      */
     val scrimAlphaValue: Float
         // 任务 25：与主面板 / 悬浮面板共用 ui.scrimAlpha；第二个参数就是过渡页
         // 「白字压图至少 35%」的可读性下限，不再在本文件里重复写一遍钳位。
-        get() = scrimAlpha(scrimPercent, floorPercent = MIN_IMAGE_SCRIM_PERCENT)
+        get() = scrimAlpha(
+            scrimPercent,
+            floorPercent = ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT
+        )
 
     companion object {
 
@@ -1092,15 +1102,22 @@ object ModeTransitionTiming {
 }
 
 /**
- * 模式切换时盖住系统应用切换动画的全屏遮罩（任务 90I）。
+ * 模式切换时盖住系统应用切换动画的全屏遮罩（任务 90I；任务 90IA 升级样式）。
  *
  * 为什么用 [OverlayHost] 而不是任务 13 的过渡页 Activity：
  * Activity 一旦被 `startActivity` 拉起，就会**退到目标应用后面**，盖不住切换；
  * `TYPE_APPLICATION_OVERLAY` 窗口才能一直压在目标应用上面，直到前台轮询命中或超时。
  *
- * 样式刻意做成**不透明纯色**且**不做淡入**：
- * 状态机要等「首帧已绘制」才执行 startActivity / goHome，淡入会让动作开始时遮罩还是半透明，
- * 正好把要盖住的那一下硬切漏出来。淡出仍然保留 200ms（reduceMotion 时直接移除）。
+ * 样式（90IA 起）：**标题 + 背景图**的过渡页 —— 三种切换按目标模式给标题，
+ * 背景图优先取 `appearance.transitionBackgroundUri`、为空回退 `transition.imageUri`，
+ * 读不到就只剩令牌底色 + 标题。构图本身在 [ModeTransitionContent] 里。
+ *
+ * 三条不能破的时序口径（与 90I 完全一致，本卡一个字都没改）：
+ * 1. **出现即不透明、不做淡入**：状态机要等「首帧已绘制」才执行 startActivity / goHome，
+ *    淡入会让动作开始时遮罩还是半透明，正好把要盖住的那一下硬切漏出来；
+ *    背景图也是解码完直接换上，不播任何入场动画；
+ * 2. **收起仍然 200ms 淡出**（reduceMotion 时直接移除，一次都不调动画器）；
+ * 3. 从出现到移除仍由 CoreService 的 1450ms（1250 轮询 + 200 淡出 + 50 余量）兜底。
  *
  * 线程约定：所有方法都必须在主线程调用；[show] 里还会再检查一次，不在主线程直接返回 false。
  */
@@ -1115,7 +1132,7 @@ object ModeTransitionOverlay {
 
     /** 当前挂着的遮罩内容；null 表示没有窗口。 */
     @Volatile
-    private var content: ModeTransitionContent? = null
+    private var content: ModeTransitionWindow? = null
 
     /** 防止淡出动画与超时看门狗同时触发，重复 removeView。 */
     @Volatile
@@ -1124,10 +1141,20 @@ object ModeTransitionOverlay {
     /**
      * 挂上全屏遮罩（必须在主线程、必须在状态机动作之前调用）。
      *
+     * 目标模式由 **CoreService 显式传入**（90IA 收尾拍板：不接受遮罩内部去状态机里取）；
+     * 背景图与蒙层仍是当前配置的快照，从内存里的 `SettingsStore.settings` 读，不碰磁盘：
+     * - 背景图：`appearance.transitionBackgroundUri` 优先，为空回退 `transition.imageUri`；
+     * - 蒙层：`appearance.scrimPercent`，有图时最少 35%（[ModeTransitionStyle] 里判）。
+     *
+     * @param target 本次转场等哪个目标（决定标题）
      * @param onFirstFrame 遮罩第一帧真正绘制完成后回调；CoreService 用它回执状态机
      * @return true = 窗口已挂上；false = 没有悬浮窗权限 / addView 失败
      */
-    fun show(context: Context, onFirstFrame: () -> Unit): Boolean {
+    fun show(
+        context: Context,
+        target: ModeTransitionTarget,
+        onFirstFrame: () -> Unit
+    ): Boolean {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Log.e(TAG, "模式转场遮罩必须在主线程显示，本次拒绝（避免窗口加不上去）")
             return false
@@ -1135,7 +1162,28 @@ object ModeTransitionOverlay {
         val app = context.applicationContext
         appContext = app
         dismissing = false
-        val newContent = ModeTransitionContent(onFirstFrame)
+
+        val resolvedTarget = target
+        val settings = SettingsStore.get(app).settings.value
+        // 空串等同于没配置：不让一个无效 URI 把「回退到旧字段」这条规则吃掉
+        val imageUri = settings.appearance.transitionBackgroundUri?.takeIf { it.isNotBlank() }
+            ?: settings.transition.imageUri?.takeIf { it.isNotBlank() }
+        val title = app.getString(ModeTransitionStyle.titleResOf(resolvedTarget))
+        Log.i(
+            TAG,
+            "模式转场遮罩参数：目标=$resolvedTarget，标题=「$title」，" +
+                "背景图=" + (if (imageUri != null) "有（异步解码 + 降采样）" else "无（令牌底色）") +
+                "，蒙层设置=" + settings.appearance.scrimPercent + "%（有图时下限 " +
+                ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT + "%）"
+        )
+
+        val newContent = ModeTransitionWindow(
+            target = resolvedTarget,
+            title = title,
+            backgroundUri = imageUri,
+            scrimPercent = settings.appearance.scrimPercent,
+            onFirstFrame = onFirstFrame
+        )
         content = newContent
         val ok = try {
             OverlayHost.get(app).show(
@@ -1159,7 +1207,7 @@ object ModeTransitionOverlay {
             Log.e(TAG, "模式转场遮罩没有挂上窗口（多半没有悬浮窗权限）；状态机会在 500ms 后放行")
             return false
         }
-        Log.i(TAG, "模式转场遮罩已加窗口：全屏不透明纯色、吞触摸；等首帧确认后再切应用")
+        Log.i(TAG, "模式转场遮罩已加窗口：令牌底色 + 标题 + 背景图（异步）、吞触摸；等首帧确认后再切应用")
         return true
     }
 
@@ -1219,7 +1267,7 @@ object ModeTransitionOverlay {
      * 说明旧窗口早被 OverlayHost 的「同 id 先隐后显」拆掉了，这里绝不能按 id 再 hide 一次，
      * 否则会把新遮罩误删（连点两次模式按钮时会出现）。
      */
-    private fun removeNow(reason: String, expected: ModeTransitionContent?) {
+    private fun removeNow(reason: String, expected: ModeTransitionWindow?) {
         if (content !== expected) {
             Log.i(TAG, "模式转场遮罩的淡出结束时窗口已被新遮罩替换，本次不再 removeView（$reason）")
             return
@@ -1238,13 +1286,28 @@ object ModeTransitionOverlay {
 }
 
 /**
- * 遮罩窗口里的内容：一个不透明纯色 Box，吞掉所有点击。
+ * 遮罩窗口里的内容（任务 90IA 起是「标题 + 背景图」的过渡页）。
  *
- * 首帧确认用 [ViewTreeObserver.OnPreDrawListener]：它比 Compose 的 recomposition 更早，
- * 而且此时 View 自己的不透明背景已经铺好，正是「遮罩真的盖住屏幕」的那一帧。
- * 确认之后状态机才放行 `startActivity` / `goHome`，不会露出旧界面。
+ * 首帧确认仍用 [ViewTreeObserver.OnPreDrawListener]（90I 的口径一个字没改）：
+ * 它比 Compose 的 recomposition 更早，而且此时 View 自己的不透明底色与标题已经铺好，
+ * 正是「遮罩真的盖住屏幕」的那一帧；确认之后状态机才放行 `startActivity` / `goHome`。
+ *
+ * 背景图是**后到**的，但不许白闪，也不许淡入：
+ * 1. 窗口一挂上，ComposeView 先铺令牌底色、Compose 立刻画标题 —— 首帧不可能露白；
+ * 2. 解码在 Dispatchers.IO 上按屏幕尺寸降采样（TransitionRules.calculateInSampleSize），
+ *    回到主线程才替换成 ImageBitmap；到得早就早显示，到得晚就只剩底色；
+ * 3. 图到达时**不播任何入场动画**：遮罩必须「出现即不透明」，
+ *    给图加淡入等于把要盖住的那一下硬切再露一次。
  */
-private class ModeTransitionContent(
+private class ModeTransitionWindow(
+    /** 目标模式：标题为空时用它兜底查资源（正常路径标题已由外层查好）。 */
+    private val target: ModeTransitionTarget,
+    /** 已经按目标模式查好的标题文案（外层会写进日志，两处永远一致）。 */
+    private val title: String,
+    /** 背景图 SAF URI；null = 没有图，直接用令牌底色。 */
+    private val backgroundUri: String?,
+    /** 蒙层强度（%），有图时实际不会低于 35%。 */
+    private val scrimPercent: Int,
     private val onFirstFrame: () -> Unit
 ) : OverlayContent {
 
@@ -1254,7 +1317,24 @@ private class ModeTransitionContent(
 
     private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
 
-    /** onDestroy 之后不再回调首帧，避免状态机收到已过期窗口的确认。 */
+    /** Compose 读它决定画不画背景图；只在主线程写（onCreate / 解码回来 / onDestroy）。 */
+    private var backgroundImage by mutableStateOf<ImageBitmap?>(null)
+
+    /** 已经显示在画面上的图；onDestroy 必须回收（硬要求：不许把整张原图丢给 GC）。 */
+    @Volatile
+    private var displayedBitmap: Bitmap? = null
+
+    /**
+     * 只跑背景图解码。
+     *
+     * 刻意**不在 onDestroy 里 cancel**：解码跑在 NonCancellable + IO 上，
+     * 若外层 Job 先被取消，`withContext` 返回时协程已处于取消状态、会在恢复点直接抛异常，
+     * 那张刚解出来的 Bitmap 就没有任何人回收。让它自然跑完、由 [active] 判断去留，
+     * 才是「遮罩几百毫秒就关掉」场景下不漏 Bitmap 的写法（任务 13 的 Activity 同理）。
+     */
+    private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** onDestroy 之后不再回调首帧，也拒绝把解码结果塞进已销毁的画面。 */
     @Volatile
     private var active: Boolean = true
 
@@ -1267,21 +1347,65 @@ private class ModeTransitionContent(
     override fun onCreate(ctx: Context): ComposeView {
         val composeView = ComposeView(ctx)
         view = composeView
-        // 关键：窗口一挂上就先用 View 自己的背景铺一层不透明底色。
+        // 关键：窗口一挂上就先用 View 自己的背景铺一层不透明令牌底色。
         // 不能只等 Compose 首帧 —— 那之前窗口是透明的，正好会漏出要盖住的那一下硬切。
-        composeView.setBackgroundColor(Tokens.Dark.page.toArgb())
+        composeView.setBackgroundColor(ModeTransitionStyle.baseBackgroundArgb())
         composeView.setContent {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    // 不透明纯色：与过渡页同一令牌底色，避免深浅主题切换时闪白
-                    .background(Tokens.Dark.page)
-                    // 吞掉点击：转场期间不把触摸传给下面的旧界面
-                    .pointerInput(Unit) { detectTapGestures { } }
+            ModeTransitionContent(
+                target = target,
+                title = title,
+                background = backgroundImage,
+                scrimPercent = scrimPercent
             )
         }
         installFirstFrameListener(composeView)
+        // 背景图最后才开始解：标题与底色已经准备好，解码永远不挡首帧
+        startBackgroundLoad(ctx)
         return composeView
+    }
+
+    /**
+     * 异步解码背景图（Dispatchers.IO + 降采样），完成后再回主线程替换。
+     *
+     * 没图 / 读不到 / 授权被回收都只留一行日志，画面继续用令牌底色 + 标题，**不崩、不白闪**。
+     */
+    private fun startBackgroundLoad(ctx: Context) {
+        val raw = backgroundUri
+        if (raw.isNullOrBlank()) {
+            Log.i(TAG, "模式转场遮罩没有背景图：本次只显示令牌底色 + 标题「$title」")
+            return
+        }
+        val app = ctx.applicationContext
+        // 全屏 centerCrop：按「可见裁切区 + 像素预算」算采样倍数，绝不把整张原图读进内存
+        val metrics = app.resources.displayMetrics
+        decodeScope.launch {
+            val bitmap = withContext(NonCancellable + Dispatchers.IO) {
+                decodeSampledBitmap(
+                    context = app,
+                    uri = Uri.parse(raw),
+                    viewWidth = metrics.widthPixels,
+                    viewHeight = metrics.heightPixels,
+                    sampleSizeOf = { srcWidth, srcHeight, width, height ->
+                        ModeTransitionStyle.coverSampleSize(srcWidth, srcHeight, width, height)
+                    }
+                )
+            }
+            if (bitmap == null) {
+                Log.w(TAG, "模式转场遮罩背景图读不到，回退令牌底色：$raw")
+                return@launch
+            }
+            if (!active) {
+                // 窗口已经关掉：刚解出来的图没有归宿，立刻回收
+                bitmap.recycle()
+                return@launch
+            }
+            backgroundImage = bitmap.asImageBitmap()
+            displayedBitmap = bitmap
+            Log.i(
+                TAG,
+                "模式转场遮罩背景图已显示（不淡入）：${bitmap.width}x${bitmap.height}，标题「$title」"
+            )
+        }
     }
 
     /** 第一次 preDraw 就是遮罩窗口真正上屏的那一帧；只回调一次。 */
@@ -1290,7 +1414,10 @@ private class ModeTransitionContent(
             override fun onPreDraw(): Boolean {
                 if (active && !frameReported) {
                     frameReported = true
-                    Log.i(TAG, "模式转场遮罩首帧已绘制（不透明纯色，可以开始切应用）")
+                    Log.i(
+                        TAG,
+                        "模式转场遮罩首帧已绘制（令牌底色 + 标题「$title」，可以开始切应用）"
+                    )
                     onFirstFrame()
                 }
                 composeView.viewTreeObserver.removeOnPreDrawListener(this)
@@ -1320,6 +1447,11 @@ private class ModeTransitionContent(
         }
         preDrawListener = null
         view = null
+        // 先断开 Compose 对图的引用，再回收 Bitmap（顺序与任务 13 的过渡页 onDestroy 一致）
+        backgroundImage = null
+        displayedBitmap?.recycle()
+        displayedBitmap = null
+        Log.i(TAG, "模式转场遮罩窗口内容已释放：标题与背景图引用已清空")
     }
 
     /** 淡出 200ms；即使系统把动画取消，也在同一 200ms 兜底回调里保证窗口能被移除。 */
