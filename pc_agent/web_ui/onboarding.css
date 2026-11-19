@@ -1,0 +1,541 @@
+/* DeskLink 控制台 · 首次配置教程页（任务 90E）
+ *
+ * 颜色、字号、圆角、间距全部引用 tokens.css 的 CSS 变量：本文件不写任何十六进制色值，
+ * 也不自己拼半透明颜色或渐变，改配色只改 tokens.css。
+ *
+ * 版式：单列、最大 880px；四步是真实顺序，所以用左侧编号轨道串起来，
+ * 编号方块与控制台「面板」的 8px 方块母题同源。底部操作条吸底，长页也不用滚回去找按钮。
+ */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--font-14);
+  line-height: var(--line-height);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+h1,
+h2 {
+  line-height: 1.35;
+}
+
+h1:focus,
+h2:focus {
+  outline: none;
+}
+
+.ob-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 顶栏 ---------- */
+
+.ob-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  border-bottom: 1px solid var(--border);
+}
+
+.ob-brand {
+  font-size: var(--font-20);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.ob-mark {
+  color: var(--accent);
+}
+
+.ob-badge {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+
+.ob-skip {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+
+.ob-skip:hover {
+  color: var(--text);
+}
+
+/* ---------- 主体 ---------- */
+
+.ob-main {
+  flex: 1;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-6) var(--space-10);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.ob-hero h1 {
+  margin: 0;
+  font-size: var(--font-28);
+  font-weight: 700;
+}
+
+.ob-hero-text {
+  max-width: 62ch;
+  margin: var(--space-3) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-16);
+}
+
+.ob-status {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+.ob-status::before {
+  content: "";
+  width: var(--space-2);
+  height: var(--space-2);
+  flex: none;
+  background: var(--text-muted);
+  transform: translateY(-1px);
+}
+
+.ob-status[data-state="ok"] {
+  color: var(--success);
+}
+
+.ob-status[data-state="ok"]::before {
+  background: var(--success);
+}
+
+.ob-status[data-state="error"] {
+  color: var(--danger);
+}
+
+.ob-status[data-state="error"]::before {
+  background: var(--danger);
+}
+
+/* ---------- 四步 ---------- */
+
+.ob-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ob-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--space-10) minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+/* 编号之间的连接线：四步是真实顺序，这是唯一一条装饰线 */
+.ob-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--space-10) / 2);
+  top: var(--space-10);
+  bottom: calc(var(--space-4) * -1);
+  width: 1px;
+  background: var(--border);
+}
+
+.ob-step-mark {
+  width: var(--space-10);
+  height: var(--space-10);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--font-16);
+  font-weight: 600;
+}
+
+.ob-card {
+  min-width: 0;
+  padding: var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.ob-card h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-20);
+  font-weight: 600;
+}
+
+.ob-lead {
+  margin: 0 0 var(--space-3);
+  color: var(--text);
+  font-size: var(--font-16);
+}
+
+.ob-note {
+  margin: var(--space-3) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+.ob-note--accent {
+  color: var(--accent);
+}
+
+.ob-note[data-state="error"] {
+  color: var(--danger);
+}
+
+.ob-sublist {
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--text);
+  font-size: var(--font-16);
+}
+
+.ob-sublist li + li {
+  margin-top: var(--space-1);
+}
+
+.ob-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--font-16);
+}
+
+.ob-checks li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+
+.ob-checks li::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--success);
+  transform: translateY(-2px);
+}
+
+.ob-checks li + li {
+  margin-top: var(--space-2);
+}
+
+.ob-ok {
+  color: var(--success);
+}
+
+/* ---------- 只读键值表 ---------- */
+
+.ob-kv {
+  margin: var(--space-4) 0 0;
+  border-top: 1px solid var(--border);
+}
+
+.ob-kv-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.ob-kv dt {
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+.ob-kv dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--font-14);
+  overflow-wrap: anywhere;
+}
+
+.ob-token-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ob-token {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  word-break: break-all;
+}
+
+/* ---------- 按钮 ---------- */
+
+.ob-primary,
+.ob-secondary,
+.ob-mini {
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.ob-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--space-10);
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--font-14);
+  font-weight: 600;
+}
+
+.ob-primary:hover {
+  border-color: var(--accent-line);
+}
+
+.ob-primary--compact {
+  min-height: 36px;
+  padding: var(--space-1) var(--space-4);
+}
+
+.ob-primary:disabled {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-muted);
+  cursor: progress;
+}
+
+.ob-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--space-10);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-14);
+}
+
+.ob-secondary:hover {
+  border-color: var(--accent-line);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.ob-mini {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--font-12);
+}
+
+.ob-mini:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.ob-primary:focus-visible,
+.ob-secondary:focus-visible,
+.ob-mini:focus-visible,
+.ob-skip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ---------- 二维码 ---------- */
+
+.ob-qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ob-qr-stage {
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.ob-qr-stage[hidden] {
+  display: none;
+}
+
+.ob-qr-img {
+  display: block;
+  width: 280px;
+  max-width: 100%;
+  height: auto;
+}
+
+/* ---------- SmartScreen 说明 ---------- */
+
+.ob-callout {
+  padding: var(--space-5);
+  background: var(--warning-soft);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius-sm);
+}
+
+.ob-callout h2 {
+  margin: 0 0 var(--space-3);
+  color: var(--warning);
+  font-size: var(--font-16);
+  font-weight: 600;
+}
+
+.ob-callout p {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--font-14);
+}
+
+.ob-callout p + p {
+  margin-top: var(--space-2);
+}
+
+.ob-callout .ob-note {
+  color: var(--text-muted);
+}
+
+/* ---------- 页脚操作条 ---------- */
+
+/* 教程页以「读完再进」为目标：动作条放在正文之后正常排版，不吸底、不盖住任何步骤。
+   （吸底条在 375 宽的手机首屏会挡住第 1 步的 token 按钮，实测后去掉。） */
+.ob-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-6);
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.ob-foot-note {
+  flex: 1 1 320px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-12);
+}
+
+.ob-foot-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ---------- 窄屏 ---------- */
+
+@media (max-width: 640px) {
+  .ob-top,
+  .ob-actions {
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
+  }
+
+  .ob-main {
+    padding: var(--space-6) var(--space-4) var(--space-8);
+  }
+
+  .ob-step {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .ob-step:not(:last-child)::before {
+    display: none;
+  }
+
+  .ob-step-mark {
+    width: var(--space-8);
+    height: var(--space-8);
+    font-size: var(--font-14);
+  }
+
+  .ob-card {
+    padding: var(--space-4);
+  }
+
+  .ob-card h2 {
+    font-size: var(--font-16);
+  }
+
+  .ob-kv-row {
+    grid-template-columns: 80px minmax(0, 1fr);
+  }
+
+  .ob-foot-buttons {
+    width: 100%;
+  }
+
+  .ob-primary {
+    flex: 1 1 auto;
+  }
+}
+
+/* 系统要求减少动画时，不保留任何过渡效果 */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>首次配置 · DeskLink 控制台</title>
+<link rel="stylesheet" href="/ui/tokens.css">
+<link rel="stylesheet" href="/ui/onboarding.css">
+</head>
+<body>
+  <header class="ob-top">
+    <div class="ob-brand">DESK<span class="ob-mark">LINK</span></div>
+    <span class="ob-badge">首次配置</span>
+    <a class="ob-skip" id="skip-link" href="/ui">跳过，直接进控制台</a>
+  </header>
+
+  <main class="ob-main">
+    <section class="ob-hero">
+      <h1>先把手机连上这台电脑</h1>
+      <p class="ob-hero-text">
+        第一次运行要做的事都在这页。照着做一遍，大约两分钟；连上之后，以后启动不会再自动弹这个页面，
+        也不会再被 Windows 的蓝色拦截框拦住。
+      </p>
+      <p class="ob-status" id="status-line" role="status" aria-live="polite">正在读取电脑端配置……</p>
+    </section>
+
+    <ol class="ob-steps">
+      <li class="ob-step">
+        <div class="ob-step-mark" aria-hidden="true">1</div>
+        <section class="ob-card">
+          <h2>确认端口与 token</h2>
+          <p class="ob-lead">
+            下面四项是手机连接电脑要用的信息，<strong>只读</strong>。要改端口或 token，
+            请到 <a id="settings-link" href="/ui#settings">设置页</a> 修改，改完回这页刷新即可。
+          </p>
+          <dl class="ob-kv">
+            <div class="ob-kv-row">
+              <dt>电脑名称</dt>
+              <dd id="val-pcname">—</dd>
+            </div>
+            <div class="ob-kv-row">
+              <dt>本机 IP</dt>
+              <dd class="ob-mono" id="val-host">—</dd>
+            </div>
+            <div class="ob-kv-row">
+              <dt>服务端口</dt>
+              <dd class="ob-mono" id="val-port">—</dd>
+            </div>
+            <div class="ob-kv-row">
+              <dt>访问 token</dt>
+              <dd class="ob-token-cell">
+                <span class="ob-mono ob-token" id="val-token">••••••••</span>
+                <button class="ob-mini" id="token-toggle" type="button" aria-pressed="false">显示</button>
+                <button class="ob-mini" id="token-copy" type="button">复制</button>
+              </dd>
+            </div>
+          </dl>
+          <p class="ob-note">手机和电脑必须连在同一个路由器下（同一个 Wi-Fi）。token 相当于钥匙，别发到群里或截图分享。</p>
+        </section>
+      </li>
+
+      <li class="ob-step">
+        <div class="ob-step-mark" aria-hidden="true">2</div>
+        <section class="ob-card">
+          <h2>显示二维码</h2>
+          <p class="ob-lead">点下面的按钮，电脑会生成一张二维码。它把 IP、端口和 token 都装进去了，手机扫一次就能填好，不用手抄。</p>
+          <div class="ob-qr-actions">
+            <button class="ob-primary ob-primary--compact" id="qr-button" type="button">显示二维码</button>
+            <button class="ob-mini" id="qr-hide" type="button" hidden>收起二维码</button>
+          </div>
+          <div class="ob-qr-stage" id="qr-stage" hidden>
+            <img class="ob-qr-img" id="qr-img" alt="DeskLink 配对二维码，用手机 App 扫码导入" width="360" height="360">
+          </div>
+          <p class="ob-note ob-note--accent" id="qr-note" role="status" aria-live="polite">
+            二维码里含 token，扫完请点「收起」，不要在公共场合展示。
+          </p>
+        </section>
+      </li>
+
+      <li class="ob-step">
+        <div class="ob-step-mark" aria-hidden="true">3</div>
+        <section class="ob-card">
+          <h2>手机打开 App，扫码导入</h2>
+          <ol class="ob-sublist">
+            <li>在手机上打开 <strong>MMMIKUUU</strong>（DeskLink）App。</li>
+            <li>点底部的「设置」。</li>
+            <li>找到「扫码导入」，对准电脑屏幕上的二维码。</li>
+            <li>扫到后 App 会自动填好 IP、端口和 token，点「保存」。</li>
+          </ol>
+          <p class="ob-note">如果手机上找不到扫码入口，也可以把第 1 步里的 IP、端口、token 手动填进手机设置，效果一样。</p>
+        </section>
+      </li>
+
+      <li class="ob-step">
+        <div class="ob-step-mark" aria-hidden="true">4</div>
+        <section class="ob-card">
+          <h2>看到「在线」就成功了</h2>
+          <p class="ob-lead">配对是否成功，看两个地方：</p>
+          <ul class="ob-checks">
+            <li>手机顶部状态从「离线」变成 <strong class="ob-ok">在线</strong>。</li>
+            <li>电脑控制台「面板」里的当前连接变成 <strong>1 个</strong>。</li>
+          </ul>
+          <p class="ob-note">
+            手机一直显示离线时，按顺序检查：① 手机和电脑是不是同一个 Wi-Fi；② 电脑防火墙有没有放行
+            <span class="ob-mono" id="port-hint">8765</span> 端口；③ 手机里的 token 有没有抄错。
+          </p>
+        </section>
+      </li>
+    </ol>
+
+    <aside class="ob-callout">
+      <h2>第一次可能被 Windows 拦一次</h2>
+      <p>
+        如果打开时出现蓝色窗口「Windows 已保护你的电脑」，点 <strong>更多信息</strong>，再点
+        <strong>仍要运行</strong>。只需要这一次。
+      </p>
+      <p>
+        这是 Windows 对「从网上下载的文件」的检查，文件身上带着一个「网络标记」（Zone.Identifier）。
+        程序成功启动后会自动删掉自己身上的这个标记——等同于右键 → 属性 → 勾选「解除锁定」——
+        <strong>之后双击启动和开机自启都不会再被拦</strong>，不需要管理员权限，也不用你手动点。
+      </p>
+      <p class="ob-note">
+        如果开机自启仍然被拦，说明这个文件从来没有成功放行过一次。手动双击一次、按上面的方法点「仍要运行」，
+        之后就会恢复正常。
+      </p>
+    </aside>
+  </main>
+
+  <footer class="ob-actions">
+    <p class="ob-foot-note">成功后随时可以从托盘菜单重新打开控制台；想再看这一页，点控制台页脚的「首次配置教程」即可。</p>
+    <div class="ob-foot-buttons">
+      <a class="ob-secondary" id="settings-link-2" href="/ui#settings">去设置页</a>
+      <button class="ob-primary" id="enter-console" type="button">我已看懂，进入控制台</button>
+    </div>
+  </footer>
+
+  <script src="/ui/onboarding.js" defer></script>
+</body>
+</html>

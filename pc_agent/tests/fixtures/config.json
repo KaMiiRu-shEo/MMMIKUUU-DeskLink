@@ -1,0 +1,16 @@
+{
+  "token": "test-only-token-90e",
+  "port": 8765,
+  "pcName": "T90E-FIXTURE",
+  "logLevel": "INFO",
+  "debug": { "enabled": false, "mockPerfIntervalMs": 1500 },
+  "collectors": {
+    "afterburner": {
+      "enabled": false,
+      "host": "127.0.0.1",
+      "port": 82,
+      "username": "MSIAfterburner",
+      "password": ""
+    }
+  }
+}

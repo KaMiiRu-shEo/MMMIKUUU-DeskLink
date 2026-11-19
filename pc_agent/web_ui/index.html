@@ -50,6 +50,60 @@
     padding: 0 var(--space-6);
     border-bottom: 1px solid var(--border);
   }
+
+  /* 顶部提示条（任务 90E）：只有 canSubscribe1074=false 时才出现。
+     底色用 warning 的淡色令牌，不写任何裸色值。 */
+  .elevate {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) var(--space-6);
+    background: var(--warning-soft);
+    border-bottom: 1px solid var(--border);
+  }
+  .elevate[hidden] { display: none; }
+  .elevate-copy { flex: 1 1 320px; min-width: 0; }
+  .elevate-title { color: var(--warning); font-size: var(--font-14); font-weight: 600; }
+  .elevate-text { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: var(--font-12); }
+  .elevate-status { margin: var(--space-1) 0 0; color: var(--text); font-size: var(--font-12); }
+  .elevate-status[hidden] { display: none; }
+  .elevate-status[data-state="error"] { color: var(--danger); }
+  .elevate-status[data-state="ok"] { color: var(--success); }
+  .elevate-btn {
+    appearance: none;
+    flex: none;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--font-14);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .elevate-btn:hover:not(:disabled) { background: var(--accent-soft); }
+  .elevate-btn:disabled { border-color: var(--border); color: var(--text-muted); cursor: progress; }
+  .elevate-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  .elevate-actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+  .elevate-close {
+    appearance: none;
+    width: var(--space-6);
+    height: var(--space-6);
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--font-16);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .elevate-close:hover { border-color: var(--border-strong); color: var(--text); }
+  .elevate-close:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
   .tab {
     appearance: none;
     background: none;
@@ -97,8 +151,183 @@
   @media (max-width: 480px) {
     .topbar, .tabs, main, footer { padding-left: var(--space-4); padding-right: var(--space-4); }
     .local-badge { margin-left: 0; }
+    .elevate { padding-left: var(--space-4); padding-right: var(--space-4); }
   }
 </style>
+<script>
+/* 任务 90E：控制台启动时的两件事（内联写在页面里，不占用 app.js 的冻结接口）
+ *
+ * 1) 首次运行（/api/status.firstRun === true）→ location.replace 到教程页；
+ * 2) canSubscribe1074 === false → 顶部出现「以管理员重启」提示条，按钮调 POST /api/elevate。
+ *
+ * 这里只读 /api/status 的三个字段（firstRun / elevated / canSubscribe1074），不猜字段名；
+ * 字段缺失时一律按「正常」处理，不会挡用户、也不会误报。
+ */
+(function () {
+  "use strict";
+
+  // 教程页点「我已看懂」后写入，只在本标签页有效：避免按钮点完又被弹回教程页
+  var ONBOARDED_KEY = "desklink.onboarded";
+  // 1074 提示条点「×」后写入：本次启动内不再显示（关掉标签页后下次打开会再提醒一次）
+  var ELEVATE_DISMISSED_KEY = "desklink.elevateDismissed";
+
+  function readFlag(key) {
+    try {
+      return window.sessionStorage.getItem(key) === "1";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function writeFlag(key) {
+    try {
+      window.sessionStorage.setItem(key, "1");
+    } catch (err) {
+      // 隐私模式禁用 sessionStorage 时，关闭只在当前页面生效
+    }
+  }
+
+  function hasOnboarded() {
+    return readFlag(ONBOARDED_KEY);
+  }
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function whenReady(callback) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", callback, { once: true });
+    } else {
+      callback();
+    }
+  }
+
+  function showElevateStatus(text, state) {
+    var line = el("elevate-status");
+    if (!line) {
+      return;
+    }
+    line.textContent = text || "";
+    line.hidden = !text;
+    if (state) {
+      line.setAttribute("data-state", state);
+    } else {
+      line.removeAttribute("data-state");
+    }
+  }
+
+  async function requestElevate(button) {
+    button.disabled = true;
+    var originalText = button.textContent;
+    button.textContent = "正在请求管理员权限…";
+    showElevateStatus("已向系统申请管理员权限，请在弹窗里点「是」。", "");
+
+    var response = null;
+    try {
+      response = await fetch("/api/elevate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: "{}"
+      });
+    } catch (err) {
+      // 允许提权后进程会退出重启，请求可能拿不到响应；不能当成「崩了」
+      showElevateStatus(
+        "控制台连接中断，程序可能正在以管理员身份重启。若没有出现管理员窗口，请稍后刷新本页重试。",
+        "error"
+      );
+      return;
+    }
+
+    var payload = null;
+    try {
+      payload = await response.json();
+    } catch (err) {
+      payload = null;
+    }
+
+    if (response.ok && payload && payload.ok !== false) {
+      showElevateStatus(payload.message || "已请求管理员权限，程序正在重启……", "ok");
+      button.textContent = "正在重启…";
+      return;
+    }
+
+    var reason =
+      payload && typeof payload.message === "string" && payload.message
+        ? payload.message
+        : "以管理员重启失败（HTTP " + response.status + "）";
+    showElevateStatus(reason, "error");
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+
+  function setupElevate(status) {
+    var notice = el("elevate-notice");
+    var button = el("elevate-btn");
+    var hint = el("elevate-text");
+    var dismiss = el("elevate-dismiss");
+    if (!notice || !button || !hint) {
+      return;
+    }
+    // 只有明确为 false 才提示；字段缺失（旧版后端）不显示，避免误报
+    if (status.canSubscribe1074 !== false) {
+      return;
+    }
+    // 用户点过「×」：本次启动内不再打扰
+    if (readFlag(ELEVATE_DISMISSED_KEY)) {
+      return;
+    }
+    notice.hidden = false;
+    if (status.elevated === true) {
+      hint.textContent =
+        "程序已经以管理员权限运行，但系统仍不允许读取关机事件（1074）。这是系统策略限制，重启为管理员通常也无效；手机会在断链约 8 秒后自己判定电脑关机。";
+    } else {
+      hint.textContent =
+        "没有管理员权限时读不到 Windows 关机事件（1074），手机要等约 8 秒断链后才知道电脑关机。点右侧按钮会弹一次 UAC，允许后程序以管理员身份重启，关机通知就能立刻送到手机。";
+    }
+    button.addEventListener("click", function () {
+      requestElevate(button);
+    });
+    if (dismiss) {
+      dismiss.addEventListener("click", function () {
+        writeFlag(ELEVATE_DISMISSED_KEY);
+        notice.hidden = true;
+      });
+    }
+  }
+
+  async function bootstrap() {
+    var status = null;
+    try {
+      var response = await fetch("/api/status", {
+        headers: { Accept: "application/json" },
+        cache: "no-store"
+      });
+      if (response.ok) {
+        status = await response.json();
+      }
+    } catch (err) {
+      status = null; // 控制台刚起来时偶发失败没关系，页面照常可用
+    }
+    if (!status) {
+      return;
+    }
+
+    // 首启：跳到教程页。教程页的「我已看懂」会在 sessionStorage 里留标记，避免来回弹。
+    if (status.firstRun === true && !hasOnboarded()) {
+      window.location.replace("/ui/onboarding.html");
+      return;
+    }
+
+    whenReady(function () {
+      setupElevate(status);
+    });
+  }
+
+  bootstrap();
+})();
+</script>
+
 </head>
 <body>
   <header class="topbar">
@@ -106,6 +335,22 @@
     <div class="subtitle">电脑端控制台 · 启停服务 / 查看连接 / 修改配置</div>
     <div class="local-badge">仅本机 127.0.0.1:8766</div>
   </header>
+
+  <!-- 任务 90E：只有 /api/status.canSubscribe1074 === false 时才由脚本显示 -->
+  <div class="elevate" id="elevate-notice" hidden>
+    <div class="elevate-copy">
+      <strong class="elevate-title">关机通知（1074）不可用</strong>
+      <p class="elevate-text" id="elevate-text">
+        没有管理员权限时读不到 Windows 关机事件，手机可能要等约 8 秒才知道电脑关机。
+      </p>
+      <p class="elevate-status" id="elevate-status" role="status" aria-live="polite" hidden></p>
+    </div>
+    <div class="elevate-actions">
+      <button class="elevate-btn" id="elevate-btn" type="button">以管理员重启</button>
+      <button class="elevate-close" id="elevate-dismiss" type="button"
+              aria-label="关闭提示，本次启动不再显示" title="本次启动不再显示">×</button>
+    </div>
+  </div>
 
   <nav class="tabs" role="tablist" aria-label="控制台分页">
     <button class="tab" id="tab-btn-panel" type="button" role="tab" data-tab="panel"
@@ -394,6 +639,7 @@
     <span>DeskLink PC Agent</span>
     <span class="mono">127.0.0.1:8766</span>
     <span><a href="/api/status">/api/status</a></span>
+    <span><a href="/ui/onboarding.html">首次配置教程</a></span>
   </footer>
 
   <script src="/ui/app.js" defer></script>
