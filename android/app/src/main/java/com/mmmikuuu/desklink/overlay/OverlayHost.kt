@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.platform.ComposeView
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.debug.DebugBus
@@ -96,7 +97,7 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
     private var portraitNow: Boolean = isPortrait(appContext.resources.configuration)
 
     /**
-     * 绑定到默认显示器的 WindowManager。
+     * 默认显示器的窗口环境（WindowManager + 给视图用的视觉上下文）。
      *
      * 任务书 §9.1 要求「显式指定 display」。公开 SDK 的 WindowManager.LayoutParams
      * 并没有 display 字段（用 javap 查 android-34 的 android.jar 可以确认），
@@ -107,7 +108,20 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * 从它取 WINDOW_SERVICE 会触发 StrictMode 的 IncorrectContextUseViolation；
      * 窗口上下文（TYPE_APPLICATION_OVERLAY）既绑定到默认显示器，又是合规的视觉上下文。
      */
-    private val windowManager: WindowManager? by lazy { buildWindowManager() }
+    private val windowEnvironment: WindowEnvironment? by lazy { buildWindowEnvironment() }
+
+    /** 加窗口 / 更新窗口 / 移除窗口用的 WindowManager（与视图用的是同一个窗口上下文）。 */
+    private val windowManager: WindowManager? get() = windowEnvironment?.windowManager
+
+    /**
+     * 建 ComposeView 用的**视觉上下文**（任务 90G）。
+     *
+     * 只把 WindowManager 换成窗口上下文还不够：真机复现发现 `View` / `ViewRootImpl`
+     * 构造时会用**视图自己的 Context** 调 `ViewConfiguration.get(...)`，同样触发
+     * IncorrectContextUseViolation（「ViewConfiguration needs a proper configuration」）。
+     * 所以 ComposeView 也必须用窗口上下文创建；拿不到窗口上下文时才退回应用上下文。
+     */
+    private val viewContext: Context get() = windowEnvironment?.viewContext ?: appContext
 
     /** 默认显示器；拿不到就退回旧 API（仅用于日志与显式 display 尽力而为）。 */
     private val defaultDisplay: Display? by lazy {
@@ -237,7 +251,8 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         }
 
         // ③ 先建内容并挂好三个 owner（Compose 三件套），此时视图还没 attach
-        val composeHost = ComposeOverlayHost(appContext)
+        // 任务 90G：ComposeView 也用窗口上下文创建（View/ViewRootImpl 的 ViewConfiguration 检查同样要求视觉上下文）
+        val composeHost = ComposeOverlayHost(appContext, viewContext)
         val view: ComposeView
         try {
             view = composeHost.attach(content)
@@ -388,7 +403,7 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * 「显式指定 display」的尽力而为。
      *
      * 公开 SDK 没有 WindowManager.LayoutParams.display 字段，所以：
-     * - 真正生效的是 windowManager 取自窗口上下文（见 [buildWindowManager]）；
+     * - 真正生效的是 windowManager 取自窗口上下文（见 [buildWindowEnvironment]）；
      * - 这里再尝试反射写一次 display，写不进去也不影响功能，只记一条日志，
      *   方便以后升级 SDK 后确认字段是否已经公开。
      */
@@ -486,31 +501,20 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
     /**
      * 取绑定到默认 Display 的 WindowManager（§9.1 的「显式指定 display」）。
      */
-    private fun buildWindowManager(): WindowManager? {
+    private fun buildWindowEnvironment(): WindowEnvironment? {
         val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
         if (display == null) {
             // 没有显示器就不可能有悬浮窗：直接失败，绝不退回 Application 上下文取 WindowManager
-            Log.e(TAG, "创建 WindowManager 失败：DisplayManager 找不到默认显示器")
+            Log.e(TAG, "创建窗口环境失败：DisplayManager 找不到默认显示器")
             return null
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // 首选：窗口上下文（视觉上下文），从它取 WindowManager 不触发 StrictMode
+            // 首选：窗口上下文（视觉上下文），WindowManager 与视图都用它
             try {
-                val windowContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // API 31+：直接按显示器建窗口上下文
-                    appContext.createWindowContext(
-                        display,
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                        null
-                    )
-                } else {
-                    // API 30：没有「显示器版」重载，先建 displayContext 再建窗口上下文
-                    appContext.createDisplayContext(display).createWindowContext(
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                        null
-                    )
-                }
-                return windowContext.getSystemService(WindowManager::class.java)
+                val windowContext = createOverlayWindowContext(display)
+                val wm = windowContext.getSystemService(WindowManager::class.java)
+                if (wm != null) return WindowEnvironment(wm, windowContext)
+                Log.w(TAG, "窗口上下文取不到 WindowManager，退回 displayContext")
             } catch (e: Exception) {
                 // 个别 ROM 可能不允许这种建法：退回 displayContext 保功能，日志里留下原因
                 Log.w(TAG, "创建窗口上下文失败，退回 displayContext（可能产生 StrictMode 提示）", e)
@@ -518,12 +522,42 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         }
         return try {
             // API 30 以下没有窗口上下文，也没有 Android 12+ 的这条检查
-            appContext.createDisplayContext(display).getSystemService(WindowManager::class.java)
+            val displayContext = appContext.createDisplayContext(display)
+            val wm = displayContext.getSystemService(WindowManager::class.java) ?: return null
+            WindowEnvironment(wm, displayContext)
         } catch (e: Exception) {
             Log.e(TAG, "创建 WindowManager 失败", e)
             null
         }
     }
+
+    /**
+     * 建一个绑定到指定显示器的窗口上下文。
+     *
+     * - API 31+：createWindowContext(Display, int, Bundle)；
+     * - API 30：没有「显示器版」重载，先 createDisplayContext(display) 再 createWindowContext(int, Bundle)。
+     */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun createOverlayWindowContext(display: Display): Context {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            appContext.createWindowContext(
+                display,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                null
+            )
+        } else {
+            appContext.createDisplayContext(display).createWindowContext(
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                null
+            )
+        }
+    }
+
+    /** 一个窗口上下文的两件套：加窗口的 WindowManager + 建视图的视觉 Context。 */
+    private class WindowEnvironment(
+        val windowManager: WindowManager,
+        val viewContext: Context
+    )
 
     /** 旧接口兜底：窗口上下文拿不到显示时用默认显示器。 */
     @Suppress("DEPRECATION")

@@ -289,7 +289,8 @@ class SidebarView(
         // 拖动时的 updateViewLayout 统一走 OverlayHost（它用的是加窗口的那个窗口上下文），
         // 避免 Android 12+ 的 IncorrectContextUseViolation。
         choreographer = Choreographer.getInstance()
-        portrait = ctx.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        // 方向仍从 applicationContext 读（与 90B 一致）；ctx 是窗口上下文，只用来建视图
+        portrait = appContext.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
         safeArea = readSafeArea()
 
         val view = ComposeView(ctx)

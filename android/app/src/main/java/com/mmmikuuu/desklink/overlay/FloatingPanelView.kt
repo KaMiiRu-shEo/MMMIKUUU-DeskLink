@@ -174,7 +174,8 @@ class FloatingPanelView(
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(ctx: Context): ComposeView {
-        portrait = ctx.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        // 方向仍从 applicationContext 读（与任务 10 一致）；ctx 是窗口上下文，只用来建视图
+        portrait = appContext.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
 
         // 面板一出现就允许 /status 轮询（§11.3：离线时靠它判断电脑开没开）
         PcStateProvider.setPanelVisible(true)

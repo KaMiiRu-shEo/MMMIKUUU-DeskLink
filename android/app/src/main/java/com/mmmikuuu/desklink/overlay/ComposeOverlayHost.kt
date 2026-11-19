@@ -30,7 +30,17 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
  * 顺序也是硬要求：**先挂三个 owner，再 `addView`**（attach 时才会真正创建 composition）。
  * 本类只负责「准备 owner + 收尾」，真正加/移窗口在 [OverlayHost] 里做。
  */
-class ComposeOverlayHost(context: Context) :
+class ComposeOverlayHost(
+    context: Context,
+    /**
+     * 建 ComposeView 用的**视觉上下文**（任务 90G）。
+     *
+     * 默认等于传入的 context；生产路径由 [OverlayHost] 传窗口上下文，
+     * 这样 View / ViewRootImpl / Compose 内部取 ViewConfiguration 时都满足
+     * Android 12+ 的「proper configuration」要求，不再触发 IncorrectContextUseViolation。
+     */
+    private val viewContext: Context = context
+) :
     LifecycleOwner,
     SavedStateRegistryOwner,
     ViewModelStoreOwner {
@@ -68,7 +78,9 @@ class ComposeOverlayHost(context: Context) :
      * 这四步都发生在 `addView` 之前，所以第 ① 步里内容怎么写都不会踩到「owner not found」。
      */
     fun attach(content: OverlayContent): ComposeView {
-        val view = content.onCreate(appContext)
+        // 任务 90G：视图用窗口上下文创建（不是 applicationContext），
+        // 否则 View/ViewRootImpl 的 ViewConfiguration 与 WindowManager 两类 StrictMode 都会命中。
+        val view = content.onCreate(viewContext)
 
         // ② 三件套：一个都不能少，而且必须在 attach（addView）之前挂好。
         // 注意：这三个是「文件门面」里的扩展函数（@file:JvmName 生成 facade class），
