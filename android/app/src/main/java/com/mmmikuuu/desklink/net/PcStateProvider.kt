@@ -189,6 +189,57 @@ object PcStateProvider {
     /** 手动连接是否失败（true = 可以把错误原因摆出来了）。界面只读它，不自己计时。 */
     val manualConnectFailed: StateFlow<Boolean> = _manualConnectFailed.asStateFlow()
 
+    // ---------------- 任务 90H：电脑在线（root ping） ----------------
+
+    /**
+     * 「电脑在不在线」的结论（任务 90H）。
+     *
+     * null = 还没测过（刚启动 / 刚换了一台电脑）；true = root ping 通了；false = ping 不通。
+     * **与 [state] 完全独立**：四态仍然是 WebSocket 那一路的语义，这里只是多了一个事实。
+     */
+    private val _pcAlive = MutableStateFlow<Boolean?>(null)
+
+    /** 界面订阅：电脑在线态（null = 还没测出结果，界面显示「检测中」）。 */
+    val pcAlive: StateFlow<Boolean?> = _pcAlive.asStateFlow()
+
+    /**
+     * 探测本身失败过（root 被拒 / su 超时 / 地址没配或非法）。
+     *
+     * 界面据此显示「检测不可用」而不是「电脑不在线」：把权限问题显示成电脑关机，
+     * 用户会白按一次开机键（任务书 §五 第一条要避免的正是这个）。
+     */
+    private val _pcProbeFailed = MutableStateFlow(false)
+
+    /** 界面订阅：探测是否失败。 */
+    val pcProbeFailed: StateFlow<Boolean> = _pcProbeFailed.asStateFlow()
+
+    /**
+     * 电脑在线探针：**只在面板可见时**按 5 秒节拍打 ping，结果写回上面两个 StateFlow。
+     *
+     * host 取「当前连接配置里的地址」：WS 连不上时 [config] 仍然在（配置是用户填的），
+     * 所以「电脑开着、只是电脑端没启动」这种情况照样能 ping 通 —— 这正是本任务要区分的那件事。
+     * su 一律走 [com.mmmikuuu.desklink.core.RootShell]，界面层不碰任何命令。
+     */
+    private val pinger = PcPing(
+        scope = scope,
+        hostProvider = { config?.host },
+        onResult = { result -> applyPingResult(result) }
+    )
+
+    /** 把一次探测结论并进两个 StateFlow（判定逻辑是纯函数 [nextAlive]，有单测）。 */
+    private fun applyPingResult(result: PingResult) {
+        val next = nextAlive(PcAlive(_pcAlive.value, _pcProbeFailed.value), result)
+        if (next.online != _pcAlive.value || next.probeFailed != _pcProbeFailed.value) {
+            Log.i(
+                TAG,
+                "电脑在线态：" + (next.online?.toString() ?: "未测出") +
+                    "（探测失败=" + next.probeFailed + "）"
+            )
+        }
+        _pcAlive.value = next.online
+        _pcProbeFailed.value = next.probeFailed
+    }
+
     // ---------------- 当前连接 ----------------
     private var wsClient: WsClient? = null
     private var poller: StatusPoller? = null
@@ -329,6 +380,8 @@ object PcStateProvider {
             is Command.PanelVisible -> {
                 panelVisible = command.visible
                 poller?.setPanelVisible(command.visible)
+                // 任务 90H：面板可见才探测电脑在线；面板一收起就 cancelAndJoin，绝不留空转
+                pinger.setPanelVisible(command.visible)
                 // §6.1：面板可见时顺带要一次最新状态
                 if (command.visible) wsClient?.requestStatus()
             }
@@ -374,9 +427,18 @@ object PcStateProvider {
     private suspend fun connectInternal(newConfig: ConnectionConfig) {
         if (config == newConfig && wsClient != null) return
 
+        // 任务 90H：配置里的地址换了，上一台电脑的 ping 结论就不能再算数
+        val hostChanged = config?.host != newConfig.host
+
         Log.i(TAG, "开始连接 ${newConfig.host}:${newConfig.port}")
         disconnectInternal()
         config = newConfig
+        // 任务 90H：换了一台电脑就把在线结论清回「检测中」，免得指着一台电脑说另一台在线
+        if (hostChanged) {
+            _pcAlive.value = null
+            _pcProbeFailed.value = false
+            Log.i(TAG, "电脑地址变了，电脑在线态重置为「未测出」")
+        }
 
         // 每次连接一个子作用域：换配置时整个取消，旧的心跳 / 收集器一个不留
         val sessionScope = CoroutineScope(

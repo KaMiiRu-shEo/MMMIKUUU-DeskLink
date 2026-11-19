@@ -483,3 +483,124 @@ fun SwapArrowsIcon(
         cap = StrokeCap.Round
     )
 }
+
+/**
+ * 电脑 + 信号（任务 90H）：一台显示器，右下角三根逐渐升高的信号柱。
+ *
+ * 为什么是「显示器 + 信号柱」而不是「电脑 + wifi 弧」：24dp 的画布里要塞两段同心弧 + 一台电脑，
+ * 弧和屏幕边会挤在一起糊成一团；三根竖线在任何尺寸下都是干净的直线，20dp 时也分得清。
+ * 语义：这一枚代表**电脑在不在线**（root ping 的结果），和服务那一枚是一对，形状要能一眼分开。
+ *
+ * 规格与同文件其它图标一致：24×24 逻辑画布、2dp 线宽、圆头端点；颜色由调用方传（在线绿 / 离线灰）。
+ *
+ * @param contentDescription 无障碍描述（状态块里传当前状态文案，例如「电脑在线」）
+ */
+@Composable
+fun PcSignalIcon(
+    color: Color,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    visualSize: Dp = IconSpec.VisualSize,
+    strokeWidth: Dp = IconSpec.StrokeWidth
+) = GeometricIcon(color, contentDescription, modifier, visualSize, strokeWidth) { unit, stroke ->
+    // 屏幕：左上 (2,4)、12×9，圆角 1.5（与桌面图标同一档，看起来是同一套机器）
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(2f * unit, 4f * unit),
+        size = Size(12f * unit, 9f * unit),
+        cornerRadius = CornerRadius(1.5f * unit),
+        style = stroke
+    )
+    // 支架：屏幕底边中点往下到 y=18
+    drawLine(
+        color = color,
+        start = Offset(8f * unit, 13f * unit),
+        end = Offset(8f * unit, 18f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    // 底座：以支架为中心的一条 7 单位横线
+    drawLine(
+        color = color,
+        start = Offset(4.5f * unit, 18f * unit),
+        end = Offset(11.5f * unit, 18f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    // 信号柱：三根，底边对齐 y=18，顶端 14.5 / 11.5 / 8.5（一根比一根高，形状本身就说明「信号」）
+    listOf(
+        Triple(16f, 18f, 14.5f),
+        Triple(19f, 18f, 11.5f),
+        Triple(22f, 18f, 8.5f)
+    ).forEach { (x, bottom, top) ->
+        drawLine(
+            color = color,
+            start = Offset(x * unit, bottom * unit),
+            end = Offset(x * unit, top * unit),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * 云 / 链路（任务 90H）：一朵用三段半圆 + 一条底边画出来的云。
+ *
+ * 语义：这一枚代表**服务在不在线**（WebSocket / 电脑端的 DeskLink 有没有跑起来）。
+ * 为什么画云而不是画插头或链条：电脑端的服务是「跑在那台电脑上的一个云服务」，云是最短的那句话；
+ * 插头 / 链条在小尺寸下都是碎碎的短线，20dp 里看不清。
+ *
+ * 三段弧是**严丝合缝**接起来的（左半圆终点 = 顶部大弧起点、顶部大弧终点 = 右半圆起点、
+ * 右半圆终点 = 底边右端），所以看上去是一条闭合的云轮廓，不是「三个圈叠在一起」。
+ *
+ * 规格与同文件其它图标一致：24×24 逻辑画布、2dp 线宽、圆头端点；颜色由调用方传（在线绿 / 未启动灰）。
+ *
+ * @param contentDescription 无障碍描述（状态块里传当前状态文案，例如「服务在线」）
+ */
+@Composable
+fun CloudLinkIcon(
+    color: Color,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    visualSize: Dp = IconSpec.VisualSize,
+    strokeWidth: Dp = IconSpec.StrokeWidth
+) = GeometricIcon(color, contentDescription, modifier, visualSize, strokeWidth) { unit, stroke ->
+    // 左半圆：圆心 (7,14)、半径 4；从 90°（正下方 (7,18)）顺时针扫 180° 到 270°（正上方 (7,10)）
+    drawArc(
+        color = color,
+        startAngle = 90f,
+        sweepAngle = 180f,
+        useCenter = false,
+        topLeft = Offset(3f * unit, 10f * unit),
+        size = Size(8f * unit, 8f * unit),
+        style = stroke
+    )
+    // 顶部大弧：圆心 (12,10)、半径 5；从 180°（(7,10)）顺时针扫 180° 到 0°（(17,10)），顶点在 (12,5)
+    drawArc(
+        color = color,
+        startAngle = 180f,
+        sweepAngle = 180f,
+        useCenter = false,
+        topLeft = Offset(7f * unit, 5f * unit),
+        size = Size(10f * unit, 10f * unit),
+        style = stroke
+    )
+    // 右半圆：圆心 (17,14)、半径 4；从 270°（(17,10)）顺时针扫 180° 到 90°（(17,18)）
+    drawArc(
+        color = color,
+        startAngle = 270f,
+        sweepAngle = 180f,
+        useCenter = false,
+        topLeft = Offset(13f * unit, 10f * unit),
+        size = Size(8f * unit, 8f * unit),
+        style = stroke
+    )
+    // 底边：把左右两个半圆的下端连起来，云才有了「平底」
+    drawLine(
+        color = color,
+        start = Offset(7f * unit, 18f * unit),
+        end = Offset(17f * unit, 18f * unit),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}

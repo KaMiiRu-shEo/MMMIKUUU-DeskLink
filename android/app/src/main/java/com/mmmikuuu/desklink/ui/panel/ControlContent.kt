@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,11 +26,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -54,12 +55,15 @@ import com.mmmikuuu.desklink.net.AgoSpan
 import com.mmmikuuu.desklink.net.AgoUnit
 import com.mmmikuuu.desklink.net.LinkError
 import com.mmmikuuu.desklink.net.PcState
+import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.ui.icons.BackIcon
+import com.mmmikuuu.desklink.ui.icons.CloudLinkIcon
 import com.mmmikuuu.desklink.ui.icons.ConnectIcon
 import com.mmmikuuu.desklink.ui.icons.DeskIcon
 import com.mmmikuuu.desklink.ui.icons.DesktopIcon
 import com.mmmikuuu.desklink.ui.icons.IconSpec
 import com.mmmikuuu.desklink.ui.icons.MoreDotsIcon
+import com.mmmikuuu.desklink.ui.icons.PcSignalIcon
 import com.mmmikuuu.desklink.ui.icons.PowerIcon
 import com.mmmikuuu.desklink.ui.icons.SwapArrowsIcon
 import com.mmmikuuu.desklink.ui.theme.TitleFont
@@ -185,6 +189,102 @@ internal fun lastOnlineAgoOf(now: Long, at: Long): AgoSpan {
     }
 }
 
+/*
+ * ============================================================================
+ * 任务 90H：状态块的两行事实（电脑 = root ping，服务 = WebSocket）
+ * ============================================================================
+ */
+
+/**
+ * 状态块第一行「电脑」的四种画法（任务 90H）。
+ *
+ * 为什么要有 [UNAVAILABLE] 这一档：root 被 Magisk 拒绝、su 卡住 10 秒、地址没配，
+ * 这些情况下**根本不知道**电脑开没开。把它们画成「电脑不在线」等于骗用户去按开机键，
+ * 所以单独占一档，文案是「检测不可用」（任务书 §五 第一条的要求）。
+ */
+internal enum class PcAliveLine {
+    /** ping 通了：电脑开着。 */
+    ONLINE,
+
+    /** ping 不通：电脑关着，或不在同一网段。 */
+    OFFLINE,
+
+    /** 还没测出结果（刚打开面板 / 刚换了一台电脑）。 */
+    CHECKING,
+
+    /** 探测本身失败（root 被拒 / 超时 / 地址非法），不代表电脑关机。 */
+    UNAVAILABLE
+}
+
+/** 状态块第二行「服务」的三种画法（任务 90H）。 */
+internal enum class ServiceLine {
+    /** WebSocket 已连上：电脑端服务在跑。 */
+    ONLINE,
+
+    /** 连不上 / 收到 power.off：电脑端那个服务没在跑。 */
+    NOT_STARTED,
+
+    /** 还在连，或者配置问题导致问不出结果。 */
+    UNKNOWN
+}
+
+/** 两行合起来的结论（纯函数 [statusLinesOf] 的返回值，单测直接比它）。 */
+internal data class StatusLines(val pc: PcAliveLine, val service: ServiceLine)
+
+/**
+ * 第一行怎么画（**纯函数**，ControlContentLogicTest 逐条锁住）。
+ *
+ * 判据顺序很重要：**探测失败优先**——root 被拒时不许沿用「上次在线」去宣称电脑在线，
+ * 也不许退化成「电脑不在线」，只能是「检测不可用」。
+ *
+ * @param alive true = ping 通、false = 不通、null = 还没测出结果
+ * @param probeFailed 探测本身失败（root 被拒 / 超时 / 没配置地址）
+ */
+internal fun pcAliveLineOf(alive: Boolean?, probeFailed: Boolean): PcAliveLine = when {
+    probeFailed -> PcAliveLine.UNAVAILABLE
+    alive == true -> PcAliveLine.ONLINE
+    alive == false -> PcAliveLine.OFFLINE
+    else -> PcAliveLine.CHECKING
+}
+
+/**
+ * 第二行怎么画（**纯函数**）。
+ *
+ * 四态语义一个字都没改（任务 26 的口径），这里只是把同一个四态翻译成一句更具体的话：
+ * - 在线 → 服务在线；
+ * - 离线 → 服务未启动（WS 掉下去就是那个服务没了）；
+ * - 连接中 → 服务状态未知（还没握上手）；
+ * - 错误 → 分两种：
+ *   · AgentDown（主机通、电脑端没启动）/ HostUnreachable（电脑没开，服务当然也没跑）→ 服务未启动；
+ *   · TokenInvalid / ConfigMissing / Unknown → 服务状态未知（服务可能在跑，是配置不对）。
+ *   后两种的中文原因由主面板顶部的错误横幅负责说清，这一行只说「服务」这一件事。
+ */
+internal fun serviceLineOf(state: PcState): ServiceLine = when (state) {
+    PcState.Online -> ServiceLine.ONLINE
+    PcState.Offline -> ServiceLine.NOT_STARTED
+    PcState.Connecting -> ServiceLine.UNKNOWN
+    is PcState.Error -> when (state.reason) {
+        LinkError.AgentDown, LinkError.HostUnreachable -> ServiceLine.NOT_STARTED
+        LinkError.TokenInvalid, LinkError.ConfigMissing, LinkError.Unknown -> ServiceLine.UNKNOWN
+    }
+}
+
+/**
+ * 两行一起算（**纯函数**，单测按 Online / Offline / Error × 电脑三态做组合表）。
+ *
+ * @param state 电脑四态（WebSocket 那一路，语义未改）
+ * @param alive root ping 的结论（null = 还没测出结果）
+ * @param probeFailed 探测本身是否失败
+ */
+internal fun statusLinesOf(
+    state: PcState,
+    alive: Boolean?,
+    probeFailed: Boolean = false
+): StatusLines = StatusLines(
+    pc = pcAliveLineOf(alive, probeFailed),
+    service = serviceLineOf(state)
+)
+
 /**
  * 控制面板的**唯一一份**内容（任务书 §11.1 / §11.2；任务 22 图标化；任务 25A 按样片重排）。
  *
@@ -263,12 +363,29 @@ fun ControlContent(
     val buttonHeight = if (compact) 56.dp else 64.dp
     val buttonGap = Tokens.Space.sm
 
-    // 状态色过渡：减少动效打开时时长为 0，颜色直接跳到新值，不做补间
-    val statusColor by animateColorAsState(
-        targetValue = stateColor(state),
+    // 任务 90H：电脑在不在线（root ping 的结果）在这里订阅。
+    // 为什么在内容层直接读：① ControlContent 的对外签名被任务 25A 钉死（不许加参数）；
+    // ② 两个调用点（MainActivity / FloatingPanelView）不在本任务的写入范围内。
+    // 这里只读两个 StateFlow，不碰存储、不起协程 —— 主面板与悬浮面板因此自动看到同一份事实。
+    val pcAlive by PcStateProvider.pcAlive.collectAsState()
+    val pcProbeFailed by PcStateProvider.pcProbeFailed.collectAsState()
+
+    // 两行文案的选择规则全部在纯函数 statusLinesOf 里（有 JVM 单测），内容层只负责画
+    val lines = statusLinesOf(state, pcAlive, pcProbeFailed)
+
+    // 两行各自的颜色过渡：减少动效打开时时长为 0，颜色直接跳到新值，不做补间
+    val pcColor by animateColorAsState(
+        targetValue = pcAliveLineColor(lines.pc),
         animationSpec = tween(Tokens.Motion.resolve(Tokens.Motion.fast, reduceMotion)),
-        label = "连接状态颜色过渡"
+        label = "电脑在线态颜色过渡"
     )
+    val serviceColor by animateColorAsState(
+        targetValue = serviceLineColorOf(lines.service),
+        animationSpec = tween(Tokens.Motion.resolve(Tokens.Motion.fast, reduceMotion)),
+        label = "服务在线态颜色过渡"
+    )
+    val pcLineText = pcAliveLineText(lines.pc)
+    val serviceLineText = serviceLineText(lines.service)
 
     // 电脑名整句：两种排法共用，避免两处各拼一遍文案
     val pcNameText = stringResource(
@@ -286,6 +403,10 @@ fun ControlContent(
     val lastOnlineHint = LocalLastOnlineHint.current
         ?.takeIf { shouldShowLastOnlineLine(state, it) }
     val onConnectNow = LocalConnectAction.current
+
+    // 任务 90H：「连接」按钮现在挂在第一行事实的右侧，需要先落成一个可空局部值
+    // （Composable 的 lambda 里不能对可空属性做智能转换，落成 val 才稳）
+    val connectAction = onConnectNow
 
     // 紧凑版（悬浮窗）必须自己画 0.75 的面板底：窗口是透明的，不画就是一片透明。
     val compactPanelModifier = Modifier
@@ -317,31 +438,30 @@ fun ControlContent(
                 ReturnMainIconButton(onClick = onOpenMainPanel, reduceMotion = reduceMotion)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(statusColor, CircleShape)
-                )
-                Spacer(modifier = Modifier.width(Tokens.Space.sm))
-                Text(
-                    text = stateLabel(state),
-                    fontSize = Tokens.Font.bodyLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = statusColor
-                )
-                Spacer(modifier = Modifier.width(Tokens.Space.sm))
-                Text(
-                    text = pcNameText,
-                    modifier = Modifier.weight(1f),
-                    fontSize = detailSize,
-                    color = TEXT_SECONDARY,
-                    maxLines = 1
-                )
-            }
+            // 任务 90H：两行事实（第一行电脑 = root ping，第二行服务 = WebSocket），
+            // 每行左侧一枚自绘图标。窗口宽 320dp，两行都放得下完整中文标签。
+            StatusFactLine(
+                label = pcLineText,
+                color = pcColor,
+                compact = true,
+                icon = { tint, size ->
+                    PcSignalIcon(color = tint, contentDescription = pcLineText, visualSize = size)
+                }
+            )
+            StatusFactLine(
+                label = serviceLineText,
+                color = serviceColor,
+                compact = true,
+                icon = { tint, size ->
+                    CloudLinkIcon(color = tint, contentDescription = serviceLineText, visualSize = size)
+                }
+            )
+            Text(
+                text = pcNameText,
+                fontSize = detailSize,
+                color = TEXT_SECONDARY,
+                maxLines = 1
+            )
 
             Row(
                 modifier = Modifier
@@ -390,31 +510,40 @@ fun ControlContent(
                 modifier = blockModifier,
                 fillBody = wide
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .background(statusColor, CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(Tokens.Space.sm))
-                    Text(
-                        text = stateLabel(state),
-                        fontSize = Tokens.Font.title,
-                        fontFamily = TitleFont,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor
-                    )
-                    // 任务 26：状态右边一枚「重新连接」图标按钮（只有图标、不带文字标签）；
-                    // 连接中时禁用，避免连点时排队重连。悬浮面板没有提供这个动作 → 不画。
-                    if (onConnectNow != null) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        ConnectIconButton(
-                            onClick = onConnectNow,
-                            enabled = state != PcState.Connecting,
-                            reduceMotion = reduceMotion
-                        )
+                // 任务 90H：第一行「电脑」（root ping），右侧是任务 26 那枚「连接」按钮。
+                // 「连接」只在主面板提供（悬浮面板高度固定，不递这个插槽）→ 这里判 null。
+                StatusFactLine(
+                    label = pcLineText,
+                    color = pcColor,
+                    compact = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    trailing = if (connectAction == null) {
+                        null
+                    } else {
+                        @Composable {
+                            Spacer(modifier = Modifier.weight(1f))
+                            // 连接中时禁用，避免连点时排队重连
+                            ConnectIconButton(
+                                onClick = connectAction,
+                                enabled = state != PcState.Connecting,
+                                reduceMotion = reduceMotion
+                            )
+                        }
+                    },
+                    icon = { tint, size ->
+                        PcSignalIcon(color = tint, contentDescription = pcLineText, visualSize = size)
                     }
-                }
+                )
+                // 任务 90H：第二行「服务」（WebSocket）。四态语义一个字没改，
+                // 只是把它翻译成一句更具体的话（见纯函数 serviceLineOf）。
+                StatusFactLine(
+                    label = serviceLineText,
+                    color = serviceColor,
+                    compact = false,
+                    icon = { tint, size ->
+                        CloudLinkIcon(color = tint, contentDescription = serviceLineText, visualSize = size)
+                    }
+                )
                 Text(
                     text = pcNameText,
                     fontSize = detailSize,
@@ -1124,11 +1253,22 @@ private val WARN_TEXT = Tokens.Dark.warning
  * 四个值都是深色令牌，不随主面板主题反相：悬浮面板底下是什么内容不可控，
  * 状态色必须在任何桌面背景上都能被认出来（见 DESIGN.md 第二节「面板恒深色」）。
  */
-private fun stateColor(state: PcState): Color = when (state) {
-    PcState.Online -> Tokens.Dark.success
-    PcState.Offline -> Tokens.Dark.disabled
-    PcState.Connecting -> Tokens.Dark.warning
-    is PcState.Error -> Tokens.Dark.danger
+private fun pcAliveLineColor(line: PcAliveLine): Color = when (line) {
+    PcAliveLine.ONLINE -> Tokens.Dark.success
+    PcAliveLine.OFFLINE -> Tokens.Dark.disabled
+    PcAliveLine.CHECKING -> Tokens.Dark.warning
+    PcAliveLine.UNAVAILABLE -> Tokens.Dark.danger
+}
+
+/**
+ * 第二行（服务）的颜色：在线绿 / 未启动灰 / 未知橙。
+ *
+ * 三个值同样只取令牌，不随主面板主题反相（原因见上一段）。
+ */
+private fun serviceLineColorOf(line: ServiceLine): Color = when (line) {
+    ServiceLine.ONLINE -> Tokens.Dark.success
+    ServiceLine.NOT_STARTED -> Tokens.Dark.disabled
+    ServiceLine.UNKNOWN -> Tokens.Dark.warning
 }
 
 /**
@@ -1144,11 +1284,64 @@ internal fun uiModeText(mode: UiMode): String = when (mode) {
     UiMode.DESKTOP -> stringResource(R.string.mode_desktop)
 }
 
-/** 四态的中文文字；文案全部在 strings.xml，与主界面共用同一批 key。 */
+/** 第一行（电脑）的中文文案；四条文案全部在 strings.xml。 */
 @Composable
-private fun stateLabel(state: PcState): String = when (state) {
-    PcState.Online -> stringResource(R.string.connection_state_online)
-    PcState.Offline -> stringResource(R.string.connection_state_offline)
-    PcState.Connecting -> stringResource(R.string.connection_state_connecting)
-    is PcState.Error -> stringResource(R.string.connection_state_error)
+private fun pcAliveLineText(line: PcAliveLine): String = when (line) {
+    PcAliveLine.ONLINE -> stringResource(R.string.control_pc_online)
+    PcAliveLine.OFFLINE -> stringResource(R.string.control_pc_offline)
+    PcAliveLine.CHECKING -> stringResource(R.string.control_pc_checking)
+    PcAliveLine.UNAVAILABLE -> stringResource(R.string.control_pc_unavailable)
+}
+
+/** 第二行（服务）的中文文案；三条文案全部在 strings.xml。 */
+@Composable
+private fun serviceLineText(line: ServiceLine): String = when (line) {
+    ServiceLine.ONLINE -> stringResource(R.string.control_service_online)
+    ServiceLine.NOT_STARTED -> stringResource(R.string.control_service_stopped)
+    ServiceLine.UNKNOWN -> stringResource(R.string.control_service_unknown)
+}
+
+/**
+ * 状态块里的一行事实（任务 90H）：左侧一枚自绘图标 + 一句中文。
+ *
+ * ### 无障碍
+ * 图标**带** contentDescription（任务硬性要求：图标必须有描述），值就是这一行的中文文案；
+ * 右边的文字用 clearAndSetSemantics 从语义树里摘掉，否则读屏会把同一句话念两遍
+ * （与本文件 [IconActionButton] 的短标签处理方式一致）。
+ *
+ * ### 规格
+ * 图标尺寸：紧凑版 20dp、完整版 24dp（[IconSpec]），线宽 2dp、圆头 —— 与同文件其它图标一致。
+ * 颜色由调用方传（令牌色），本函数不写死任何色值。
+ *
+ * @param label 这一行的中文文案（同时作为图标的 contentDescription）
+ * @param color 图标与文字的颜色（令牌色）
+ * @param compact true = 悬浮面板的紧凑档（20dp 图标 / 14sp 文字）
+ * @param trailing 行尾插槽（只有主面板的「连接」按钮用它，需要 RowScope 才能写 weight）
+ * @param icon 画哪一枚图标（电脑 / 服务），参数是（颜色，视觉尺寸）
+ */
+@Composable
+private fun StatusFactLine(
+    label: String,
+    color: Color,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    icon: @Composable (tint: Color, visualSize: Dp) -> Unit
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        icon(color, if (compact) IconSpec.CompactVisualSize else IconSpec.VisualSize)
+        Spacer(modifier = Modifier.width(if (compact) Tokens.Space.xs else Tokens.Space.sm))
+        Text(
+            text = label,
+            // 文案已经由左边的图标念出来了，这里不再重复
+            modifier = Modifier.clearAndSetSemantics { },
+            fontSize = if (compact) Tokens.Font.body else Tokens.Font.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = color
+        )
+        trailing?.invoke(this)
+    }
 }

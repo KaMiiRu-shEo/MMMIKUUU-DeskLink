@@ -135,4 +135,118 @@ class ControlContentLogicTest {
             lastOnlineAgoOf(base - 5_000L, base)
         )
     }
+
+    // ------------------------------------------------------------------
+    // 任务 90H：状态块的两行事实
+    // ------------------------------------------------------------------
+
+    /** ping 通了：第一行「电脑在线」。 */
+    @Test
+    fun pcLineOnline_whenPingReachable() {
+        assertEquals(PcAliveLine.ONLINE, pcAliveLineOf(alive = true, probeFailed = false))
+    }
+
+    /** ping 不通：第一行「电脑不在线」（电脑真的关着）。 */
+    @Test
+    fun pcLineOffline_whenPingUnreachable() {
+        assertEquals(PcAliveLine.OFFLINE, pcAliveLineOf(alive = false, probeFailed = false))
+    }
+
+    /** 还没测过（null）：第一行「检测中」。 */
+    @Test
+    fun pcLineChecking_whenNeverProbed() {
+        assertEquals(PcAliveLine.CHECKING, pcAliveLineOf(alive = null, probeFailed = false))
+    }
+
+    /**
+     * root 被拒 / 超时：第一行必须是「检测不可用」，**不许**显示成「电脑不在线」。
+     *
+     * 这是任务书 §五 第一条：把权限问题显示成电脑关机，用户会白按一次开机键。
+     */
+    @Test
+    fun pcLineUnavailable_whenProbeFailed() {
+        assertEquals(PcAliveLine.UNAVAILABLE, pcAliveLineOf(alive = null, probeFailed = true))
+        assertEquals(
+            "探测失败优先于上一次的结论",
+            PcAliveLine.UNAVAILABLE,
+            pcAliveLineOf(alive = true, probeFailed = true)
+        )
+        assertEquals(
+            "探测失败也不许退化成不在线",
+            PcAliveLine.UNAVAILABLE,
+            pcAliveLineOf(alive = false, probeFailed = true)
+        )
+    }
+
+    /** 四态 → 第二行的三条文案：在线 / 未启动 / 未知。 */
+    @Test
+    fun serviceLineFollowsFourStates() {
+        assertEquals(ServiceLine.ONLINE, serviceLineOf(PcState.Online))
+        assertEquals(ServiceLine.NOT_STARTED, serviceLineOf(PcState.Offline))
+        assertEquals(ServiceLine.UNKNOWN, serviceLineOf(PcState.Connecting))
+    }
+
+    /**
+     * 错误态分两拨：能断定「服务没起来」的（电脑端没启动 / 连不上主机）→ 服务未启动；
+     * 配置类问题（token / 地址 / 未知）→ 服务状态未知（服务可能在跑，是配置不对）。
+     */
+    @Test
+    fun serviceLineSplitsErrorReasons() {
+        assertEquals(
+            ServiceLine.NOT_STARTED,
+            serviceLineOf(PcState.Error(LinkError.AgentDown))
+        )
+        assertEquals(
+            ServiceLine.NOT_STARTED,
+            serviceLineOf(PcState.Error(LinkError.HostUnreachable))
+        )
+        listOf(LinkError.TokenInvalid, LinkError.ConfigMissing, LinkError.Unknown).forEach { reason ->
+            assertEquals(
+                "LinkError=" + reason + " 时服务状态应未知",
+                ServiceLine.UNKNOWN,
+                serviceLineOf(PcState.Error(reason))
+            )
+        }
+    }
+
+    /**
+     * 两张表合起来的组合验收（任务要求：Online / Offline / Error × 电脑三态）。
+     *
+     * 这一张表就是「电脑开着但服务停掉」「电脑关机」「两行都在线」三种现场的判据：
+     * · 电脑在线 + 服务未启动 → (ONLINE, NOT_STARTED)：这正是本任务要区分出来的那种状态；
+     * · 电脑不在线 + 服务未启动 → (OFFLINE, NOT_STARTED)：电脑关机；
+     * · 电脑在线 + 服务在线 → (ONLINE, ONLINE)：一切正常。
+     */
+    @Test
+    fun statusLinesMatrix() {
+        // 第一行只由 ping 的结果决定，与四态无关
+        listOf(PcState.Online, PcState.Offline, PcState.Error(LinkError.AgentDown)).forEach { state ->
+            assertEquals(PcAliveLine.ONLINE, statusLinesOf(state, alive = true).pc)
+            assertEquals(PcAliveLine.OFFLINE, statusLinesOf(state, alive = false).pc)
+            assertEquals(PcAliveLine.CHECKING, statusLinesOf(state, alive = null).pc)
+        }
+
+        // 三种现场
+        assertEquals(
+            "电脑开着、服务停掉",
+            StatusLines(PcAliveLine.ONLINE, ServiceLine.NOT_STARTED),
+            statusLinesOf(PcState.Error(LinkError.AgentDown), alive = true)
+        )
+        assertEquals(
+            "电脑关机",
+            StatusLines(PcAliveLine.OFFLINE, ServiceLine.NOT_STARTED),
+            statusLinesOf(PcState.Offline, alive = false)
+        )
+        assertEquals(
+            "两行都在线",
+            StatusLines(PcAliveLine.ONLINE, ServiceLine.ONLINE),
+            statusLinesOf(PcState.Online, alive = true)
+        )
+        assertEquals(
+            "root 被拒时第一行是检测不可用、第二行照旧",
+            StatusLines(PcAliveLine.UNAVAILABLE, ServiceLine.ONLINE),
+            statusLinesOf(PcState.Online, alive = true, probeFailed = true)
+        )
+    }
 }
+

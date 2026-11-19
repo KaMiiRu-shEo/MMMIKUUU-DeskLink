@@ -214,6 +214,16 @@
     <string name="control_section_actions">主操作</string>
     <!-- 任务 26：状态块里那枚「重新连接」图标按钮的描述（按钮本身只有图标，没有文字） -->
     <string name="control_connect">连接</string>
+    <!-- 任务 90H：状态块拆成两行事实。第一行「电脑」= root ping 的结论，第二行「服务」= WebSocket 的结论。
+         两行的文字同时兼作左侧那枚自绘图标的 contentDescription（图标有含义，读屏要念出来） -->
+    <string name="control_pc_online">电脑在线</string>
+    <string name="control_pc_offline">电脑不在线</string>
+    <string name="control_pc_checking">检测中</string>
+    <!-- 探测本身失败（root 被拒 / 超时 / 地址非法）：绝不能显示成「电脑不在线」 -->
+    <string name="control_pc_unavailable">检测不可用</string>
+    <string name="control_service_online">服务在线</string>
+    <string name="control_service_stopped">服务未启动</string>
+    <string name="control_service_unknown">服务状态未知</string>
 
     <!-- debug 构建的泄漏自检（自检页连点版本号 5 次触发） -->
     <string name="overlay_selftest_started">开始悬浮窗泄漏自检：show/hide %1$d 次</string>
