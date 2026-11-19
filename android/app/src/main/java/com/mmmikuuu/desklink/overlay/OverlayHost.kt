@@ -4,6 +4,7 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -100,7 +101,11 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * 任务书 §9.1 要求「显式指定 display」。公开 SDK 的 WindowManager.LayoutParams
      * 并没有 display 字段（用 javap 查 android-34 的 android.jar 可以确认），
      * 公开 API 下的等价写法就是：从「绑定到该 Display 的 Context」取 WindowManager。
-     * 这样 addView 时窗口明确落在默认显示器上，不依赖调用方是谁。
+     *
+     * 任务 90G：这里的 Context 从 createDisplayContext 改成 **createWindowContext**。
+     * 原因是 AOSP 从 Android 12 起把 displayContext 也算作「非视觉上下文」，
+     * 从它取 WINDOW_SERVICE 会触发 StrictMode 的 IncorrectContextUseViolation；
+     * 窗口上下文（TYPE_APPLICATION_OVERLAY）既绑定到默认显示器，又是合规的视觉上下文。
      */
     private val windowManager: WindowManager? by lazy { buildWindowManager() }
 
@@ -155,6 +160,50 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
             Log.w(TAG, "isShowing($id) 不在主线程调用，结果可能不准")
         }
         return entries.containsKey(id)
+    }
+
+    /**
+     * 读某个窗口当前的矩形（px）；没有显示时返回 null（任务 90G）。
+     *
+     * 面板飞入要先知道小条在哪条边；x/y 只能从**当前**的 layoutParams 读，
+     * 因为拖动小条时改的就是它，Entry.params 只是首次显示时的快照。
+     */
+    fun windowBoundsPx(id: String): Rect? {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "windowBoundsPx($id) 不在主线程调用，结果可能不准")
+        }
+        val entry = entries[id] ?: return null
+        val lp = entry.view.layoutParams as? WindowManager.LayoutParams ?: return null
+        return Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height)
+    }
+
+    /**
+     * 更新某个已显示窗口的布局参数（任务 90G：小条拖动时每帧调用）。
+     *
+     * **为什么放在宿主里**：内容层自己拿 WindowManager 只能拿到 Application / displayContext 的，
+     * 会触发 StrictMode 的 IncorrectContextUseViolation；这里用的就是当初 addView 的那个
+     * WindowManager（由窗口上下文创建），既合规又保证是同一个窗口实例。
+     *
+     * @return true = 窗口还在且更新成功；false = 窗口已不存在 / 不在主线程
+     */
+    fun updateViewLayout(id: String, params: WindowManager.LayoutParams): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "updateViewLayout($id) 不在主线程调用，已忽略")
+            return false
+        }
+        val entry = entries[id] ?: return false
+        val wm = windowManager ?: return false
+        return try {
+            wm.updateViewLayout(entry.view, params)
+            true
+        } catch (e: IllegalArgumentException) {
+            // 窗口已经被移除（比如宿主正在 hide），此时更新参数没有意义
+            Log.w(TAG, "更新窗口[$id]位置时窗口已不存在：${e.message}")
+            false
+        } catch (e: Exception) {
+            Log.e(TAG, "更新窗口[$id]位置失败", e)
+            false
+        }
     }
 
     // ------------------------------------------------------------------
@@ -339,7 +388,7 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * 「显式指定 display」的尽力而为。
      *
      * 公开 SDK 没有 WindowManager.LayoutParams.display 字段，所以：
-     * - 真正生效的是 windowManager 取自 displayContext（见 [buildWindowManager]）；
+     * - 真正生效的是 windowManager 取自窗口上下文（见 [buildWindowManager]）；
      * - 这里再尝试反射写一次 display，写不进去也不影响功能，只记一条日志，
      *   方便以后升级 SDK 后确认字段是否已经公开。
      */
@@ -350,7 +399,7 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
             field.set(lp, display)
             Log.i(TAG, "已显式指定 LayoutParams.display=displayId ${display.displayId}")
         } catch (e: Throwable) {
-            Log.i(TAG, "公开 SDK 无 LayoutParams.display 字段，display 由 displayContext 绑定（等价），原因：${e.javaClass.simpleName}")
+            Log.i(TAG, "公开 SDK 无 LayoutParams.display 字段，display 由窗口上下文绑定（等价），原因：${e.javaClass.simpleName}")
         }
     }
 
@@ -438,17 +487,45 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * 取绑定到默认 Display 的 WindowManager（§9.1 的「显式指定 display」）。
      */
     private fun buildWindowManager(): WindowManager? {
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (display == null) {
+            // 没有显示器就不可能有悬浮窗：直接失败，绝不退回 Application 上下文取 WindowManager
+            Log.e(TAG, "创建 WindowManager 失败：DisplayManager 找不到默认显示器")
+            return null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // 首选：窗口上下文（视觉上下文），从它取 WindowManager 不触发 StrictMode
+            try {
+                val windowContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // API 31+：直接按显示器建窗口上下文
+                    appContext.createWindowContext(
+                        display,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    )
+                } else {
+                    // API 30：没有「显示器版」重载，先建 displayContext 再建窗口上下文
+                    appContext.createDisplayContext(display).createWindowContext(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    )
+                }
+                return windowContext.getSystemService(WindowManager::class.java)
+            } catch (e: Exception) {
+                // 个别 ROM 可能不允许这种建法：退回 displayContext 保功能，日志里留下原因
+                Log.w(TAG, "创建窗口上下文失败，退回 displayContext（可能产生 StrictMode 提示）", e)
+            }
+        }
         return try {
-            val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
-            val serviceContext = if (display != null) appContext.createDisplayContext(display) else appContext
-            serviceContext.getSystemService(WindowManager::class.java)
+            // API 30 以下没有窗口上下文，也没有 Android 12+ 的这条检查
+            appContext.createDisplayContext(display).getSystemService(WindowManager::class.java)
         } catch (e: Exception) {
             Log.e(TAG, "创建 WindowManager 失败", e)
             null
         }
     }
 
-    /** 旧接口兜底：displayContext 拿不到显示时用默认显示器。 */
+    /** 旧接口兜底：窗口上下文拿不到显示时用默认显示器。 */
     @Suppress("DEPRECATION")
     private fun legacyDefaultDisplay(): Display? {
         return try {

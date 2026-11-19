@@ -126,10 +126,15 @@ internal object FloatingPanelGeometry {
  *
  * @param appContext 只留 applicationContext，窗口内容不能持 Activity
  * @param onRequestClose 请求收起：由 [FloatingPanelOverlay] 传入，负责拆窗口并把小条放回来
+ * @param sidebarLeftPx 小条窗口当时的左边界（px，任务 90G 用来决定从哪条边飞入）；
+ *        null = 小条不在显示，按右侧兜底
+ * @param sidebarWidthPx 小条窗口当时的宽度（px）
  */
 class FloatingPanelView(
     private val appContext: Context,
-    private val onRequestClose: (String) -> Unit
+    private val onRequestClose: (String) -> Unit,
+    private val sidebarLeftPx: Int? = null,
+    private val sidebarWidthPx: Int = 0
 ) : OverlayContent {
 
     /** 宿主加进 WindowManager 的那个视图；收起时要往它上面 post，保证不在事件分发里拆窗口。 */
@@ -149,6 +154,14 @@ class FloatingPanelView(
     @Volatile
     private var closing = false
 
+    /**
+     * 入场动画方案（任务 90G）。
+     *
+     * 在 [windowParams] 里算好（那时才知道面板最终位置与屏幕宽度），
+     * 在 [onCreate] 里先把视图摆到起点、attach 后再播放。
+     */
+    private var flyInPlan: PanelFlyIn.Plan? = null
+
     // ------------------------------------------------------------------
     // OverlayContent
     // ------------------------------------------------------------------
@@ -167,6 +180,14 @@ class FloatingPanelView(
         PcStateProvider.setPanelVisible(true)
 
         val view = ComposeView(ctx)
+
+        // 任务 90G 入场动画：addView 之前先摆到「屏幕外 + 完全透明」，第一帧就不会闪出完整面板；
+        // 等窗口真正 attach 之后（view.post 在未 attach 时会排队到 attach 时执行）
+        // 再用平台 ViewPropertyAnimator 播放 300ms 的平移 + 淡入。
+        flyInPlan?.let { plan ->
+            PanelFlyIn.applyStart(view, plan)
+            view.post { PanelFlyIn.play(view, plan) }
+        }
 
         // 点面板外收起：ACTION_OUTSIDE 是系统按 FLAG_WATCH_OUTSIDE_TOUCH 派发的「窗口外第一下」。
         // 放在 View 层而不是 Compose 层，是因为 ACTION_OUTSIDE 不会进入 Compose 的命中测试。
@@ -297,6 +318,12 @@ class FloatingPanelView(
         autoHideJob?.cancel()
         autoHideJob = null
         scope.cancel()
+        // 入场动画没播完就被收起时，先取消动画并把视图状态复位，避免复用/残留属性
+        composeView?.let { view ->
+            view.animate().cancel()
+            view.alpha = 1f
+            view.translationX = 0f
+        }
         composeView = null
         // 兜底：即使收起路径没走到（比如服务销毁、addView 失败），轮询也必须停
         PcStateProvider.setPanelVisible(false)
@@ -321,10 +348,21 @@ class FloatingPanelView(
         val height = min(Dp.px(appContext, heightDp), bounds.height())
         val x = bounds.left + (bounds.width() - width) / 2
         val y = bounds.top + (bounds.height() - height) / 2
+        // 任务 90G：面板最终位置仍是屏幕居中；入场只改 View 的 translationX / alpha，
+        // 所以这里先按「小条在哪条边」把动画方案算好，onCreate 里再播放。
+        val plan = PanelFlyIn.planForSidebar(
+            sidebarLeftPx = sidebarLeftPx,
+            sidebarWidthPx = sidebarWidthPx,
+            panelLeftPx = x,
+            panelWidthPx = width,
+            screenWidthPx = bounds.width()
+        )
+        flyInPlan = plan
         Log.i(
             TAG,
             "悬浮控制面板初始参数：portrait=$portrait 尺寸=${width}x${height}px " +
-                "位置=(${x},${y}) 屏幕=${bounds.width()}x${bounds.height()}"
+                "位置=(${x},${y}) 屏幕=${bounds.width()}x${bounds.height()} " +
+                "入场=从${plan.edge.displayName()}侧飞入"
         )
         return WindowParams(
             widthPx = width,
@@ -598,12 +636,22 @@ object FloatingPanelOverlay {
             return
         }
 
+        // 任务 90G：面板要从「小条所在的边」飞入，必须在收起小条**之前**读它的窗口矩形。
+        // 小条不在显示时返回 null，PanelFlyIn 会按右侧兜底并在日志里说明。
+        val sidebarBounds = host.windowBoundsPx(SidebarOverlay.ID)
+        if (sidebarBounds == null) {
+            Log.i(TAG, "小条窗口不在显示：面板入场方向按右侧兜底（$reason）")
+        }
+
         // 先收起小条：点小条的位置正好是面板旁边，两块窗口同时存在会互相挡、也会抢层级
         SidebarOverlay.hide(appContext)
 
-        val content = FloatingPanelView(appContext) { closeReason ->
-            hide(appContext, closeReason)
-        }
+        val content = FloatingPanelView(
+            appContext = appContext,
+            onRequestClose = { closeReason -> hide(appContext, closeReason) },
+            sidebarLeftPx = sidebarBounds?.left,
+            sidebarWidthPx = sidebarBounds?.width() ?: 0
+        )
         host.show(ID, content, content.windowParams())
         Log.i(TAG, "请求显示悬浮控制面板（$reason）：id=$ID")
         DebugBus.emit { DebugEvent.OverlayEvent(ID, "控制面板显示（$reason）") }

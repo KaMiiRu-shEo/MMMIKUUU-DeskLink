@@ -1,8 +1,13 @@
 package com.mmmikuuu.desklink.overlay
 
+import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.util.Log
+import android.view.Display
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -39,7 +44,28 @@ import kotlin.math.roundToInt
  * 校正办法见 [safeAreaPx(context, view, portrait)] 的注释。
  */
 // 预留：默认关闭，启用见 README
+// StaticFieldLeak：缓存的窗口上下文由 Application 派生、进程级存活，不持有 Activity；
+// 缓存它只是避免每次几何计算都做一次 createWindowContext 的 binder 调用。
+@SuppressLint("StaticFieldLeak")
 object OverlayGeometryHelper {
+
+    /** 日志 tag：adb logcat -s OverlayGeometry。 */
+    private const val TAG: String = "OverlayGeometry"
+
+    /**
+     * 「窗口上下文」缓存（任务 90G）。
+     *
+     * 为什么需要它：Android 12+ 起，在**非视觉上下文**（Application / Service / displayContext）上
+     * 调 getSystemService(WINDOW_SERVICE) 会触发 StrictMode 的 IncorrectContextUseViolation
+     * （AOSP ContextImpl.getSystemService 里 WINDOW_SERVICE 且 !isUiContext() 的那条判断）。
+     * WindowMetrics 只有用 Activity 或 createWindowContext(...) 得到的 WindowManager 读才不违规。
+     *
+     * 缓存按 displayId 区分：悬浮窗都绑在默认显示器上，正常情况下只会建一次；
+     * 外接显示器切换时才重建。窗口上下文由 Application 派生，进程级存活，不会泄漏 Activity。
+     */
+    private val windowContextLock = Any()
+    private var cachedWindowContext: Context? = null
+    private var cachedWindowContextDisplayId: Int = -1
 
     /** 窗口最小宽度（dp），任务书 §9.3。 */
     const val MIN_WIDTH_DP: Int = 80
@@ -97,8 +123,17 @@ object OverlayGeometryHelper {
      * Android 11（API 30）起用 WindowManager.currentWindowMetrics.bounds；
      * 取不到（低版本 / 个别 ROM 抛异常 / 返回 0×0）时退回 displayMetrics。
      */
-    fun screenBoundsPx(context: Context): Rect {
-        val snapshot = readMetricsSnapshot(context)
+    fun screenBoundsPx(context: Context): Rect = screenBoundsPx(context, null)
+
+    /**
+     * 读整屏矩形，并显式指定「从哪个视图的窗口读」。
+     *
+     * 任务 90G：WindowMetrics 必须用视觉上下文的 WindowManager 读（见 [metricsContext]）。
+     * 已经 attach 的视图传 [view]；还没建视图（例如窗口参数计算阶段）传 null，
+     * helper 会自动创建 / 复用默认显示器上的窗口上下文。
+     */
+    fun screenBoundsPx(context: Context, view: View?): Rect {
+        val snapshot = readMetricsSnapshot(context, view)
         if (snapshot != null) return Rect(snapshot.bounds)
         return displayBoundsPx(context)
     }
@@ -117,8 +152,16 @@ object OverlayGeometryHelper {
      * API 30 以下没有 WindowMetrics，退回 DisplayMetrics + 系统资源里的栏高度。
      * 最低支持 API 26，所以这条兜底路径必须真实可用，不能只写 TODO。
      */
-    fun safeAreaPx(context: Context): Rect {
-        val snapshot = readMetricsSnapshot(context)
+    fun safeAreaPx(context: Context): Rect = safeAreaPxFromMetrics(context, null)
+
+    /**
+     * 安全区的实际读取（任务 90G 抽出）：把「视图窗口」透传给 WindowMetrics 读取。
+     *
+     * 除 WindowManager 的来源之外，扣 insets 的算法与 90B 逐字一致，
+     * 所以小条 / 面板的几何数值不会因为这次 StrictMode 修复而改变。
+     */
+    private fun safeAreaPxFromMetrics(context: Context, view: View?): Rect {
+        val snapshot = readMetricsSnapshot(context, view)
         if (snapshot != null) {
             val bounds = Rect(snapshot.bounds)
             bounds.left += snapshot.insetLeft
@@ -143,9 +186,9 @@ object OverlayGeometryHelper {
      * 最多是暂时贴着屏幕最右边一帧（随后被 attach 校准）。
      */
     fun safeAreaPx(context: Context, portrait: Boolean): Rect {
-        val metricsArea = safeAreaPx(context)
+        val metricsArea = safeAreaPxFromMetrics(context, null)
         if (matchesOrientation(metricsArea, portrait)) return metricsArea
-        return orientBounds(screenBoundsPx(context), portrait)
+        return orientBounds(screenBoundsPx(context, null), portrait)
     }
 
     /**
@@ -167,7 +210,8 @@ object OverlayGeometryHelper {
      * @param portrait 当前方向，由配置回调给出，比 applicationContext 的配置更及时
      */
     fun safeAreaPx(context: Context, view: View?, portrait: Boolean): Rect {
-        val metricsArea = safeAreaPx(context)
+        // 任务 90G：有视图时用视图所在的窗口上下文读 WindowMetrics（不触发 StrictMode）
+        val metricsArea = safeAreaPxFromMetrics(context, view)
         if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return safeAreaPx(context, portrait)
         }
@@ -184,7 +228,7 @@ object OverlayGeometryHelper {
             return safeAreaPx(context, portrait)
         }
 
-        val bounds = orientBounds(screenBoundsPx(context), portrait)
+        val bounds = orientBounds(screenBoundsPx(context, view), portrait)
         val fromWindow = Rect(
             bounds.left + insets.left,
             bounds.top + insets.top,
@@ -252,9 +296,9 @@ object OverlayGeometryHelper {
      * 如果再减一次 insets 就会减两遍，安全区会莫名少一整条状态栏。所以调用方要先确认
      * 拿到的是真正的 WindowMetrics，再决定要不要扣 insets。
      */
-    private fun readMetricsSnapshot(context: Context): MetricsSnapshot? {
+    private fun readMetricsSnapshot(context: Context, view: View?): MetricsSnapshot? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val wm = context.getSystemService(WindowManager::class.java) ?: return null
+        val wm = windowManagerForMetrics(context, view) ?: return null
         return try {
             val metrics = wm.currentWindowMetrics
             val bounds = Rect(metrics.bounds)
@@ -276,8 +320,84 @@ object OverlayGeometryHelper {
             }
         } catch (e: Exception) {
             // 个别 ROM 的 WindowMetrics 会抛异常：不能因此让悬浮窗整块不可用，交给调用方兜底
+            Log.w(TAG, "读取 WindowMetrics 失败，退回 displayMetrics：${e.message}")
             null
         }
+    }
+
+    /**
+     * 取一个**视觉上下文**的 WindowManager，专门用来读 WindowMetrics（任务 90G）。
+     *
+     * 优先级（与任务书一致）：
+     * 1. 视图自己的上下文是 Activity → 直接用它（最标准的视觉上下文）；
+     * 2. 其它情况 → 用 createWindowContext(display, TYPE_APPLICATION_OVERLAY, null) 新建 / 复用；
+     * 3. API 30 以下没有窗口上下文，也没有 Android 12+ 的这条 StrictMode 检查 → 原样退回。
+     *
+     * 为什么不能直接用 view.context：本工程的 ComposeView 是 ComposeOverlayHost 用
+     * applicationContext 创建的（见 ComposeOverlayHost.attach），view.context 本身仍是
+     * Application 上下文，拿它取 WindowManager 依然会触发同一条违规。
+     * 这里只换 WindowManager 的来源，不改 insets / bounds 的算法。
+     */
+    private fun windowManagerForMetrics(context: Context, view: View?): WindowManager? {
+        val visualContext = metricsContext(context, view)
+        return try {
+            visualContext.getSystemService(WindowManager::class.java)
+        } catch (e: Exception) {
+            Log.w(TAG, "取 WindowManager 失败（上下文=${visualContext.javaClass.simpleName}）：${e.message}")
+            null
+        }
+    }
+
+    /** 解析「读 WindowMetrics 用的视觉上下文」；同一显示器只建一次窗口上下文。 */
+    private fun metricsContext(context: Context, view: View?): Context {
+        // ① 视图上下文本身是 Activity 时直接使用（常见于以后把内容挂在 Activity 上的场景）
+        val anchor = view?.context ?: context
+        if (anchor is Activity) return anchor
+
+        // ② API 30 以下没有窗口上下文；Android 12+ 的 StrictMode 检查也不会出现，退回原上下文
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return anchor
+
+        val display = displayOf(anchor, view) ?: return anchor
+        synchronized(windowContextLock) {
+            val cached = cachedWindowContext
+            if (cached != null && cachedWindowContextDisplayId == display.displayId) {
+                return cached
+            }
+            val created = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // API 31+：直接按显示器建窗口上下文
+                    anchor.createWindowContext(
+                        display,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    )
+                } else {
+                    // API 30：没有「显示器版」重载，先建 displayContext 再建窗口上下文
+                    anchor.createDisplayContext(display).createWindowContext(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    )
+                }
+            } catch (e: Exception) {
+                // 个别 ROM 可能不允许这里建窗口上下文：退回原上下文，功能不能因此整块不可用
+                Log.w(TAG, "创建窗口上下文失败，退回原上下文：${e.message}")
+                null
+            }
+            if (created != null) {
+                cachedWindowContext = created
+                cachedWindowContextDisplayId = display.displayId
+                return created
+            }
+            return anchor
+        }
+    }
+
+    /** 取视图所在显示器；视图还没 attach（或没有视图）时用默认显示器。 */
+    private fun displayOf(context: Context, view: View?): Display? {
+        val fromView = view?.display
+        if (fromView != null) return fromView
+        val displayManager = context.getSystemService(DisplayManager::class.java) ?: return null
+        return displayManager.getDisplay(Display.DEFAULT_DISPLAY)
     }
 
     /** displayMetrics 兜底：整屏像素（API 30 以下，或 WindowMetrics 不可用）。 */

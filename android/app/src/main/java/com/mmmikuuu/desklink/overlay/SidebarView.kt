@@ -8,16 +8,24 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
@@ -27,6 +35,7 @@ import com.mmmikuuu.desklink.mode.ModeState
 import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +46,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** 小条宽度（dp）：12dp 很窄，不会挡住下面的按钮。 */
 private const val STRIP_WIDTH_DP = 12
@@ -50,8 +60,115 @@ private const val STRIP_ALPHA = 0.35f
 /** 旋转后补一次重排的延迟（毫秒）：等系统栏 insets 稳定，避免把导航栏当成可用区域。 */
 private const val RELAYOUT_SETTLE_MS = 400L
 
+/** 长按进入挪位置模式时的放大比例（任务 90G 收尾拍板：1.06 倍）。 */
+private const val LONG_PRESS_SCALE = 1.06f
+
+/** 放大 / 恢复原大小的动画时长（毫秒）；只是手感反馈，不参与任何阈值判定。 */
+private const val LONG_PRESS_SCALE_MS = 120
+
 /** 日志 tag：adb logcat -s SidebarView。 */
 private const val TAG = "SidebarView"
+
+/**
+ * 小条手势的纯逻辑（任务 90G）。
+ *
+ * 三条路径与三个阈值：
+ * 1. **长按挪位置**：按住满 [LONG_PRESS_MS] 毫秒后进入拖动模式；
+ * 2. **快速拖出面板**：没等长按就开始拖，累计位移 ≥ [PANEL_PULL_DP] dp 时抬手弹面板；
+ * 3. **轻点**：累计位移 < [TAP_SLOP_DP] dp（触摸阈值）时抬手，仍按老行为弹面板。
+ *
+ * 为什么把判定抽成纯函数：长按时长与 24dp 都是验收里要卡的硬指标，
+ * 放在 View 的事件循环里只能靠真机手感验；抽出来之后 JVM 单测能直接锁住
+ * 「399ms 不算长按 / 400ms 算」「23.9dp 不弹 / 24.1dp 弹」「轻点仍弹面板」。
+ *
+ * 口径说明（任务书两处文字互相矛盾，这里按**单测与 §四验收**的口径实现）：
+ * 快速拖动在 [TAP_SLOP_DP] 与 [PANEL_PULL_DP] 之间松手 → 什么都不做；
+ * 任务书 §一.1 那句「未超过 24dp 松手仍按轻点处理」如果按字面实现，
+ * 23.9dp 就会弹面板，与 §一.4 的「23.9 不弹 / 24.1 弹」冲突。
+ * 本实现选择后者，并在 90G 报告与收尾决策里请人工拍板。
+ */
+internal object SidebarGestureLogic {
+
+    /** 长按判定阈值（毫秒）：按住满 400ms 才进入「挪位置」模式。 */
+    const val LONG_PRESS_MS: Long = 400L
+
+    /** 拖拽弹出面板的位移阈值（dp）：抬手时累计位移达到 24dp 才算「拖出」。 */
+    const val PANEL_PULL_DP: Float = 24f
+
+    /** 轻点判定阈值（dp）：按下到抬起的累计位移小于 8dp 算轻点（约等于系统触摸阈值）。 */
+    const val TAP_SLOP_DP: Float = 8f
+
+    /** 正在走哪条路径。 */
+    enum class Mode {
+        /** 还没决定：手指还按着，既没满长按也没拖出触摸阈值。 */
+        UNDECIDED,
+
+        /** 轻点（抬手时才确定）。 */
+        TAP,
+
+        /** 没等长按就开始拖：只可能在抬手时弹面板，不移动小条。 */
+        QUICK_DRAG,
+
+        /** 长按后拖动：移动小条，抬手落盘。 */
+        LONG_PRESS
+    }
+
+    /** 抬手后要执行的动作；View 层只做 switch，不再自己判断阈值。 */
+    enum class ReleaseAction {
+        /** 轻点 → 弹面板（老行为）。 */
+        OPEN_PANEL_TAP,
+
+        /** 快速拖出 ≥ 24dp → 弹面板（面板从这一侧飞入）。 */
+        OPEN_PANEL_PULL,
+
+        /** 长按拖动结束 → 落盘小条位置。 */
+        MOVE_END,
+
+        /** 快速拖动但没到 24dp → 本次不弹面板。 */
+        NOTHING
+    }
+
+    /** 按住时长是否已经达到长按阈值（含边界：正好 400ms 算长按）。 */
+    fun isLongPressHeld(elapsedMs: Long): Boolean = elapsedMs >= LONG_PRESS_MS
+
+    /** 累计位移是否达到「拖出面板」阈值（含边界：正好 24dp 算拖出）。 */
+    fun isPanelPull(accumulatedDp: Float): Boolean = accumulatedDp >= PANEL_PULL_DP
+
+    /** 累计位移是否还在轻点阈值内。 */
+    fun isTap(accumulatedDp: Float): Boolean = accumulatedDp < TAP_SLOP_DP
+
+    /**
+     * 手势进行中：按「时长优先、位移其次」决定是否锁定某条路径。
+     *
+     * 时长优先与系统长按语义一致：手指按住 400ms 才动，应该进挪位置模式，
+     * 而不是被第一帧的位移抢成快速拖动。
+     * 一旦锁定就不允许再换路径（View 层只在 UNDECIDED 时调用本函数）。
+     */
+    fun resolveMode(elapsedMs: Long, accumulatedDp: Float): Mode = when {
+        isLongPressHeld(elapsedMs) -> Mode.LONG_PRESS
+        accumulatedDp >= TAP_SLOP_DP -> Mode.QUICK_DRAG
+        else -> Mode.UNDECIDED
+    }
+
+    /** 抬手时对「还没锁定」的手势补一次判定：够 400ms 算长按，否则算轻点。 */
+    fun resolveOnRelease(accumulatedDp: Float, elapsedMs: Long): Mode = when {
+        isLongPressHeld(elapsedMs) -> Mode.LONG_PRESS
+        isTap(accumulatedDp) -> Mode.TAP
+        else -> Mode.QUICK_DRAG
+    }
+
+    /** 抬手后的动作：所有「弹面板 / 落盘 / 不做事」的判断都集中在这里。 */
+    fun releaseAction(mode: Mode, accumulatedDp: Float): ReleaseAction = when (mode) {
+        Mode.TAP -> ReleaseAction.OPEN_PANEL_TAP
+        Mode.QUICK_DRAG -> if (isPanelPull(accumulatedDp)) {
+            ReleaseAction.OPEN_PANEL_PULL
+        } else {
+            ReleaseAction.NOTHING
+        }
+        Mode.LONG_PRESS -> ReleaseAction.MOVE_END
+        Mode.UNDECIDED -> ReleaseAction.NOTHING
+    }
+}
 
 /**
  * 安全区（px）：屏幕去掉状态栏、导航栏、刘海之后能安全摆放小条的区域。
@@ -69,13 +186,16 @@ internal data class SidebarSafeArea(
 /**
  * 第一个悬浮窗消费者：右侧边缘的半透明小条（任务 09）。
  *
- * 行为：
+ * 行为（任务 90G 把两条手势彻底分开）：
  * - 贴右边缘、垂直居中起步；宽 12dp、不透明度 0.35；
- * - 按住只能**上下**拖，横向不动；不越安全区、不进状态栏与导航栏；
+ * - **长按 400ms 后上下拖** → 移动小条（进入拖动时小条放大到 1.06 倍作为反馈）；
+ *   横向不动、不越安全区、不进状态栏与导航栏；
  * - 拖动时每帧最多算一次位置（Choreographer 帧回调里合并），只改 params.y 再 updateViewLayout；
  * - 松手才写一次位置，dp 存储，横竖屏各存一份（OverlayInstance.portrait / landscape 的 y）；
- * - 旋转后按新方向重算并钳回合法范围；
- * - **点一下**（不拖动）触发 [onTap]：任务 10 用它弹出悬浮控制面板。
+ * - **没等长按就快速拖出 ≥ 24dp** → 松手弹面板（面板从小条所在的边飞入）；
+ * - **轻点**（位移 < 8dp）→ 弹面板，保持任务 10 的老行为；
+ * - 快速拖动但没到 24dp → 本次什么都不做（按任务书单测口径：23.9dp 不弹）；
+ * - 旋转后按新方向重算并钳回合法范围。
  *
  * 明确**不做**：四角手柄、吸附参考线、网格吸附、双击缩放（这些是任务 14 的预留骨架）。
  */
@@ -88,13 +208,19 @@ class SidebarView(
      * 默认 null：任务 09 的泄漏自检（OverlaySelfTest）只关心 show/hide，
      * 不需要点击行为，所以那边仍然是两参数构造。
      */
-    private val onTap: (() -> Unit)? = null
+    private val onTap: (() -> Unit)? = null,
+
+    /**
+     * 快速拖出（≥ 24dp）松手要做的事（任务 90G）。
+     *
+     * 与 [onTap] 一样都是「弹面板」，分开是为了日志能区分两条入口；
+     * 没传时退回 [onTap]，保证只关心「弹面板」的调用方不用改。
+     */
+    private val onPullOut: (() -> Unit)? = null
 ) : OverlayContent {
 
     /** 宿主加进 WindowManager 的那个视图；拖动时改它的 layoutParams。 */
     private var composeView: ComposeView? = null
-
-    private var windowManager: WindowManager? = null
 
     /** 帧回调：拖动位置合并到每帧最多一次。 */
     private var choreographer: Choreographer? = null
@@ -159,7 +285,9 @@ class SidebarView(
      * 建内容视图。此时视图还没 attach，宿主会在 attach 之前补三个 owner。
      */
     override fun onCreate(ctx: Context): ComposeView {
-        windowManager = ctx.getSystemService(WindowManager::class.java)
+        // 任务 90G：这里**不再**从 ctx（Application）取 WindowManager。
+        // 拖动时的 updateViewLayout 统一走 OverlayHost（它用的是加窗口的那个窗口上下文），
+        // 避免 Android 12+ 的 IncorrectContextUseViolation。
         choreographer = Choreographer.getInstance()
         portrait = ctx.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
         safeArea = readSafeArea()
@@ -173,14 +301,18 @@ class SidebarView(
         }
         view.setContent {
             SidebarStrip(
-                onDragStart = { handleDragStart() },
-                onDrag = { dragAmountPx -> handleDrag(dragAmountPx) },
-                onDragEnd = { handleDragEnd() },
-                onDragCancel = { handleDragCancel() },
+                onMoveStart = { handleDragStart() },
+                onMove = { dragAmountPx -> handleDrag(dragAmountPx) },
+                onMoveEnd = { handleDragEnd() },
+                onMoveCancel = { handleDragCancel() },
                 onTap = {
                     // 推迟到下一帧再回调：弹面板会先把小条自己隐藏（removeView），
                     // 不能在自家指针事件的分发过程中拆掉自己的窗口
                     composeView?.post { onTap?.invoke() }
+                },
+                onPullOut = {
+                    // 拖出与轻点走同一个出口；没单独接 onPullOut 的调用方（自检）退回 onTap
+                    composeView?.post { (onPullOut ?: onTap)?.invoke() }
                 }
             )
         }
@@ -270,7 +402,6 @@ class SidebarView(
         frameScheduled = false
         pendingYPx = null
         composeView = null
-        windowManager = null
         scope.cancel()
     }
 
@@ -383,7 +514,6 @@ class SidebarView(
      */
     private fun applyWindowLayout(requestedY: Int) {
         val view = composeView ?: return
-        val wm = windowManager ?: return
         val lp = view.layoutParams as? WindowManager.LayoutParams ?: return
 
         val width = Dp.px(appContext, STRIP_WIDTH_DP)
@@ -396,14 +526,11 @@ class SidebarView(
         lp.x = SidebarGeometry.rightEdgeX(safeArea.right, width)
         lp.y = y
         lp.gravity = Gravity.TOP or Gravity.START
-        try {
-            wm.updateViewLayout(view, lp)
-        } catch (e: IllegalArgumentException) {
-            // 窗口已经被移除（比如宿主正在 hide），此时更新参数没有意义，忽略即可
-            Log.w(TAG, "更新小条位置时窗口已不存在：${e.message}")
-            return
-        } catch (e: Exception) {
-            Log.e(TAG, "更新小条位置失败", e)
+        // 任务 90G：updateViewLayout 交给宿主。宿主用的 WindowManager 是加窗口的那一个
+        // （由窗口上下文创建），内容层不再从 Application 上下文取 WindowManager。
+        val updated = OverlayHost.get(appContext).updateViewLayout(SidebarGeometry.INSTANCE_ID, lp)
+        if (!updated) {
+            Log.w(TAG, "更新小条位置失败：窗口已不存在或不在主线程，本次忽略")
             return
         }
         currentYPx = y
@@ -576,10 +703,14 @@ object SidebarOverlay {
         }
         val host = OverlayHost.get(appContext)
         val store = SettingsStore.get(appContext)
-        // 点小条 → 弹面板；面板收起时 FloatingPanelOverlay.hide 会再调回本方法恢复小条
-        val content = SidebarView(appContext, store) {
-            FloatingPanelOverlay.show(appContext)
-        }
+        // 点小条 / 拖出小条 → 弹面板；面板收起时 FloatingPanelOverlay.hide 会再调回本方法恢复小条。
+        // 两条入口都走同一个 show，只是 reason 不同，便于在 logcat 里区分（任务 90G）。
+        val content = SidebarView(
+            appContext = appContext,
+            settingsStore = store,
+            onTap = { FloatingPanelOverlay.show(appContext, "点侧边小条") },
+            onPullOut = { FloatingPanelOverlay.show(appContext, "从侧边小条拖出") }
+        )
         host.show(ID, content, content.windowParams())
         Log.i(TAG, "请求显示侧边小条：id=$ID（$reason）")
     }
@@ -745,7 +876,7 @@ private object SidebarVisibilityBinding {
 /**
  * 小条本体（任务 24 新视觉）：一条 **12dp 宽**、0.35 不透明度的**切角信号条**。
  *
- * ### 外观（只换视觉，几何与交互一行没动）
+ * ### 外观（任务 24 定的视觉，任务 90G 一行没动）
  * - 形状：左侧上下各 4dp 切角（令牌 Radius.sm），右侧贴屏幕边缘保持直角；
  * - 底：令牌 Tokens.Dark.page 按 STRIP_ALPHA（0.35）铺一层，保住「不挡住桌面」；
  * - **双色边**：外侧 1dp 近黑描边 + 内侧 1dp 冷白描边（0.85 alpha）。
@@ -754,39 +885,132 @@ private object SidebarVisibilityBinding {
  *
  * **明确不做**：不画圆角胶囊、不做渐变、不做发光边（DESIGN.md §七 明确不做高光边）。
  *
- * ### 交互（与任务 09 / 10 完全一致）
- * 点击与拖动用两个独立的 pointerInput：拖动一旦超过触摸阈值并 consume 事件，
- * detectTapGestures 会因为「事件已被消费」自动判定为取消，所以不会一次手势触发两件事。
- * - 按住上下拖 = 移动小条；
- * - 原位轻点 = [onTap]（弹出悬浮控制面板）。
+ * ### 交互（任务 90G 改成单状态机，两条路径彻底分开）
+ * 只用一个 pointerInput + awaitEachGesture，按下后按「时长 / 位移」锁定一条路径，
+ * 抬手时只结算一次（详见 [SidebarGestureLogic]）：
+ * - 长按满 400ms 后上下拖 = 移动小条（放大到 1.06 倍作为反馈，松手 / 取消后恢复）；
+ * - 没等长按就快速拖出 ≥ 24dp 松手 = [onPullOut]（弹面板）；
+ * - 轻点 = [onTap]（弹面板，老行为）；
+ * - 快速拖动但没到 24dp = 什么都不做。
  *
- * 画布本身不接收任何其它手势；所有拖动 / 点击的 modifier 与顺序都保持原样。
+ * 画布本身不接收任何其它手势，也不存在「点击检测器 + 拖动检测器」互相抢事件的问题。
  */
 @Composable
 private fun SidebarStrip(
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
-    onTap: () -> Unit
+    onMoveStart: () -> Unit,
+    onMove: (Float) -> Unit,
+    onMoveEnd: () -> Unit,
+    onMoveCancel: () -> Unit,
+    onTap: () -> Unit,
+    onPullOut: () -> Unit
 ) {
+    // 任务 90G 收尾拍板：长按进入挪位置模式时，小条放大到 1.06 倍作为「已经进入拖动」的反馈。
+    // 只缩放绘制内容（pivot 在右边缘，向屏幕内侧长），窗口仍是 12dp 宽、0.35 不透明度与双色描边不变。
+    var longPressMoving by remember { mutableStateOf(false) }
+    val feedbackScale by animateFloatAsState(
+        targetValue = if (longPressMoving) LONG_PRESS_SCALE else 1f,
+        animationSpec = tween(durationMillis = LONG_PRESS_SCALE_MS),
+        label = "小条长按放大"
+    )
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            // 点击与拖动用两个独立的 pointerInput（与改版前逐字一致）
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onTap() })
+            .graphicsLayer {
+                scaleX = feedbackScale
+                scaleY = feedbackScale
+                // 以右边缘为轴放大：小条贴屏幕右边缘，向内侧长不会把自身顶出窗口
+                transformOrigin = TransformOrigin(1f, 0.5f)
             }
+            // 任务 90G：三条路径共用一个手势状态机。
+            // 不用 detectDragGesturesAfterLongPress 的原因：
+            // ① 它的长按时长来自 ViewConfiguration（本机 500ms），满足不了 400ms 这个硬指标；
+            // ② 再叠一个 detectDragGestures 做「快速拖出」时，两个拖动检测器会争着 consume，
+            //    谁先收到事件取决于 modifier 顺序 —— 正是任务书 FAQ 里「两者混用会点一下弹两次」的根因。
+            // 单状态机只有一处抬手结算，不存在抢事件与重复触发。
             .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragStart = { onDragStart() },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragCancel() },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        onDrag(dragAmount)
+                val densityScale = density
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var mode = SidebarGestureLogic.Mode.UNDECIDED
+                    var totalPx = 0f
+                    var lastX = down.position.x
+                    var lastY = down.position.y
+                    var elapsedMs = 0L
+                    var moveStarted = false
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val dx = change.position.x - lastX
+                            val dy = change.position.y - lastY
+                            lastX = change.position.x
+                            lastY = change.position.y
+                            // 累计路径长度：来回蹭也算位移，不会因为回到原点就当作没动
+                            totalPx += sqrt(dx * dx + dy * dy)
+                            elapsedMs = change.uptimeMillis - down.uptimeMillis
+
+                            // 只在还没锁定路径时判定；一旦锁定就不允许换路径
+                            if (mode == SidebarGestureLogic.Mode.UNDECIDED) {
+                                mode = SidebarGestureLogic.resolveMode(elapsedMs, totalPx / densityScale)
+                                if (mode == SidebarGestureLogic.Mode.LONG_PRESS) {
+                                    longPressMoving = true
+                                    Log.i(
+                                        TAG,
+                                        "长按 " + SidebarGestureLogic.LONG_PRESS_MS + "ms → 进入挪位置模式" +
+                                            "（小条放大到 " + LONG_PRESS_SCALE + " 倍）"
+                                    )
+                                    moveStarted = true
+                                    onMoveStart()
+                                }
+                            }
+
+                            if (!change.pressed) break
+
+                            when (mode) {
+                                SidebarGestureLogic.Mode.LONG_PRESS -> {
+                                    // 只有长按后的拖动才移动小条；横向位移直接忽略
+                                    onMove(dy)
+                                    change.consume()
+                                }
+                                SidebarGestureLogic.Mode.QUICK_DRAG -> change.consume()
+                                else -> Unit
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        // 窗口被移除 / 系统抢走手势：恢复大小，已经挪过的位置也要落盘
+                        longPressMoving = false
+                        if (moveStarted) onMoveCancel()
+                        throw e
                     }
-                )
+
+                    // 抬手时还没锁定（没满 400ms 且位移没到触摸阈值）→ 按轻点处理
+                    if (mode == SidebarGestureLogic.Mode.UNDECIDED) {
+                        mode = SidebarGestureLogic.resolveOnRelease(totalPx / densityScale, elapsedMs)
+                        if (mode == SidebarGestureLogic.Mode.LONG_PRESS) {
+                            longPressMoving = true
+                            moveStarted = true
+                            onMoveStart()
+                        }
+                    }
+
+                    val totalDp = totalPx / densityScale
+                    when (SidebarGestureLogic.releaseAction(mode, totalDp)) {
+                        SidebarGestureLogic.ReleaseAction.OPEN_PANEL_TAP -> onTap()
+                        SidebarGestureLogic.ReleaseAction.OPEN_PANEL_PULL -> {
+                            Log.i(TAG, "快速拖出 " + totalDp + "dp（阈值 " + SidebarGestureLogic.PANEL_PULL_DP + "dp）→ 弹出面板")
+                            onPullOut()
+                        }
+                        SidebarGestureLogic.ReleaseAction.MOVE_END -> {
+                            longPressMoving = false
+                            onMoveEnd()
+                        }
+                        SidebarGestureLogic.ReleaseAction.NOTHING -> Log.d(
+                            TAG,
+                            "快速拖动 " + totalDp + "dp 未到 " + SidebarGestureLogic.PANEL_PULL_DP + "dp 阈值，本次不弹面板"
+                        )
+                    }
+                }
             }
     ) {
         val widthPx = size.width
