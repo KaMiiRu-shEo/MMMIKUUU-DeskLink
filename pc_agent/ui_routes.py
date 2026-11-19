@@ -15,7 +15,8 @@ GET  /                     302 跳 /ui
 GET  /ui                   控制台页面（web_ui/index.html）
 GET  /ui/{file}            静态文件，只允许 .html/.js/.css/.svg/.png，防目录穿越
 GET  /api/status           {running, pcName, host, port, token, readyPort, peers,
-                            powerState, agentVersion, logPath}
+                            powerState, agentVersion, logPath,
+                            firstRun, elevated, canSubscribe1074}   ← 后三个由任务 90D 增加
 GET  /api/config           当前 config.json 的全部字段（原样 JSON）
 PUT  /api/config           校验后原子写回 config.json -> {ok, message, restartRequired}
 POST /api/service          body {"action":"start"|"stop"|"restart"} -> {ok, message, status}
@@ -24,6 +25,8 @@ DELETE /api/logs           清空日志文件 -> {ok, message, logPath}
 GET  /api/qr               {payload, pngDataUrl}（纯 Python 生成二维码；1 秒内重复请求返回 429）
 GET  /api/autostart        {ok, enabled, command, keyPath}
 PUT  /api/autostart        body {"enabled": true|false} -> {ok, enabled, command, message, keyPath}
+POST /api/elevate          「以管理员身份重启」-> {ok, message, code, elevated, ...}
+                           用户点 UAC「否」时返回中文原因且服务不崩（任务 90D）
 
 写配置的两条硬约束：
 1. 先校验再落盘：端口 1–65535、token 只允许 [A-Za-z0-9_-]、就绪端口 1–65535，
@@ -50,6 +53,8 @@ from urllib.parse import quote
 from aiohttp import web
 
 import autostart
+import elevate
+import power
 import qr
 from config import AgentConfig, ConfigError, load_config, parse_config
 from runtime import AgentRuntime, AgentStartError
@@ -432,8 +437,27 @@ def clear_log_file(path: str | Path) -> bool:
     return True
 
 
+def is_first_run(state: ConsoleState) -> bool:
+    """是否「首次运行」：只看 config.json 是否存在（任务 90D / 90E 的唯一判据）。
+
+    不引入新配置字段、不看版本号、不写标记文件——90E 的教程页就按这个字段决定跳不跳。
+    文件存在但内容坏了不算首启（那是「配置错误」，应该让用户去改，而不是当新用户）。
+    """
+    try:
+        return not state.config_path.exists()
+    except OSError:
+        # 路径都查不了（极端权限问题）时按首启处理：让教程页出来，总比什么都不提示好
+        return True
+
+
 def status_payload(state: ConsoleState) -> dict[str, Any]:
-    """GET /api/status 的完整响应体（字段名冻结，顺序按任务书写）。"""
+    """GET /api/status 的完整响应体（字段名冻结，顺序按任务书写）。
+
+    任务 90D 在末尾追加三个字段（只增不改，旧字段名与顺序都保留）：
+    - firstRun：没有 config.json 时为 true（90E 据此跳教程页）；
+    - elevated：当前进程是否管理员（只读查询，失败按 false）；
+    - canSubscribe1074：power.py 的最近一次订阅结果（false 时 90E 显示「以管理员重启」）。
+    """
     config = state.effective_config()
     try:
         raw = state.read_raw_config()
@@ -451,6 +475,10 @@ def status_payload(state: ConsoleState) -> dict[str, Any]:
         "powerState": runtime_status["powerState"],
         "agentVersion": runtime_status["agentVersion"],
         "logPath": str(state.log_path),
+        # ---- 任务 90D 新增（v0.12 首启与免提权）----
+        "firstRun": is_first_run(state),
+        "elevated": elevate.is_elevated(),
+        "canSubscribe1074": power.can_subscribe_1074(),
     }
 
 
@@ -766,6 +794,99 @@ async def handle_put_autostart(request: web.Request, *, state: ConsoleState) -> 
     )
 
 
+async def handle_elevate(request: web.Request, *, state: ConsoleState) -> web.Response:
+    """POST /api/elevate：请求以管理员身份重启自己（任务 90D）。
+
+    三种结局都必须是「服务不崩、有中文原因」：
+    - 已经是管理员：409 + 中文说明（不需要重启）；
+    - 用户点了 UAC「否」：409 + 中文原因（code=cancelled）；
+    - 其它失败：500 + 中文原因。
+
+    成功时先把 JSON 响应写回浏览器，再由 elevate.schedule_self_exit() 安排本进程退出；
+    系统会同时启动一个管理员权限的新实例（带 --silent）。旧进程退出后端口与互斥体
+    由 Windows 自动释放，新实例随后接管。
+    """
+    denied = _deny(request, as_json=True)
+    if denied is not None:
+        return denied
+
+    if elevate.is_elevated():
+        message = "当前已经是管理员权限，无需重启"
+        log.info("控制台请求提权重启：%s", message)
+        return _json(
+            {
+                "ok": False,
+                "code": "already_elevated",
+                "message": message,
+                "elevated": True,
+                "canSubscribe1074": power.can_subscribe_1074(),
+            },
+            status=409,
+        )
+
+    try:
+        result = elevate.relaunch_elevated()
+    except Exception as exc:  # noqa: BLE001 - 提权失败绝不许拖垮控制台
+        log.exception("以管理员身份重启时出现未预期异常")
+        return _json(
+            {
+                "ok": False,
+                "code": "failed",
+                "message": "以管理员身份重启失败：{}".format(exc),
+                "elevated": False,
+                "canSubscribe1074": power.can_subscribe_1074(),
+            },
+            status=500,
+        )
+
+    if not result.ok:
+        # 用户取消不是服务器故障，但也不是成功：用 409 让页面走「显示中文原因」的分支。
+        status = 409 if result.code == "cancelled" else 500
+        log.warning(
+            "控制台请求提权重启未成功：%s（code=%s，ShellExecuteW 返回码=%d）",
+            result.message,
+            result.code,
+            result.return_code,
+        )
+        return _json(
+            {
+                "ok": False,
+                "code": result.code,
+                "message": result.message,
+                "elevated": False,
+                "canSubscribe1074": power.can_subscribe_1074(),
+                "returnCode": result.return_code,
+            },
+            status=status,
+        )
+
+    # 先安排退出，再把响应交给 aiohttp：本函数返回后响应会被写出，0.25 秒后才执行 os._exit。
+    if not elevate.schedule_self_exit():
+        log.error("已请求提权，但无法安排当前进程退出，请用户手动退出后重试")
+        return _json(
+            {
+                "ok": False,
+                "code": "exit_not_scheduled",
+                "message": "已请求以管理员身份重启，但无法安排当前进程退出；请手动退出托盘后重新打开程序",
+                "elevated": False,
+                "canSubscribe1074": power.can_subscribe_1074(),
+            },
+            status=500,
+        )
+
+    log.info("控制台请求提权重启：%s；当前进程将在 %.2f 秒后退出", result.message, elevate.EXIT_DELAY_SECONDS)
+    return _json(
+        {
+            "ok": True,
+            "code": "ok",
+            "message": result.message,
+            "elevated": False,
+            "canSubscribe1074": power.can_subscribe_1074(),
+            "returnCode": result.return_code,
+        }
+    )
+
+
 # ---------- 组装 ----------
 
 def build_ui_app(
@@ -792,4 +913,6 @@ def build_ui_app(
     app.router.add_get("/api/qr", partial(handle_qr, state=state))
     app.router.add_get("/api/autostart", partial(handle_get_autostart, state=state))
     app.router.add_put("/api/autostart", partial(handle_put_autostart, state=state))
+    # 任务 90D：以管理员身份重启（用户点 UAC「否」时只返回中文原因，服务不崩）
+    app.router.add_post("/api/elevate", partial(handle_elevate, state=state))
     return app

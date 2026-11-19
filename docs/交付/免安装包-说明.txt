@@ -4,8 +4,13 @@ DeskLink 电脑端（Windows）· 免安装包使用说明
 包里有什么
 ----------
   DeskLinkAgent.exe   DeskLink 电脑端本体（双击即用，不需要装 Python）
+  _internal\          运行时依赖（Python / DLL / 网页文件），必须跟 exe 放在一起
   config.json         配置文件（token 要你自己填，出厂是空模板）
+  config.example.json 配置模板（想重填一份时复制它）
   使用说明.txt        就是本文件
+
+  注意：这是「文件夹版」，不是单文件。exe 和 _internal 是一个整体，
+        只拷 exe 是跑不起来的；换电脑时请把整个 DeskLinkAgent 文件夹一起拷走。
 
 第一次怎么用
 ------------
@@ -49,7 +54,8 @@ DeskLink 电脑端（Windows）· 免安装包使用说明
      或者编辑时把 JSON 改坏了（比如少了一个逗号）。
 
   Q: 杀毒软件提示有风险？
-  A: 这是 PyInstaller 单文件包的常见误报（exe 运行时要把内容解到临时目录）。
+  A: 这是 PyInstaller 打包程序的常见误报。本版本是文件夹版，启动时不再把
+     运行时解压到临时目录（所以也不会再报 "Could not create temporary directory!"）。
      本项目全部源码都在仓库里，可自行核对；也可以把它加入信任列表。
 
   Q: 提示 8766 端口被占用？

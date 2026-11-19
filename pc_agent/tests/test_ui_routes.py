@@ -315,6 +315,10 @@ def test_status_payload_fields_and_ready_port(tmp_path):
                 "powerState",
                 "agentVersion",
                 "logPath",
+                # 任务 90D：末尾追加三个首启/免提权字段（只增不改）
+                "firstRun",
+                "elevated",
+                "canSubscribe1074",
             ]
             assert payload["running"] is False
             assert payload["peers"] == 0
@@ -563,3 +567,129 @@ def test_service_start_stop_start_three_rounds_keeps_both_sites(tmp_path):
 
     _run(scenario)
 
+
+
+# ---------- 任务 90D：首启 / 提权接口 ----------
+
+
+def test_status_first_run_and_elevation_fields(tmp_path):
+    """三个新字段可用；firstRun 严格跟着 config.json 是否存在走。"""
+
+    async def scenario():
+        app, runtime, config_path, config = _make_app(tmp_path)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            payload = await (await client.get("/api/status")).json()
+            assert payload["firstRun"] is False, "config.json 存在时不是首启"
+            assert isinstance(payload["elevated"], bool)
+            assert isinstance(payload["canSubscribe1074"], bool)
+
+            # 把配置移走 = 90E 要验证的「第一次运行」场景
+            config_path.unlink()
+            payload = await (await client.get("/api/status")).json()
+            assert payload["firstRun"] is True
+            assert payload["running"] is False
+            assert payload["readyPort"] == 445, "配置缺失时仍要有可用的默认就绪端口"
+        finally:
+            await client.close()
+
+    _run(scenario)
+
+
+def test_elevate_user_cancel_returns_chinese_and_keeps_service_alive(tmp_path, monkeypatch):
+    """用户点 UAC「否」（ShellExecuteW 返回 5）：409 + 中文原因，绝不安排退出。"""
+
+    scheduled = []
+
+    monkeypatch.setattr(ui_routes.elevate, "is_elevated", lambda: False)
+    monkeypatch.setattr(
+        ui_routes.elevate,
+        "relaunch_elevated",
+        lambda: ui_routes.elevate.ElevateResult(
+            ok=False,
+            message="你取消了管理员授权（UAC 窗口点了「否」），程序继续以普通权限运行",
+            code="cancelled",
+            return_code=5,
+        ),
+    )
+    monkeypatch.setattr(ui_routes.elevate, "schedule_self_exit", lambda: scheduled.append("exit") or True)
+
+    async def scenario():
+        app, runtime, config_path, config = _make_app(tmp_path)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            response = await client.post("/api/elevate", json={})
+            assert response.status == 409
+            payload = await response.json()
+            assert payload["ok"] is False
+            assert payload["code"] == "cancelled"
+            assert "取消" in payload["message"]
+            assert payload["returnCode"] == 5
+            assert scheduled == [], "用户取消时不许安排进程退出"
+
+            # 服务没崩：状态页与首页都还能访问
+            assert (await client.get("/api/status")).status == 200
+            assert (await client.get("/ui")).status == 200
+        finally:
+            await client.close()
+
+    _run(scenario)
+
+
+def test_elevate_success_schedules_self_exit(tmp_path, monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(ui_routes.elevate, "is_elevated", lambda: False)
+    monkeypatch.setattr(
+        ui_routes.elevate,
+        "relaunch_elevated",
+        lambda: ui_routes.elevate.ElevateResult(
+            ok=True,
+            message="已请求以管理员身份重启，当前进程即将退出",
+            code="ok",
+            return_code=42,
+        ),
+    )
+    monkeypatch.setattr(ui_routes.elevate, "schedule_self_exit", lambda: scheduled.append("exit") or True)
+
+    async def scenario():
+        app, runtime, config_path, config = _make_app(tmp_path)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            response = await client.post("/api/elevate", json={})
+            assert response.status == 200
+            payload = await response.json()
+            assert payload["ok"] is True and payload["code"] == "ok"
+            assert scheduled == ["exit"], "提权成功后必须安排旧进程退出，否则新实例会撞单实例"
+        finally:
+            await client.close()
+
+    _run(scenario)
+
+
+def test_elevate_when_already_admin_does_not_launch_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_routes.elevate, "is_elevated", lambda: True)
+
+    def boom():
+        raise AssertionError("已经是管理员时不许再启动新实例")
+
+    monkeypatch.setattr(ui_routes.elevate, "relaunch_elevated", boom)
+    monkeypatch.setattr(ui_routes.elevate, "schedule_self_exit", boom)
+
+    async def scenario():
+        app, runtime, config_path, config = _make_app(tmp_path)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            response = await client.post("/api/elevate", json={})
+            assert response.status == 409
+            payload = await response.json()
+            assert payload["ok"] is False and payload["code"] == "already_elevated"
+            assert payload["elevated"] is True
+            assert (await client.get("/api/status")).status == 200
+        finally:
+            await client.close()
+
+    _run(scenario)
