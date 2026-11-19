@@ -7,12 +7,16 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import com.mmmikuuu.desklink.core.RootShell
 import com.mmmikuuu.desklink.ui.MainActivity
+import com.mmmikuuu.desklink.ui.ModeTransitionOverlay
+import com.mmmikuuu.desklink.ui.ModeTransitionTiming
 import com.mmmikuuu.desklink.ui.TransitionOverlay
 import com.mmmikuuu.desklink.ui.TransitionRules
 import com.mmmikuuu.desklink.R
@@ -21,6 +25,8 @@ import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
+import com.mmmikuuu.desklink.mode.ModeTransition
+import com.mmmikuuu.desklink.mode.ModeTransitionTarget
 import com.mmmikuuu.desklink.mode.UiMode
 import com.mmmikuuu.desklink.net.ConnectionConfig
 import com.mmmikuuu.desklink.net.PcSignal
@@ -30,6 +36,7 @@ import com.mmmikuuu.desklink.overlay.SidebarOverlay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -38,6 +45,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.min
 
 /**
  * 全应用**唯一**的常驻前台服务（`MANIFEST` 里 `foregroundServiceType="dataSync"`）。
@@ -58,6 +67,15 @@ class CoreService : Service() {
 
     /** 服务自己的协程作用域；`onDestroy` 时整体取消。 */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * 当前正在显示的模式切换遮罩会话（任务 90I）。
+     *
+     * 收到转场信号时在主线程建；轮询/超时看门狗在 IO 里跑。
+     * 服务销毁、新的转场顶替、或遮罩移除后置空。
+     */
+    @Volatile
+    private var transitionSession: TransitionSession? = null
 
     private lateinit var settingsStore: SettingsStore
 
@@ -160,6 +178,19 @@ class CoreService : Service() {
             }
         }
 
+        // ③.5 模式切换转场：状态机只发「转场开始/结束」信号，窗口与轮询全部在这里接线（任务 90I）。
+        // 必须用 Main.immediate：dispatch 是在主线程点击里调用的，同步订阅才能让遮罩在
+        // 调用方 finish / startActivity **之前**就挂上窗口，否则系统那一下硬切会先露出来。
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            try {
+                wireModeTransitions()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "模式转场接线异常退出（模式切换仍可用，只是没有遮罩）", e)
+            }
+        }
+
         // ④ 先读一次盘（内部在 Dispatchers.IO），再订阅后续变更
         serviceScope.launch {
             try {
@@ -224,6 +255,14 @@ class CoreService : Service() {
         // 先收面板再收小条：面板的收起逻辑里会把小条放回来，顺序反了会留下一个没有主人的小条
         FloatingPanelOverlay.hide(this, "服务销毁")
         SidebarOverlay.hide(this)
+        // 任务 90I：转场遮罩也必须显式移除，否则服务销毁后全屏纯色会一直挂在屏幕上。
+        transitionSession?.let { session ->
+            session.dismissed.set(true)
+            session.poller?.cancel()
+            session.watchdog?.cancel()
+            transitionSession = null
+        }
+        ModeTransitionOverlay.hideNow(this, "服务销毁")
         ScreenReceiver.unregister(this)
         serviceScope.cancel()
         super.onDestroy()
@@ -305,6 +344,265 @@ class CoreService : Service() {
         val waitMs = duration + TransitionRules.EXIT_FADE_MS + SHUTDOWN_TRANSITION_MARGIN_MS
         Log.i(TAG, "关机过渡页已显示，${waitMs}ms 后再投递 PowerOff（先动画、再冻结、最后熄屏）")
         delay(waitMs)
+    }
+
+    // ------------------------------------------------------------------
+    // 模式切换转场（任务 90I）
+    // ------------------------------------------------------------------
+
+    /**
+     * 订阅状态机的「转场开始 / 结束」信号，并在**主线程**同步处理。
+     *
+     * 为什么不用 `Dispatchers.IO` 收：`dispatch` 是在主线程的点击回调里调用的，
+     * 主面板紧接着会 finishAndRemoveTask、悬浮面板紧接着会 startActivity。
+     * 只有在这个订阅里同步 addView，遮罩才能赶在那些动作之前上屏。
+     */
+    private suspend fun wireModeTransitions() {
+        val controller = ModeController.get(this)
+        Log.i(TAG, "开始监听模式切换转场信号（全屏遮罩）")
+        controller.transition.collect { transition ->
+            try {
+                if (transition == null) {
+                    // 动作完成只代表状态机不再阻塞；遮罩何时收起由前台命中 / 1.5 秒预算决定。
+                    Log.i(TAG, "转场结束信号：状态机动作已完成，遮罩继续等前台命中或预算到期")
+                } else {
+                    startModeTransition(transition)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "处理模式转场信号失败（本条跳过）", e)
+            }
+        }
+    }
+
+    /**
+     * 收到「转场开始」：先挂全屏遮罩，再启动前台轮询 / 1.5 秒看门狗。
+     *
+     * 本方法运行在主线程；addView 与首帧确认都在这里发起。
+     */
+    private fun startModeTransition(transition: ModeTransition) {
+        Log.i(
+            TAG,
+            "收到转场开始信号：id=${transition.id}，事件=${transition.eventName}，目标=${transition.target}"
+        )
+        transitionSession?.let { previous ->
+            previous.dismissed.set(true)
+            previous.poller?.cancel()
+            previous.watchdog?.cancel()
+            transitionSession = null
+            Log.i(TAG, "旧的转场会话被新信号顶替：id=${previous.transition.id}")
+        }
+
+        val reduceMotion = settingsStore.settings.value.appearance.reduceMotion
+        val targetPackage = resolveTransitionTarget(transition.target)
+        val controller = ModeController.get(this)
+        val shown = try {
+            ModeTransitionOverlay.show(this) {
+                // 首帧已绘制才回执；状态机收到后才执行 startActivity / goHome
+                controller.notifyTransitionReady(transition.id, true)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "显示模式转场遮罩失败（改走无遮罩路径）", e)
+            false
+        }
+        if (!shown) {
+            // 没有悬浮窗权限 / addView 被拒：立即放行，不让状态机白等 500ms
+            controller.notifyTransitionReady(transition.id, false)
+            return
+        }
+
+        val session = TransitionSession(
+            transition = transition,
+            targetPackage = targetPackage,
+            reduceMotion = reduceMotion,
+            shownAtElapsed = SystemClock.elapsedRealtime()
+        )
+        transitionSession = session
+        val pollWindow = ModeTransitionTiming.pollWindowMs(reduceMotion)
+        val fadeMs = if (reduceMotion) 0L else ModeTransitionTiming.FADE_OUT_MS
+        Log.i(
+            TAG,
+            "转场遮罩已显示：目标=${targetPackage ?: "未解析到（只等超时）"}，" +
+                "reduceMotion=$reduceMotion，轮询窗口=${pollWindow}ms + 淡出=${fadeMs}ms = " +
+                "${pollWindow + fadeMs}ms"
+        )
+
+        // 看门狗与轮询拆成两个协程：即使某次 dumpsys 卡住，看门狗仍能按时开始淡出。
+        session.watchdog = serviceScope.launch {
+            delay(pollWindow)
+            dismissModeTransition(session, "前台轮询窗口到期（${pollWindow}ms）")
+        }
+        session.poller = serviceScope.launch { pollForeground(session) }
+    }
+
+    /** 把「等谁」翻译成包名；解析不到时返回 null（只等超时，不猜）。 */
+    private fun resolveTransitionTarget(target: ModeTransitionTarget): String? {
+        val settings = settingsStore.settings.value
+        return when (target) {
+            ModeTransitionTarget.CONSOLE -> packageName
+
+            ModeTransitionTarget.LAUNCHER -> resolveLauncherPackage()
+
+            ModeTransitionTarget.DESK_FOREGROUND -> {
+                val setup = settings.deskSetup
+                val foreground = setup.foregroundApp?.trim()?.takeIf { it.isNotEmpty() }
+                val background = setup.backgroundApps.firstOrNull { it.isNotBlank() }?.trim()
+                val resolved = foreground ?: background ?: packageName
+                Log.i(
+                    TAG,
+                    "转场目标：桌搭前台=$resolved（配置前台=${foreground ?: "无"}，" +
+                        "后台候选=${background ?: "无"}）"
+                )
+                resolved
+            }
+        }
+    }
+
+    /** 读系统桌面包名；解析失败返回 null，由超时兜底。 */
+    @Suppress("DEPRECATION")
+    private fun resolveLauncherPackage(): String? = try {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.resolveActivity(
+                intent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+            )
+        } else {
+            packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        resolved?.activityInfo?.packageName.also { pkg ->
+            Log.i(TAG, "转场目标：系统桌面=$pkg")
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "解析系统桌面包名失败，本次转场只等超时：${e.message}")
+        null
+    }
+
+    /**
+     * 轮询前台，直到命中目标应用或轮询窗口到期。
+     *
+     * 每次探测本身可能要几百毫秒，所以 [ModeTransitionTiming.POLL_INTERVAL_MS] 是
+     * 「两次探测之间的最小间隔」而不是硬节拍；真正的 1.5 秒上限由看门狗保证。
+     */
+    private suspend fun pollForeground(session: TransitionSession) {
+        var attempts = 0
+        val window = ModeTransitionTiming.pollWindowMs(session.reduceMotion)
+        while (!session.dismissed.get() && transitionSession === session) {
+            val elapsed = SystemClock.elapsedRealtime() - session.shownAtElapsed
+            if (elapsed >= window) return
+
+            attempts += 1
+            val probeStarted = SystemClock.elapsedRealtime()
+            val foreground = probeForegroundPackage()
+            val probeMs = SystemClock.elapsedRealtime() - probeStarted
+            Log.i(
+                TAG,
+                "转场前台探测 #$attempts：${foreground ?: "未识别"}" +
+                    "（用时 ${probeMs}ms，遮罩已显示 ${SystemClock.elapsedRealtime() - session.shownAtElapsed}ms）"
+            )
+            if (foreground != null && foreground == session.targetPackage) {
+                dismissModeTransition(session, "目标 ${session.targetPackage} 已到前台（第 $attempts 次探测）")
+                return
+            }
+
+            val remaining = window - (SystemClock.elapsedRealtime() - session.shownAtElapsed)
+            if (remaining <= 0L) return
+            delay(min(ModeTransitionTiming.POLL_INTERVAL_MS, remaining))
+        }
+    }
+
+    /**
+     * 读当前前台包名：先 `dumpsys activity activities`，命令成功但没解析到再退回 window。
+     *
+     * 两次都失败返回 null；调用方会一直轮询到超时，不会因为一次读不到就提前收起。
+     */
+    private suspend fun probeForegroundPackage(): String? {
+        val activity = try {
+            RootShell.exec("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 2")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "转场前台探测（activity）异常：${e.message}")
+            return null
+        }
+        ModeTransitionTiming.parseForegroundPackage(activity.stdout)?.let { return it }
+        if (!activity.success) {
+            Log.w(
+                TAG,
+                "转场前台探测（activity）失败：exit=${activity.exit}，" +
+                    activity.stderr.trim().take(80).ifBlank { "没有 stderr" }
+            )
+            return null
+        }
+
+        val window = try {
+            RootShell.exec("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "转场前台探测（window）异常：${e.message}")
+            return null
+        }
+        return ModeTransitionTiming.parseForegroundPackage(window.stdout)
+    }
+
+    /**
+     * 开始收起遮罩：同一个会话只执行一次；先取消轮询/看门狗，再按 reduceMotion 决定淡出还是直除。
+     */
+    private fun dismissModeTransition(session: TransitionSession, reason: String) {
+        if (transitionSession !== session) return
+        if (!session.dismissed.compareAndSet(false, true)) return
+        session.poller?.cancel()
+        session.watchdog?.cancel()
+
+        val elapsed = SystemClock.elapsedRealtime() - session.shownAtElapsed
+        Log.i(
+            TAG,
+            "转场遮罩开始收起：$reason；已显示 ${elapsed}ms，目标=${session.targetPackage ?: "未解析"}"
+        )
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            try {
+                ModeTransitionOverlay.dismiss(session.reduceMotion) {
+                    val total = SystemClock.elapsedRealtime() - session.shownAtElapsed
+                    Log.i(
+                        TAG,
+                        "转场遮罩已移除：从显示到移除 ${total}ms（预算 " +
+                            "${ModeTransitionTiming.TOTAL_BUDGET_MS}ms，reduceMotion=${session.reduceMotion}）"
+                    )
+                    if (total > ModeTransitionTiming.TOTAL_BUDGET_MS) {
+                        Log.w(
+                            TAG,
+                            "转场遮罩超过 1.5 秒预算：${total}ms（主线程繁忙或 root 探测过慢；请查上面的探测日志）"
+                        )
+                    }
+                    if (transitionSession === session) transitionSession = null
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "收起模式转场遮罩失败，强制移除", e)
+                ModeTransitionOverlay.hideNow(this@CoreService, "收起异常兜底")
+                if (transitionSession === session) transitionSession = null
+            }
+        }
+    }
+
+    /** 一次遮罩会话的全部状态（跨主线程 / IO 线程读写，字段都是不可变或线程安全的）。 */
+    private class TransitionSession(
+        val transition: ModeTransition,
+        val targetPackage: String?,
+        val reduceMotion: Boolean,
+        val shownAtElapsed: Long
+    ) {
+        /** 是否已经开始收起（看门狗与命中可能同时到达）。 */
+        val dismissed: AtomicBoolean = AtomicBoolean(false)
+
+        /** 前台轮询协程。 */
+        @Volatile
+        var poller: Job? = null
+
+        /** 1.5 秒预算看门狗。 */
+        @Volatile
+        var watchdog: Job? = null
     }
 
     /**

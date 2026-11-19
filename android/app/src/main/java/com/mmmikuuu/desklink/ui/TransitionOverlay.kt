@@ -18,13 +18,22 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ComposeView
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
@@ -34,6 +43,9 @@ import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
+import com.mmmikuuu.desklink.overlay.OverlayContent
+import com.mmmikuuu.desklink.overlay.OverlayHost
+import com.mmmikuuu.desklink.overlay.WindowParams
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import com.mmmikuuu.desklink.util.Dp
 import kotlinx.coroutines.CoroutineScope
@@ -976,3 +988,360 @@ private val PRIMARY_BUTTON: Int = Tokens.Panel.wakeButton.toArgb()
 
 /** 失败态次按钮（取消）的底色：半透明黑，压在浅色图片上也看得清白字。 */
 private val SECONDARY_BUTTON: Int = Tokens.Legacy.secondaryButton.toArgb()
+// ----------------------------------------------------------------------
+// 模式切换转场遮罩（任务 90I）
+// ----------------------------------------------------------------------
+
+/** 遮罩收起方式：淡出 200ms，或者「减少动效」下直接移除。 */
+enum class TransitionDismissMode {
+    /** 先淡出 200ms，再移除窗口。 */
+    FADE,
+
+    /** 不播放任何动画，直接移除窗口（reduceMotion=true 的硬要求）。 */
+    DIRECT
+}
+
+/**
+ * 模式切换遮罩的**纯规则**（任务 90I）。
+ *
+ * 这里只有数字、字符串解析和「该不该淡出」的判断，不 import 任何 Android 视图类；
+ * JVM 单测可以直接覆盖 1.5 秒预算、reduceMotion 与 `dumpsys` 解析。
+ * 真正的窗口 / Compose / 动画在下面的 [ModeTransitionOverlay] 里。
+ */
+object ModeTransitionTiming {
+
+    /** 从遮罩出现到**移除**的总预算：1.5 秒（含淡出）。 */
+    const val TOTAL_BUDGET_MS: Long = 1500L
+
+    /** 有动效时的淡出时长。 */
+    const val FADE_OUT_MS: Long = 200L
+
+    /** 前台轮询的最小间隔。 */
+    const val POLL_INTERVAL_MS: Long = 200L
+
+    /**
+     * 预留给主线程收尾的时间（毫秒）。
+     *
+     * 看门狗到点后要 post 到主线程、再启动淡出/removeView；真机实测这段会有
+     * 9–37ms 的抖动（主线程正在跑模式动作或转屏时更明显）。预留 50ms，
+     * 保证日志里的「出现 → 移除」仍不超过 [TOTAL_BUDGET_MS]。
+     */
+    private const val HANDLER_SLACK_MS: Long = 50L
+
+    /**
+     * 前台轮询窗口（从遮罩出现开始算）。
+     *
+     * 有动效：1.5s − 200ms 淡出 − 50ms 主线程余量 = 1250ms；
+     * reduceMotion：没有淡出，1.5s − 50ms 余量 = 1450ms。
+     * 两种情况都保证「出现 → 移除」≤ 1.5 秒。
+     */
+    fun pollWindowMs(reduceMotion: Boolean): Long =
+        if (reduceMotion) {
+            TOTAL_BUDGET_MS - HANDLER_SLACK_MS
+        } else {
+            TOTAL_BUDGET_MS - FADE_OUT_MS - HANDLER_SLACK_MS
+        }
+
+    /** reduceMotion=true 必须走 [TransitionDismissMode.DIRECT]，不许再调动画器。 */
+    fun dismissMode(reduceMotion: Boolean): TransitionDismissMode =
+        if (reduceMotion) TransitionDismissMode.DIRECT else TransitionDismissMode.FADE
+
+    /**
+     * 收起策略的**唯一实现**：单测与生产走同一条路径。
+     *
+     * - reduceMotion=true：一次都不调用 [fadeOut]，直接 [removeNow]；
+     * - reduceMotion=false：调一次 [fadeOut]（时长固定 200ms），动画结束后再 [removeNow]。
+     */
+    fun dismissWithPolicy(
+        reduceMotion: Boolean,
+        fadeOut: (durationMs: Long, onEnd: () -> Unit) -> Unit,
+        removeNow: () -> Unit
+    ) {
+        if (dismissMode(reduceMotion) == TransitionDismissMode.DIRECT) {
+            removeNow()
+        } else {
+            fadeOut(FADE_OUT_MS, removeNow)
+        }
+    }
+
+    /** 组件名形态：包名至少带一个点，后面跟 `/` 与 Activity 名。 */
+    private val COMPONENT_REGEX = Regex("""([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/[A-Za-z0-9_.$]+""")
+
+    /**
+     * 从 `dumpsys` 输出里解析当前前台应用的包名。
+     *
+     * 兼容四种常见行（Android 13–15 / HyperOS 都出现过）：
+     * `mResumedActivity`、`topResumedActivity`、`mCurrentFocus`、`mFocusedApp`。
+     * 先按这四种关键字找，找不到再退回「任意一行里第一个 包名/Activity」。
+     */
+    fun parseForegroundPackage(dumpsysOutput: String): String? {
+        if (dumpsysOutput.isBlank()) return null
+        val lines = dumpsysOutput.lines()
+        val preferred = listOf("topResumedActivity", "mResumedActivity", "mCurrentFocus", "mFocusedApp")
+        for (key in preferred) {
+            for (line in lines) {
+                if (!line.contains(key)) continue
+                val match = COMPONENT_REGEX.find(line)
+                if (match != null) return match.groupValues[1]
+            }
+        }
+        return lines.firstNotNullOfOrNull { line ->
+            COMPONENT_REGEX.find(line)?.groupValues?.get(1)
+        }
+    }
+}
+
+/**
+ * 模式切换时盖住系统应用切换动画的全屏遮罩（任务 90I）。
+ *
+ * 为什么用 [OverlayHost] 而不是任务 13 的过渡页 Activity：
+ * Activity 一旦被 `startActivity` 拉起，就会**退到目标应用后面**，盖不住切换；
+ * `TYPE_APPLICATION_OVERLAY` 窗口才能一直压在目标应用上面，直到前台轮询命中或超时。
+ *
+ * 样式刻意做成**不透明纯色**且**不做淡入**：
+ * 状态机要等「首帧已绘制」才执行 startActivity / goHome，淡入会让动作开始时遮罩还是半透明，
+ * 正好把要盖住的那一下硬切漏出来。淡出仍然保留 200ms（reduceMotion 时直接移除）。
+ *
+ * 线程约定：所有方法都必须在主线程调用；[show] 里还会再检查一次，不在主线程直接返回 false。
+ */
+object ModeTransitionOverlay {
+
+    /** 窗口业务 id；同一 id 重复 show 时 OverlayHost 会「先隐后显」。 */
+    const val ID: String = "mode_transition"
+
+    /** 只留 applicationContext，避免进程级单例持有 Activity。 */
+    @Volatile
+    private var appContext: Context? = null
+
+    /** 当前挂着的遮罩内容；null 表示没有窗口。 */
+    @Volatile
+    private var content: ModeTransitionContent? = null
+
+    /** 防止淡出动画与超时看门狗同时触发，重复 removeView。 */
+    @Volatile
+    private var dismissing: Boolean = false
+
+    /**
+     * 挂上全屏遮罩（必须在主线程、必须在状态机动作之前调用）。
+     *
+     * @param onFirstFrame 遮罩第一帧真正绘制完成后回调；CoreService 用它回执状态机
+     * @return true = 窗口已挂上；false = 没有悬浮窗权限 / addView 失败
+     */
+    fun show(context: Context, onFirstFrame: () -> Unit): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.e(TAG, "模式转场遮罩必须在主线程显示，本次拒绝（避免窗口加不上去）")
+            return false
+        }
+        val app = context.applicationContext
+        appContext = app
+        dismissing = false
+        val newContent = ModeTransitionContent(onFirstFrame)
+        content = newContent
+        val ok = try {
+            OverlayHost.get(app).show(
+                ID,
+                newContent,
+                WindowParams(
+                    // -1 = MATCH_PARENT：让窗口跟着屏幕走，转屏时也不用重新算像素
+                    widthPx = ViewGroup.LayoutParams.MATCH_PARENT,
+                    heightPx = ViewGroup.LayoutParams.MATCH_PARENT,
+                    // 遮罩期间吞掉触摸：避免用户点到被盖住的旧界面，造成误触
+                    touchable = true
+                )
+            )
+            OverlayHost.get(app).isShowing(ID)
+        } catch (e: Exception) {
+            Log.e(TAG, "模式转场遮罩挂窗口抛异常", e)
+            false
+        }
+        if (!ok) {
+            content = null
+            Log.e(TAG, "模式转场遮罩没有挂上窗口（多半没有悬浮窗权限）；状态机会在 500ms 后放行")
+            return false
+        }
+        Log.i(TAG, "模式转场遮罩已加窗口：全屏不透明纯色、吞触摸；等首帧确认后再切应用")
+        return true
+    }
+
+    /**
+     * 收起遮罩：有动效时淡出 200ms，reduceMotion 时直接移除。
+     *
+     * @param onRemoved 窗口真正 removeView 之后回调（CoreService 用它记总耗时）
+     */
+    fun dismiss(reduceMotion: Boolean, onRemoved: () -> Unit) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.e(TAG, "模式转场遮罩必须在主线程收起，本次忽略（等 1.5 秒兜底）")
+            return
+        }
+        if (dismissing) return
+        val current = content
+        if (current == null) {
+            onRemoved()
+            return
+        }
+        dismissing = true
+        Log.i(
+            TAG,
+            "模式转场遮罩准备收起：reduceMotion=$reduceMotion，" +
+                "淡出=" + (if (reduceMotion) 0 else ModeTransitionTiming.FADE_OUT_MS) + "ms"
+        )
+        ModeTransitionTiming.dismissWithPolicy(
+            reduceMotion = reduceMotion,
+            fadeOut = { durationMs, onEnd -> current.fadeOut(durationMs, onEnd) },
+            removeNow = {
+                removeNow(
+                    if (reduceMotion) "reduceMotion=true 直接移除" else "200ms 淡出完成",
+                    expected = current
+                )
+                onRemoved()
+            }
+        )
+    }
+
+    /** 服务销毁 / 收起异常时的强制兜底：不播放动画，立刻 removeView。 */
+    fun hideNow(context: Context, reason: String) {
+        val app = context.applicationContext
+        appContext = app
+        dismissing = true
+        content = null
+        try {
+            OverlayHost.get(app).hide(ID)
+        } catch (e: Exception) {
+            Log.e(TAG, "模式转场遮罩强制移除失败（$reason）", e)
+        }
+        Log.i(TAG, "模式转场遮罩已强制移除（$reason）")
+    }
+
+    /**
+     * 真正 removeView；必须在主线程。
+     *
+     * [expected] 是发起淡出的那个内容实例。如果淡出期间已经有一张新遮罩顶替，
+     * 说明旧窗口早被 OverlayHost 的「同 id 先隐后显」拆掉了，这里绝不能按 id 再 hide 一次，
+     * 否则会把新遮罩误删（连点两次模式按钮时会出现）。
+     */
+    private fun removeNow(reason: String, expected: ModeTransitionContent?) {
+        if (content !== expected) {
+            Log.i(TAG, "模式转场遮罩的淡出结束时窗口已被新遮罩替换，本次不再 removeView（$reason）")
+            return
+        }
+        content = null
+        val app = appContext
+        if (app != null) {
+            try {
+                OverlayHost.get(app).hide(ID)
+            } catch (e: Exception) {
+                Log.e(TAG, "模式转场遮罩 removeView 失败（$reason）", e)
+            }
+        }
+        Log.i(TAG, "模式转场遮罩窗口已移除（$reason）")
+    }
+}
+
+/**
+ * 遮罩窗口里的内容：一个不透明纯色 Box，吞掉所有点击。
+ *
+ * 首帧确认用 [ViewTreeObserver.OnPreDrawListener]：它比 Compose 的 recomposition 更早，
+ * 而且此时 View 自己的不透明背景已经铺好，正是「遮罩真的盖住屏幕」的那一帧。
+ * 确认之后状态机才放行 `startActivity` / `goHome`，不会露出旧界面。
+ */
+private class ModeTransitionContent(
+    private val onFirstFrame: () -> Unit
+) : OverlayContent {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var view: ComposeView? = null
+
+    private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+
+    /** onDestroy 之后不再回调首帧，避免状态机收到已过期窗口的确认。 */
+    @Volatile
+    private var active: Boolean = true
+
+    @Volatile
+    private var frameReported: Boolean = false
+
+    @Volatile
+    private var fadeEnded: Boolean = false
+
+    override fun onCreate(ctx: Context): ComposeView {
+        val composeView = ComposeView(ctx)
+        view = composeView
+        // 关键：窗口一挂上就先用 View 自己的背景铺一层不透明底色。
+        // 不能只等 Compose 首帧 —— 那之前窗口是透明的，正好会漏出要盖住的那一下硬切。
+        composeView.setBackgroundColor(Tokens.Dark.page.toArgb())
+        composeView.setContent {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    // 不透明纯色：与过渡页同一令牌底色，避免深浅主题切换时闪白
+                    .background(Tokens.Dark.page)
+                    // 吞掉点击：转场期间不把触摸传给下面的旧界面
+                    .pointerInput(Unit) { detectTapGestures { } }
+            )
+        }
+        installFirstFrameListener(composeView)
+        return composeView
+    }
+
+    /** 第一次 preDraw 就是遮罩窗口真正上屏的那一帧；只回调一次。 */
+    private fun installFirstFrameListener(composeView: ComposeView) {
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (active && !frameReported) {
+                    frameReported = true
+                    Log.i(TAG, "模式转场遮罩首帧已绘制（不透明纯色，可以开始切应用）")
+                    onFirstFrame()
+                }
+                composeView.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        }
+        preDrawListener = listener
+        composeView.viewTreeObserver.addOnPreDrawListener(listener)
+    }
+
+    override fun onOrientationChanged(portrait: Boolean) {
+        // 窗口宽高是 MATCH_PARENT，转屏由 WindowManager 自动跟随，这里只记一条日志
+        Log.i(TAG, "模式转场遮罩遇到转屏（portrait=$portrait），窗口按 MATCH_PARENT 自动铺满")
+    }
+
+    override fun onDestroy() {
+        active = false
+        mainHandler.removeCallbacksAndMessages(null)
+        val listener = preDrawListener
+        if (listener != null) {
+            try {
+                view?.viewTreeObserver?.removeOnPreDrawListener(listener)
+            } catch (e: Exception) {
+                // 窗口已经 detach 时 ViewTreeObserver 可能不可用，不影响后续清理
+                Log.i(TAG, "模式转场遮罩移除 preDraw 监听时窗口已 detach：${e.message}")
+            }
+        }
+        preDrawListener = null
+        view = null
+    }
+
+    /** 淡出 200ms；即使系统把动画取消，也在同一 200ms 兜底回调里保证窗口能被移除。 */
+    fun fadeOut(durationMs: Long, onEnd: () -> Unit) {
+        val target = view
+        if (target == null) {
+            onEnd()
+            return
+        }
+        val finish = Runnable {
+            if (fadeEnded) return@Runnable
+            fadeEnded = true
+            mainHandler.removeCallbacksAndMessages(null)
+            Log.i(TAG, "模式转场遮罩淡出结束（${durationMs}ms）")
+            onEnd()
+        }
+        // 兜底与动画同一时刻触发：宁可直接移除，也不能把 1.5 秒总预算拖长
+        mainHandler.postDelayed(finish, durationMs)
+        target.animate()
+            .alpha(0f)
+            .setDuration(durationMs)
+            .withEndAction(finish)
+            .start()
+    }
+}

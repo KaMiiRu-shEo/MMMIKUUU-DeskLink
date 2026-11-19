@@ -18,6 +18,7 @@ import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.service.AndroidModeActions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +33,81 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * 转场遮罩要等哪个目标到前台（任务 90I）。
+ *
+ * 这里只描述「等谁」，**不描述怎么显示**：包名解析、`dumpsys` 轮询、窗口显示
+ * 全部在 `CoreService` / `ModeTransitionOverlay` 里，状态机本身不碰 Android 界面。
+ */
+enum class ModeTransitionTarget {
+    /** 桌搭模式：等桌搭前台应用（没配置就退到第一个后台应用）到前台。 */
+    DESK_FOREGROUND,
+
+    /** 桌面模式：等系统桌面（Launcher）到前台。 */
+    LAUNCHER,
+
+    /** 回到主面板：等 DeskLink 自己的 MainActivity 到前台。 */
+    CONSOLE
+}
+
+/**
+ * 一次「转场开始」信号（任务 90I）。
+ *
+ * 状态机只把这张「票据」发出去，`CoreService` 拿着它去显示遮罩、轮询前台、收起遮罩；
+ * 状态机不持有 View、不创建窗口、也不播放任何动画。
+ *
+ * @param id 本次转场的唯一编号（同一进程内递增，用来丢弃过期的确认）
+ * @param eventName 触发转场的状态机事件名（日志对拍用）
+ * @param target 等哪个目标到前台
+ * @param startedAt 发出信号时的墙钟毫秒（只用于日志与测试，不参与 1.5 秒预算）
+ */
+data class ModeTransition(
+    val id: Long,
+    val eventName: String,
+    val target: ModeTransitionTarget,
+    val startedAt: Long
+)
+
+/**
+ * 转场门的纯规则（任务 90I）：哪些事件要转场、等遮罩确认最多多久。
+ *
+ * 放在状态机文件里是因为「哪些事件算用户主动切模式」属于状态机语义；
+ * 它**不包含**任何显示逻辑，单测可以在 JVM 上直接覆盖。
+ */
+object ModeTransitionGate {
+
+    /** 等 `CoreService` 回「遮罩已显示」的最长时间；超时也必须放行，绝不能让状态机卡死。 */
+    const val ACK_TIMEOUT_MS: Long = 500L
+
+    /**
+     * 只有用户主动切「桌面 / 桌搭 / 面板」的三条事件才铺遮罩。
+     *
+     * 刻意**不包含** `WsDown` 这类自动冻结：断链冻结是电脑端/网络触发的，
+     * 用户没有在切模式，铺一层全屏遮罩只会让人以为误触（台账 V13-2）。
+     * 也不包含 `PowerOn` / `WakeSuccess` / `ToggleManualFreeze`：它们虽然可能间接改模式，
+     * 但属于自动链路或「冻结开关」语义，本任务卡只点名下面三条。
+     */
+    private val TRIGGER_EVENTS: Set<ModeEvent> = setOf(
+        ModeEvent.EnterDesktop,
+        ModeEvent.EnterDesk,
+        ModeEvent.ReturnToConsole
+    )
+
+    /** 这个事件要不要先铺遮罩。 */
+    fun shouldTransition(event: ModeEvent): Boolean = event in TRIGGER_EVENTS
+
+    /** 这个事件对应的前台目标；不触发转场的事件返回 null。 */
+    fun targetOf(event: ModeEvent): ModeTransitionTarget? = when (event) {
+        ModeEvent.EnterDesktop -> ModeTransitionTarget.LAUNCHER
+        ModeEvent.EnterDesk -> ModeTransitionTarget.DESK_FOREGROUND
+        ModeEvent.ReturnToConsole -> ModeTransitionTarget.CONSOLE
+        else -> null
+    }
+}
 
 /**
  * 状态机（`PLAN.md` §6.4 的 13 行表，`任务书.md` §7.2）。
@@ -90,6 +165,25 @@ class ModeController(
 
     /** 界面与悬浮窗**唯一**该读的状态（任务 08 硬性要求 1）。 */
     val state: StateFlow<ModeState> = _state.asStateFlow()
+    private val _transition = MutableStateFlow<ModeTransition?>(null)
+
+    /**
+     * 转场门对外发的唯一信号（任务 90I）：非 null = 转场开始，null = 动作已完成、转场结束。
+     *
+     * **状态机只发信号**：谁显示遮罩、显示多久、什么时候淡出，全部由 `CoreService` 决定。
+     * 界面与悬浮窗也可以订阅它做只读展示，但不许拿它改模式。
+     */
+    val transition: StateFlow<ModeTransition?> = _transition.asStateFlow()
+
+    /** 转场编号：进程内单调递增，用来丢弃过期的「遮罩已显示」确认。 */
+    private val transitionSequence = AtomicLong(0L)
+
+    /** 当前正在走的转场（含一个等待 CoreService 确认显示的 Deferred）。 */
+    @Volatile
+    private var activeTransition: ActiveTransition? = null
+
+    /** 保护 activeTransition 的建/拆；不能让它和 dispatch 的忽略判断打架。 */
+    private val transitionLock = Any()
 
     /** 当前模式的快捷读法（只需要模式的场景用它）。 */
     val uiMode: UiMode get() = _state.value.uiMode
@@ -187,16 +281,112 @@ class ModeController(
             lastAcceptedAt[event.name] = now
         }
 
+        // 任务 90I：用户主动切模式时，**先**把「转场开始」信号发出去，再入队。
+        // 顺序很关键：dispatch 的调用方（主面板 / 悬浮面板）紧接着会 finish / startActivity，
+        // 如果等队列消费者处理到这里才发信号，遮罩就会晚一帧，系统的应用切换动画会先露出来。
+        // 这里只发信号，不显示任何东西；真正的窗口由 CoreService 订阅后加。
+        val transition = if (ModeTransitionGate.shouldTransition(event)) {
+            val started = beginTransition(event)
+            if (started == null) {
+                Log.i(TAG, "转场进行中，忽略 ${event.name}（避免连点造成连跳两下）")
+                return
+            }
+            started
+        } else {
+            null
+        }
+
         val extras = extraPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val extraText = if (extras.isEmpty()) "" else "（追加验收包 $extras）"
         Log.i(TAG, "事件入队：${event.name}$extraText")
-        val result = queue.trySend(QueuedEvent(event, extras))
+        val result = queue.trySend(QueuedEvent(event, extras, transition))
         if (result.isFailure) {
             // 只有队列被关闭 / 取消时才会走到这里；不许静默
             val reason = result.exceptionOrNull()?.message ?: "队列已关闭"
             Log.e(TAG, "事件 ${event.name} 入队失败：$reason")
             DebugBus.emit { DebugEvent.Error(TAG, "事件 ${event.name} 入队失败：$reason") }
+            if (transition != null) finishTransition(transition, "事件入队失败")
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 转场门（任务 90I）：只发信号，不碰 View / Overlay / 动画
+    // ------------------------------------------------------------------
+
+    /**
+     * CoreService 在遮罩真正显示（首帧已绘制）后调用；也可以在显示失败时立刻调用 false 放行。
+     *
+     * 这是一个**确认回执**，不是动作入口：它不改模式、不触发任何界面代码。
+     *
+     * @param id [ModeTransition.id]；过期的回执会被忽略
+     * @param overlayShown true = 遮罩已显示；false = 没有悬浮窗权限 / addView 失败，状态机立即放行
+     */
+    fun notifyTransitionReady(id: Long, overlayShown: Boolean) {
+        val active = activeTransition
+        if (active == null || active.token.id != id) {
+            Log.i(TAG, "忽略过期的遮罩就绪通知：id=$id（当前=" + (active?.token?.id?.toString() ?: "无") + "）")
+            return
+        }
+        val first = active.ready.complete(overlayShown)
+        if (overlayShown) {
+            Log.i(TAG, "遮罩已确认显示：id=$id，开始执行 ${active.token.eventName}")
+        } else {
+            Log.w(TAG, "遮罩显示失败：id=$id；立即放行 ${active.token.eventName}，不白等 500ms")
+        }
+        if (!first) Log.i(TAG, "重复的遮罩就绪通知：id=$id（已忽略）")
+    }
+
+    /**
+     * 建一次转场：占用转场门、发信号、准备「等确认」的 Deferred。
+     *
+     * 返回 null 表示已经有一次转场在走（连点），调用方应当丢弃本次事件。
+     */
+    private fun beginTransition(event: ModeEvent): ModeTransition? {
+        val token: ModeTransition
+        synchronized(transitionLock) {
+            if (activeTransition != null) return null
+            val target = ModeTransitionGate.targetOf(event) ?: return null
+            token = ModeTransition(
+                id = transitionSequence.incrementAndGet(),
+                eventName = event.name,
+                target = target,
+                startedAt = clock()
+            )
+            activeTransition = ActiveTransition(token, CompletableDeferred())
+        }
+        // 先记 active 再发信号：万一 CoreService 是同步订阅（Main.immediate），
+        // 它回调 notifyTransitionReady 时能立刻找到这张票据。
+        _transition.value = token
+        Log.i(TAG, "转场开始：id=${token.id}，事件=${token.eventName}，目标=${token.target}，等遮罩确认")
+        return token
+    }
+
+    /** 等 CoreService 确认遮罩已显示；超时/失败都继续执行原动作，绝不让转场卡死状态机。 */
+    private suspend fun awaitTransitionReady(token: ModeTransition) {
+        val active = activeTransition
+        if (active == null || active.token.id != token.id) return
+        val result = withTimeoutOrNull(ModeTransitionGate.ACK_TIMEOUT_MS) { active.ready.await() }
+        when (result) {
+            true -> Log.i(TAG, "遮罩确认完成，开始执行 ${token.eventName}（id=${token.id}）")
+            false -> Log.w(TAG, "遮罩明确显示失败，继续执行 ${token.eventName}（不阻塞）")
+            null -> Log.w(
+                TAG,
+                "等待遮罩确认超过 ${ModeTransitionGate.ACK_TIMEOUT_MS}ms，继续执行 ${token.eventName}（" +
+                    "遮罩可能被系统拦掉；转场预算由 CoreService 兜底）"
+            )
+        }
+    }
+
+    /** 转场结束（动作已完成）：发出 null 信号，并释放转场门。 */
+    private fun finishTransition(token: ModeTransition, reason: String) {
+        synchronized(transitionLock) {
+            val active = activeTransition
+            if (active?.token?.id != token.id) return
+            activeTransition = null
+        }
+        _transition.compareAndSet(token, null)
+        val elapsed = clock() - token.startedAt
+        Log.i(TAG, "转场结束：id=${token.id}，事件=${token.eventName}，动作耗时=${elapsed}ms，$reason")
     }
 
     /**
@@ -257,6 +447,9 @@ class ModeController(
         _state.update { it.copy(busy = true, lastEvent = event.name) }
         Log.i(TAG, "处理事件 ${event.name}（当前模式=${_state.value.uiMode.displayName}）")
         try {
+            // 任务 90I：转场事件先等遮罩确认显示，再执行原有动作。
+            // 等待最多 500ms；超时或显示失败都继续，绝不让一个遮罩把状态机卡住。
+            item.transition?.let { awaitTransitionReady(it) }
             when (event) {
                 ModeEvent.ScreenOn -> handleScreenOn()
                 ModeEvent.PowerOn -> handlePowerOn(SOURCE_POWER_ON, item.extras)
@@ -284,6 +477,9 @@ class ModeController(
                 it.copy(message = "处理 ${event.name} 失败：${e.message ?: e.javaClass.simpleName}")
             }
         } finally {
+            // 动作完成（或取消）后才发「转场结束」；遮罩本身何时收起由 CoreService 按
+            // 前台命中 / 1.5 秒预算决定，状态机不替它做动画判断。
+            item.transition?.let { finishTransition(it, "动作完成") }
             // 取消路径也要把 busy 清掉；这里不挂起，所以在已取消的协程里也能执行
             _state.update { it.copy(busy = false) }
         }
@@ -879,10 +1075,17 @@ class ModeController(
         is PcState.Error -> "错误（${state.reason}）"
     }
 
-    /** 队列里的一条事件。 */
+    /** 队列里的一条事件；[transition] 非 null 表示处理前必须先等遮罩确认。 */
     private data class QueuedEvent(
         val event: ModeEvent,
-        val extras: List<String>
+        val extras: List<String>,
+        val transition: ModeTransition? = null
+    )
+
+    /** 一次进行中的转场：票据 + 等 CoreService 回执的 Deferred。 */
+    private class ActiveTransition(
+        val token: ModeTransition,
+        val ready: CompletableDeferred<Boolean>
     )
 
     companion object {

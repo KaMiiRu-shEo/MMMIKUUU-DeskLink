@@ -157,4 +157,76 @@ class TransitionLogicTest {
         assertFalse("READ + WRITE 不算持久化授权", TransitionRules.hasPersistableReadGrant(read or write))
         assertFalse(TransitionRules.hasPersistableReadGrant(0))
     }
+
+    // ------------------------------------------------------------------
+    // 任务 90I：模式切换转场的预算、减少动效与前台解析
+    // ------------------------------------------------------------------
+
+    @Test
+    fun modeTransitionBudgetIs1500msIncludingFade() {
+        assertEquals("遮罩从出现到移除的总预算必须是 1.5 秒", 1500L, ModeTransitionTiming.TOTAL_BUDGET_MS)
+        assertEquals("有动效：1250ms 轮询 + 200ms 淡出 + 50ms 余量", 1250L, ModeTransitionTiming.pollWindowMs(reduceMotion = false))
+        assertEquals("reduceMotion：1450ms 轮询 + 50ms 余量", 1450L, ModeTransitionTiming.pollWindowMs(true))
+        assertTrue(
+            "有动效：轮询 + 淡出必须小于 1.5 秒总预算（留出主线程余量）",
+            ModeTransitionTiming.pollWindowMs(false) + ModeTransitionTiming.FADE_OUT_MS <
+                ModeTransitionTiming.TOTAL_BUDGET_MS
+        )
+        assertTrue(
+            "reduceMotion：轮询窗口必须小于 1.5 秒总预算",
+            ModeTransitionTiming.pollWindowMs(true) < ModeTransitionTiming.TOTAL_BUDGET_MS
+        )
+        assertEquals("轮询间隔 200ms", 200L, ModeTransitionTiming.POLL_INTERVAL_MS)
+    }
+
+    @Test
+    fun modeTransitionReduceMotionNeverCallsFadeAnimator() {
+        var fadeCalls = 0
+        var removed = 0
+        ModeTransitionTiming.dismissWithPolicy(
+            reduceMotion = true,
+            fadeOut = { _, _ -> fadeCalls += 1 },
+            removeNow = { removed += 1 }
+        )
+        assertEquals("reduceMotion=true 时一次都不许调动画器", 0, fadeCalls)
+        assertEquals("必须直接移除", 1, removed)
+    }
+
+    @Test
+    fun modeTransitionWithMotionFades200msBeforeRemoving() {
+        var fadeDuration = -1L
+        var removed = 0
+        ModeTransitionTiming.dismissWithPolicy(
+            reduceMotion = false,
+            fadeOut = { durationMs, onEnd ->
+                fadeDuration = durationMs
+                onEnd()
+            },
+            removeNow = { removed += 1 }
+        )
+        assertEquals("有动效时淡出 200ms", 200L, fadeDuration)
+        assertEquals("淡出结束后才移除", 1, removed)
+    }
+
+    @Test
+    fun foregroundPackageParsesCommonDumpsysLines() {
+        val resumed = "  mResumedActivity: ActivityRecord{1a2b3c u0 com.miui.home/.launcher.Launcher t42}"
+        assertEquals("com.miui.home", ModeTransitionTiming.parseForegroundPackage(resumed))
+
+        val top = "topResumedActivity=ActivityRecord{4d5e6f u0 cn.youxiao.flitik/.MainActivity t43}"
+        assertEquals("cn.youxiao.flitik", ModeTransitionTiming.parseForegroundPackage(top))
+
+        val focus = "  mCurrentFocus=Window{7a8b9c u0 com.mmmikuuu.desklink/com.mmmikuuu.desklink.ui.MainActivity}"
+        assertEquals("com.mmmikuuu.desklink", ModeTransitionTiming.parseForegroundPackage(focus))
+
+        val focusedApp = "mFocusedApp=ActivityRecord{aa u0 com.test.clock/.MainActivity t1}"
+        assertEquals("com.test.clock", ModeTransitionTiming.parseForegroundPackage(focusedApp))
+    }
+
+    @Test
+    fun foregroundPackageReturnsNullWhenNoComponent() {
+        assertNull(ModeTransitionTiming.parseForegroundPackage(""))
+        assertNull(ModeTransitionTiming.parseForegroundPackage("mResumedActivity: null"))
+        assertNull(ModeTransitionTiming.parseForegroundPackage("没有 包名/Activity 的普通日志"))
+    }
 }

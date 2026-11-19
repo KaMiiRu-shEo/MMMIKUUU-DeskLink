@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -728,6 +729,124 @@ class ModeControllerTest {
         assertEquals("WakeSuccess", h.controller.state.value.lastEvent)
     }
 
+    // ------------------------------------------------------------------
+    // 任务 90I：转场门
+    // ------------------------------------------------------------------
+
+    /** 只有三条用户主动切模式的事件触发转场；自动冻结等 11 条一律不触发。 */
+    @Test
+    fun transitionGate_onlyThreeUserModeEventsTrigger() {
+        val all = listOf(
+            ModeEvent.ScreenOn,
+            ModeEvent.PowerOn,
+            ModeEvent.PowerOff,
+            ModeEvent.WsDown,
+            ModeEvent.WsUp,
+            ModeEvent.WakeClicked,
+            ModeEvent.WakeSuccess,
+            ModeEvent.WakeFailed,
+            ModeEvent.ToggleManualFreeze,
+            ModeEvent.EnterDesk,
+            ModeEvent.EnterDesktop,
+            ModeEvent.ReturnToConsole,
+            ModeEvent.BootCompleted,
+            ModeEvent.OrientationChanged
+        )
+        val triggered = all.filter { ModeTransitionGate.shouldTransition(it) }
+        assertEquals(
+            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole 触发转场",
+            setOf(ModeEvent.EnterDesk, ModeEvent.EnterDesktop, ModeEvent.ReturnToConsole),
+            triggered.toSet()
+        )
+        assertFalse("WsDown 自动冻结不许铺遮罩", ModeTransitionGate.shouldTransition(ModeEvent.WsDown))
+        assertEquals(ModeTransitionTarget.LAUNCHER, ModeTransitionGate.targetOf(ModeEvent.EnterDesktop))
+        assertEquals(ModeTransitionTarget.DESK_FOREGROUND, ModeTransitionGate.targetOf(ModeEvent.EnterDesk))
+        assertEquals(ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.ReturnToConsole))
+        assertNull(ModeTransitionGate.targetOf(ModeEvent.WsDown))
+    }
+
+    /** 遮罩没有确认之前，原动作一步都不许走；确认后才按桌面模式执行。 */
+    @Test
+    fun transitionGate_waitsForOverlayAck_beforeAction() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+
+        val token = h.controller.transition.value
+        assertNotNull("dispatch 之后必须立刻有转场信号", token)
+        assertEquals(ModeTransitionTarget.LAUNCHER, token!!.target)
+        assertTrue("遮罩未确认前不许按 Home", h.actions.calls.none { it == "home" })
+        assertTrue("遮罩未确认前一个包都不许冻", h.packages.suspended.isEmpty())
+
+        h.controller.notifyTransitionReady(token!!.id, true)
+        advanceUntilIdle()
+
+        assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
+        assertEquals(listOf("home"), h.actions.calls.filter { it == "home" })
+        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertNull("动作完成后转场信号必须归 null", h.controller.transition.value)
+    }
+
+    /** 没有 CoreService 回执时，500ms 后必须自己放行，不能把状态机卡死。 */
+    @Test
+    fun transitionGate_ackTimeout_doesNotBlockForever() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+        assertEquals(500L, ModeTransitionGate.ACK_TIMEOUT_MS)
+
+        // 不调 notifyTransitionReady：直接让虚拟时间跑到超时
+        advanceUntilIdle()
+
+        assertEquals("超时后动作仍要执行", UiMode.DESKTOP, h.controller.state.value.uiMode)
+        assertNull(h.controller.transition.value)
+    }
+
+    /** 转场期间再来一个模式事件：明确选择「忽略」，不能排队造成连跳两下。 */
+    @Test
+    fun transitionGate_ignoresSecondModeEventWhileActive() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        val first = h.controller.transition.value
+        assertNotNull(first)
+
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+        assertEquals("第二次模式事件必须被忽略，票据不能被替换", first, h.controller.transition.value)
+
+        h.controller.notifyTransitionReady(first!!.id, true)
+        advanceUntilIdle()
+
+        assertEquals("只有第一次的桌搭模式生效", UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("第二次的桌面模式一步都不许走", h.actions.calls.none { it == "home" })
+        assertFalse("第二次的桌面模式不许设置手动冻结", h.arbiter.manualFreeze.value)
+    }
+
+    /** 自动冻结（WsDown）不触发转场：信号始终是 null。 */
+    @Test
+    fun transitionGate_autoFreezeDoesNotStartTransition() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.WsDown)
+        assertNull("WsDown 入队时不许有转场信号", h.controller.transition.value)
+
+        advanceUntilIdle()
+        assertNull(h.controller.transition.value)
+    }
+
+    /** 回主面板也走转场，目标是 DeskLink 自己的包（MainActivity）。 */
+    @Test
+    fun transitionGate_returnToConsoleTargetsConsole() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+
+        val token = h.controller.transition.value
+        assertNotNull(token)
+        assertEquals(ModeTransitionTarget.CONSOLE, token!!.target)
+
+        h.controller.notifyTransitionReady(token!!.id, true)
+        advanceUntilIdle()
+
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+        assertTrue("回主面板仍然要先冻结桌搭应用", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("回主面板不按 Home", h.actions.calls.none { it == "home" })
+    }
     companion object {
         /** 假配置里的前台应用（翻页时钟的位置）。 */
         private const val CLOCK = "com.test.clock"
