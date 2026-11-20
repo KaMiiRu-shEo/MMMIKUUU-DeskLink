@@ -36,7 +36,7 @@ import org.junit.Test
  * - 第 1 行 `ScreenOn`（含 120 秒冷却、开关 `autoShowPanelOnScreenOn`）；
  * - 第 2 / 3 行 `PowerOff`（开关开 / 关）；
  * - 第 4 / 5 行 `PowerOn`（开关开 / 关）与第 6 行 `BootCompleted`（只拉服务、不进桌搭）；
- * - 第 7 / 8 行 `WsDown`（DESK 才冻结）/ `WsUp`（不清 autoFreeze）；
+ * - 第 7 / 8 行 `WsDown`（DESK 才冻结、冻结后落 PANEL）/ `WsUp`（不清 autoFreeze）；
  * - 第 9 / 10 / 11 行 `WakeClicked` / `WakeSuccess`（两个分支）/ `WakeFailed`；
  * - 第 12 行 `ToggleManualFreeze`、第 13 行 `EnterDesk` / `EnterDesktop` / `OrientationChanged`；
  * - 外加：300ms 同类事件合并、单包失败不影响其余包、应急解冻。
@@ -389,7 +389,7 @@ class ModeControllerTest {
     // 第 7 / 8 行：WsDown / WsUp
     // ------------------------------------------------------------------
 
-    /** DESK 下断链：自动冻结，模式 DESKTOP。 */
+    /** DESK 下断链：自动冻结照旧，但落点是 PANEL（2026-11-19 修订）。 */
     @Test
     fun row7_wsDown_fromDesk_freezes() = runTest {
         val h = Harness(this)
@@ -399,10 +399,52 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.WsDown)
         advanceUntilIdle()
 
-        assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
+        assertEquals("断连落点必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
         assertTrue(h.arbiter.autoFreeze.value)
         assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
         assertFalse("断链不该熄屏", h.actions.calls.contains("sleep"))
+    }
+
+    /**
+     * 断连后两个桌搭包必须仍然真的被冻结（对应真机 `dumpsys package ... | grep suspended` 的 `true`）。
+     *
+     * 落点改成 PANEL 只改「停在哪」，冻结链路一步都没少：前台时钟与后台 Live2D
+     * 都必须挂起，否则「回主面板」会把桌搭应用留在前台，等于没冻结。
+     */
+    @Test
+    fun row7_wsDown_fromDesk_twoPackagesStaySuspended() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+
+        assertEquals("断连落点必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
+        assertEquals(
+            "两个桌搭包的 suspended 都必须是 true",
+            mapOf(CLOCK to true, LIVE2D to true),
+            h.packages.querySuspended(listOf(CLOCK, LIVE2D))
+        )
+    }
+
+    /** 恢复后仍按 PowerOn 解冻：断链停在 PANEL 不影响既有的 power.on → 解冻 → 桌搭链路。 */
+    @Test
+    fun row7_wsDown_thenPowerOn_unfreezes() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+        assertTrue("断连后两个包都挂着", h.packages.suspended.containsAll(DESK_PACKAGES))
+
+        h.controller.dispatch(ModeEvent.PowerOn)
+        advanceUntilIdle()
+
+        assertEquals("恢复后仍按 PowerOn 进桌搭", UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("PowerOn 必须把两个包都解冻", h.packages.suspended.isEmpty())
+        assertFalse("PowerOn 必须清掉 autoFreeze", h.arbiter.autoFreeze.value)
     }
 
     /** 面板模式下断链：只置 autoFreeze 标记，不执行冻结（表里写的是「若 DESK 则冻结」）。 */
@@ -425,13 +467,13 @@ class ModeControllerTest {
         advanceUntilIdle()
         h.controller.dispatch(ModeEvent.WsDown)
         advanceUntilIdle()
-        assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
 
         h.controller.dispatch(ModeEvent.WsUp)
         advanceUntilIdle()
 
         assertTrue("WsUp 不许清 autoFreeze", h.arbiter.autoFreeze.value)
-        assertEquals("模式不许变", UiMode.DESKTOP, h.controller.state.value.uiMode)
+        assertEquals("WsUp 不许改模式（断连后的落点保持 PANEL）", UiMode.PANEL, h.controller.state.value.uiMode)
     }
 
     // ------------------------------------------------------------------

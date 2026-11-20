@@ -660,10 +660,16 @@ class ModeController(
      *
      * - 前置：「持续 8 秒」由 `WsClient` 的 `Protocol.WS_DEAD_AFTER` 保证，事件到达时已经成立；
      * - 动作：`autoFreeze=true` → 若当前是 [UiMode.DESK] 则冻结；
-     * - 结果：[UiMode.DESKTOP]。
+     * - 结果：[UiMode.PANEL]（2026-11-19 修订：断连后回主面板，不再落 [UiMode.DESKTOP]）。
+     *
+     * 为什么落主面板：断链时用户最需要的是「状态显示离线、就地重试连接」，
+     * 而不是把手机留在桌面模式。自动冻结链路一步没少（仍交给 [FreezeArbiter]），
+     * 只改了冻结完成后的落点。
      *
      * 不在 DESK 时只置标记、不执行冻结：表里写的是「若 DESK 则冻结」，
      * 面板模式下（用户正在看面板）贸然冻结会让用户莫名其妙。日志会写清当前模式。
+     * 这条分支的落点**不变**：已经在 PANEL 就保持，已经是 DESKTOP（手动冻结）也保持；
+     * 本卡只改「DESK 断链 → 冻结 → 落哪里」这一条路径。
      */
     private suspend fun handleWsDown() {
         arbiter.setAuto(true)
@@ -679,7 +685,7 @@ class ModeController(
         val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
         _state.update { it.copy(steps = steps, message = outcome.message) }
         logFailures("断链自动冻结", steps)
-        setUiMode(UiMode.DESKTOP, "8 秒没有收到电脑消息（WsDown）→ 自动冻结 ${steps.size} 个应用")
+        setUiMode(UiMode.PANEL, "8 秒没有收到电脑消息（WsDown）→ 自动冻结 ${steps.size} 个应用 → 回主面板")
     }
 
     /**
