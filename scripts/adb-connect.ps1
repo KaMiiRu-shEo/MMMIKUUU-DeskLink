@@ -396,6 +396,23 @@ foreach ($ip in $ips) {
     }
 }
 
+# ④-a 自动兜底：缓存与 mDNS 都失败时，扫一次"缓存里的那个 IP"的端口段。
+# 只扫缓存 IP（不扫全网段），约 20 秒；命中的端口逐个试连。
+$cachedForScan = Get-CachedTarget
+if (-not $Scan -and $cachedForScan -and ($cachedForScan -match '^(\d{1,3}(\.\d{1,3}){3}):\d+$')) {
+    $autoIp = $Matches[1]
+    Head "④ 缓存地址已失效，自动扫描 $autoIp 的 30000–50000 端口（约 20 秒）"
+    $autoPorts = @(Find-TlsPorts -Ip $autoIp)
+    if ($autoPorts.Count -gt 0) {
+        Info "命中端口：$($autoPorts -join '、')"
+        foreach ($ap in $autoPorts) {
+            $dev = Connect-Target -Adb $adb -Target "$autoIp`:$ap"
+            if ($dev) { Save-CachedTarget -Target $dev.Serial; Show-Connected -Adb $adb -Device $dev; exit 0 }
+        }
+    } else {
+        Info '缓存 IP 上没有命中端口（手机 IP 可能也变了）。'
+    }
+}
 if ($Scan -and $ips.Count -gt 0) {
     foreach ($ip in $ips) {
         Head "④ 扫描 $ip 的 30000–50000 端口（最后手段，约 20 秒）"
