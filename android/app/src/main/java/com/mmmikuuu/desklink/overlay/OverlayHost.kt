@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.platform.ComposeView
@@ -151,6 +152,28 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
     }
 
     /**
+     * 显示一个**已经建好的普通 View** 窗口（任务 90JB：隐形热区不走 Compose 宿主）。
+     *
+     * 为什么需要这个入口：热区是一条完全透明、不绘制任何内容的触摸条，
+     * 用 ComposeView 承载它既浪费（多建一套 composition / owner），也违反「不画任何东西」的本意。
+     * 窗口的权限检查、addView 归因、removeView 顺序仍然全部由本宿主统一负责，
+     * 与 Compose 内容走同一套失败处理。
+     *
+     * 注意：这类窗口没有 [OverlayContent]，因此：
+     * - 方向变化由 View 自己监听（热区注册的是应用级 ComponentCallbacks）；
+     * - hide 时不会调 disposeComposition / onDestroy，只 removeView。
+     *
+     * @param id 业务 id
+     * @param view 已经建好的视图（调用方负责它的内部状态）
+     * @param params 窗口参数（px）
+     */
+    fun showView(id: String, view: View, params: WindowParams) {
+        runOnMain {
+            showViewOnMain(id, view, params)
+        }
+    }
+
+    /**
      * 隐藏并销毁一个悬浮窗。
      *
      * 顺序固定：disposeComposition() → removeView → content.onDestroy()。
@@ -189,6 +212,51 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         val entry = entries[id] ?: return null
         val lp = entry.view.layoutParams as? WindowManager.LayoutParams ?: return null
         return Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height)
+    }
+
+    /**
+     * 用「窗口参数」更新一个已显示窗口（任务 90JB：热区旋转后重排）。
+     *
+     * 与 [updateViewLayout] 的区别：调用方不需要自己拼 WindowManager.LayoutParams
+     * （拼错 flags 会让窗口变成不可触摸 / 不接收 insets）。这里复用与 addView 相同的
+     * [buildLayoutParams]，保证前后参数口径一致。
+     */
+    fun updateWindowParams(id: String, params: WindowParams): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "updateWindowParams($id) 不在主线程调用，已忽略")
+            return false
+        }
+        return updateViewLayout(id, buildLayoutParams(params))
+    }
+
+    /**
+     * 读某个窗口当前的内容视图（任务 90JB：面板的跟手 / 回程动画直接改它的 translationX）。
+     *
+     * 只给 overlay 包内部的生产代码用；返回 null 表示窗口不在。
+     */
+    fun contentView(id: String): View? {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "contentView($id) 不在主线程调用，结果可能不准")
+        }
+        return entries[id]?.view
+    }
+
+    /**
+     * 只改内容视图的 translationX（任务 90JB：按住拖面板时每帧调用）。
+     *
+     * **为什么不 updateViewLayout**：拖动面板时窗口参数（x/y/宽高）不应变化，
+     * 每帧 updateViewLayout 会让系统反复重新布局；只改视图平移既跟手又不重建布局。
+     *
+     * @return true = 窗口还在；false = 已不存在 / 不在主线程
+     */
+    fun setContentViewTranslation(id: String, translationX: Float): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "setContentViewTranslation($id) 不在主线程调用，已忽略")
+            return false
+        }
+        val entry = entries[id] ?: return false
+        entry.view.translationX = translationX
+        return true
     }
 
     /**
@@ -294,17 +362,66 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
     }
 
     /**
+     * 添加「普通 View」窗口的实现（任务 90JB，已在主线程）。
+     *
+     * 与 [showOnMain] 共用权限检查、参数组装与失败归因；区别只是内容不是 Compose，
+     * 失败时也没有 composition 需要释放。
+     */
+    private fun showViewOnMain(id: String, view: View, params: WindowParams) {
+        if (entries.containsKey(id)) {
+            Log.i(TAG, "showView($id)：该 id 已在显示，先隐后显")
+            hideOnMain(id, "重复 show，先隐后显")
+        }
+
+        if (!Settings.canDrawOverlays(appContext)) {
+            reportFailure(id, OverlayFailure.NO_PERMISSION, null, "Settings.canDrawOverlays() 返回 false（showView）")
+            return
+        }
+
+        val wm = windowManager
+        if (wm == null) {
+            reportFailure(id, OverlayFailure.WRONG_TYPE, null, "拿不到 WindowManager（showView）")
+            return
+        }
+
+        val layoutParams = buildLayoutParams(params)
+        try {
+            wm.addView(view, layoutParams)
+        } catch (e: SecurityException) {
+            reportFailure(id, OverlayFailure.NO_PERMISSION, e, "addView 抛 SecurityException：${e.message}")
+            return
+        } catch (e: WindowManager.BadTokenException) {
+            val failure = attributeBadToken(e)
+            reportFailure(id, failure, e, "addView 抛 BadTokenException：${e.message}")
+            return
+        } catch (e: Exception) {
+            reportFailure(id, attribute(e), e, "addView 抛 ${e.javaClass.simpleName}：${e.message}")
+            return
+        }
+
+        entries[id] = Entry(id, null, null, view, params)
+        Log.i(
+            TAG,
+            "showView($id) 成功：type=TYPE_APPLICATION_OVERLAY(${WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY}) " +
+                "尺寸=${params.widthPx}x${params.heightPx}px 位置=(${params.xPx},${params.yPx}) " +
+                "flags=0x${Integer.toHexString(layoutParams.flags)} 内容=普通 View（非 Compose）"
+        )
+        DebugBus.emit { DebugEvent.OverlayEvent(id, "showView成功") }
+    }
+
+    /**
      * 真正移除窗口的实现（已在主线程）。
      *
      * **顺序不可换**：先 disposeComposition()，再 removeView。
      * 反过来会让 Compose 的 recomposer 在视图已经 detached 之后还活着，窗口泄漏。
+     * 普通 View（任务 90JB 的热区）没有 composition，跳过第 ① 步即可。
      */
     private fun hideOnMain(id: String, reason: String): Boolean {
         val entry = entries.remove(id) ?: return false
 
-        // ① 先释放 composition（Compose 三件套的收尾）
+        // ① 先释放 composition（Compose 三件套的收尾）；普通 View 没有这一步
         try {
-            entry.host.dispose()
+            entry.host?.dispose()
         } catch (e: Exception) {
             Log.e(TAG, "hide($id)：disposeComposition 失败，仍继续移除窗口", e)
         }
@@ -317,8 +434,8 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
             Log.w(TAG, "hide($id)：removeView 抛 ${e.javaClass.simpleName}，窗口可能已被系统移除", e)
         }
 
-        // ③ 内容收尾
-        safeDestroy(entry.content, id)
+        // ③ 内容收尾（普通 View 没有 OverlayContent）
+        entry.content?.let { safeDestroy(it, id) }
 
         Log.i(TAG, "hide($id) 完成（$reason）")
         DebugBus.emit { DebugEvent.OverlayEvent(id, "hide") }
@@ -481,8 +598,10 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         portraitNow = portrait
         Log.i(TAG, "屏幕方向变化：portrait=$portrait，通知 ${entries.size} 个悬浮窗")
         entries.values.forEach { entry ->
+            // 普通 View（任务 90JB 的热区）自己监听 ComponentCallbacks，这里跳过
+            val content = entry.content ?: return@forEach
             try {
-                entry.content.onOrientationChanged(portrait)
+                content.onOrientationChanged(portrait)
             } catch (e: Exception) {
                 Log.e(TAG, "悬浮窗[${entry.id}] 方向变化处理失败（窗口保持原样）", e)
             }
@@ -580,12 +699,18 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         }
     }
 
-    /** 一个已显示窗口的全部状态。 */
+    /**
+     * 一个已显示窗口的全部状态。
+     *
+     * 任务 90JB 起有两种内容：
+     * - Compose 内容（面板 / 遮罩 / 小条自检）：[content] 与 [host] 非空；
+     * - 普通 View（隐形热区）：[content] 与 [host] 都是 null，收尾时只 removeView。
+     */
     private class Entry(
         val id: String,
-        val content: OverlayContent,
-        val host: ComposeOverlayHost,
-        val view: ComposeView,
+        val content: OverlayContent?,
+        val host: ComposeOverlayHost?,
+        val view: View,
         val params: WindowParams
     )
 

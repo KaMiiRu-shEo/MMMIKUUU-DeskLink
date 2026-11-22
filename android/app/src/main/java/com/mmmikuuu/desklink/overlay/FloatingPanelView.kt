@@ -7,9 +7,11 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,7 +35,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +67,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.min
 
 /** 日志 tag：adb logcat -s FloatingPanelView。 */
@@ -125,16 +130,20 @@ internal object FloatingPanelGeometry {
  * 线程约定：所有回调都在主线程（宿主与 Compose 都保证）。
  *
  * @param appContext 只留 applicationContext，窗口内容不能持 Activity
- * @param onRequestClose 请求收起：由 [FloatingPanelOverlay] 传入，负责拆窗口并把小条放回来
- * @param sidebarLeftPx 小条窗口当时的左边界（px，任务 90G 用来决定从哪条边飞入）；
- *        null = 小条不在显示，按右侧兜底
- * @param sidebarWidthPx 小条窗口当时的宽度（px）
+ * @param onRequestClose 请求收起：由 [FloatingPanelOverlay] 传入，负责「先回程、再 removeView」；
+ *        第二个参数是关闭来源（点外 / 10 秒 / 向左滑 / 按钮 / 旋转 / 拖回），供日志与单测口径使用
+ * @param sidebarLeftPx 入口窗口当时的左边界（px，任务 90G 用来决定从哪条边飞入；
+ *        任务 90JB 起入口是左边缘热区）；null = 热区不在显示，按左侧兜底
+ * @param sidebarWidthPx 入口窗口当时的宽度（px）
+ * @param followDrag true = 本次显示是「按住拖出」：面板先摆在屏幕外、不播入场动画，
+ *        之后由热区把手指位移换算成 translationX；false = 轻点打开，播 300ms 入场动画
  */
 class FloatingPanelView(
     private val appContext: Context,
-    private val onRequestClose: (String) -> Unit,
+    private val onRequestClose: (String, PanelCloseTrigger) -> Unit,
     private val sidebarLeftPx: Int? = null,
-    private val sidebarWidthPx: Int = 0
+    private val sidebarWidthPx: Int = 0,
+    private val followDrag: Boolean = false
 ) : OverlayContent {
 
     /** 宿主加进 WindowManager 的那个视图；收起时要往它上面 post，保证不在事件分发里拆窗口。 */
@@ -162,6 +171,20 @@ class FloatingPanelView(
      */
     private var flyInPlan: PanelFlyIn.Plan? = null
 
+    /**
+     * 跟手模式下「面板整块藏在左边」时的 translationX（px）。
+     *
+     * 在 [windowParams] 里算好（那时才知道面板最终位置与宽度），
+     * [FloatingPanelOverlay.beginPull] 用它作为跟手的起点。
+     */
+    private var followStartPx = 0f
+
+    /** 跟手起点（px，负值）；只在 [windowParams] 之后有效。 */
+    val followStartTranslationPx: Float get() = followStartPx
+
+    /** 面板创建时刻（uptimeMillis），用来忽略刚出现时系统补发的 ACTION_OUTSIDE。 */
+    private var createdAtUptimeMs = 0L
+
     // ------------------------------------------------------------------
     // OverlayContent
     // ------------------------------------------------------------------
@@ -180,22 +203,52 @@ class FloatingPanelView(
         // 面板一出现就允许 /status 轮询（§11.3：离线时靠它判断电脑开没开）
         PcStateProvider.setPanelVisible(true)
 
+        createdAtUptimeMs = SystemClock.uptimeMillis()
+
         val view = ComposeView(ctx)
 
-        // 任务 90G 入场动画：addView 之前先摆到「屏幕外 + 完全透明」，第一帧就不会闪出完整面板；
-        // 等窗口真正 attach 之后（view.post 在未 attach 时会排队到 attach 时执行）
-        // 再用平台 ViewPropertyAnimator 播放 300ms 的平移 + 淡入。
+        // 任务 90G 入场动画 / 任务 90JB 跟手：
+        // - 轻点打开（followDrag=false）：addView 之前先摆到「屏幕外 + 完全透明」，
+        //   等窗口 attach 后用 ViewPropertyAnimator 播 300ms 平移 + 淡入；reduceMotion=true 时不调动画器。
+        // - 按住拖出（followDrag=true）：只摆在屏幕外、alpha 保持 1，不播入场动画；
+        //   之后由热区把手指位移换算成 translationX，松手再吸附或回程。
+        val reduceMotionNow = SettingsStore.get(ctx).settings.value.appearance.reduceMotion
         flyInPlan?.let { plan ->
-            PanelFlyIn.applyStart(view, plan)
-            view.post { PanelFlyIn.play(view, plan) }
+            if (followDrag) {
+                PanelFlyIn.applyFollowStart(view, plan)
+                Log.i(
+                    TAG,
+                    "跟手模式：面板先摆在左侧屏外（平移=" + plan.startTranslationXPx +
+                        "px，alpha=1），等手指拖动；不播入场动画"
+                )
+            } else if (reduceMotionNow) {
+                // reduceMotion=true：连入场都不摆起点，addView 的第一帧就是「居中 + 不透明」，
+                // 不给用户看到任何动画过程（也不创建动画器）
+                view.alpha = 1f
+                view.translationX = 0f
+                Log.i(TAG, "reduceMotion=true：面板不播入场动画，直接居中显示")
+            } else {
+                PanelFlyIn.applyStart(view, plan)
+                view.post { PanelFlyIn.play(view, plan, reduceMotion = false) }
+            }
         }
 
         // 点面板外收起：ACTION_OUTSIDE 是系统按 FLAG_WATCH_OUTSIDE_TOUCH 派发的「窗口外第一下」。
         // 放在 View 层而不是 Compose 层，是因为 ACTION_OUTSIDE 不会进入 Compose 的命中测试。
         view.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                requestClose("点面板外")
-                true
+                val elapsed = SystemClock.uptimeMillis() - createdAtUptimeMs
+                if (PanelFlyIn.shouldIgnoreOutsideTouch(elapsed)) {
+                    Log.i(
+                        TAG,
+                        "面板刚出现 " + elapsed + "ms（< " + PanelFlyIn.OUTSIDE_GRACE_MS +
+                            "ms）：忽略本次 ACTION_OUTSIDE，避免跟手刚开始就被误关"
+                    )
+                    true
+                } else {
+                    requestClose("点面板外", PanelCloseTrigger.OUTSIDE)
+                    true
+                }
             } else {
                 false
             }
@@ -212,11 +265,63 @@ class FloatingPanelView(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        // 面板里任何一次按下都重置 10 秒计时（按钮点完本来就会收起，
-                        // 这里重置是为了「看完状态再多等几秒」时不被提前收回）
+                        // 任务 90JB：同一个手势循环里做两件事——
+                        // ① 任何一次按下都重置 10 秒计时（按钮点完本来就会收起，
+                        //    这里重置是为了「看完状态再多等几秒」时不被提前收回）；
+                        // ② 识别「向外（左）滑」：横向位移占主导且超过 touchSlop 时，
+                        //    直接改窗口根视图（view）的 translationX，面板跟手左移；
+                        //    松手按 64dp 阈值决定关闭（先回程再移除）还是弹回原位。
+                        // 注意：按下不消费，面板里的按钮仍然能正常点击；只有确认是横向左滑后才 consume。
+                        val rootView = view
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            val down = awaitFirstDown(requireUnconsumed = false)
                             resetAutoHide()
+                            var totalX = 0f
+                            var totalY = 0f
+                            var swiping = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.changedToUpIgnoreConsumed()) {
+                                    if (swiping) {
+                                        val densityNow = rootView.resources.displayMetrics.density
+                                        if (PanelFlyIn.shouldCloseBySwipe(totalX, densityNow)) {
+                                            Log.i(
+                                                TAG,
+                                                "面板上向左滑 " + (-totalX / densityNow) + "dp（阈值 " +
+                                                    PanelFlyIn.SWIPE_CLOSE_DP + "dp）→ 先回程再移除"
+                                            )
+                                            requestClose("向左滑", PanelCloseTrigger.SWIPE_LEFT)
+                                        } else {
+                                            Log.d(
+                                                TAG,
+                                                "面板上向左滑 " + (-totalX / densityNow) +
+                                                    "dp 未到阈值 → 弹回原位"
+                                            )
+                                            PanelFlyIn.animateBackToOpen(
+                                                rootView,
+                                                SettingsStore.get(ctx).settings.value.appearance.reduceMotion
+                                            )
+                                        }
+                                    }
+                                    break
+                                }
+                                totalX += change.positionChange().x
+                                totalY += change.positionChange().y
+                                if (!swiping) {
+                                    // touchSlop 由 Compose 按当前设备给出，与小条的 8dp 不是一个语义：
+                                    // 这里要的是「确认用户在横向拖」，先过系统 slop，再要求横向占主导
+                                    val slop = viewConfiguration.touchSlop
+                                    if (totalX < -slop && abs(totalX) > abs(totalY) * 1.5f) {
+                                        swiping = true
+                                        rootView.animate().cancel()
+                                    }
+                                }
+                                if (swiping) {
+                                    rootView.translationX = min(0f, totalX)
+                                    change.consume()
+                                }
+                            }
                         }
                     },
                 // 面板比窗口矮时居中，看起来像一张浮起来的卡片
@@ -256,12 +361,12 @@ class FloatingPanelView(
                             // 任务 13：先弹过渡页（记下点击前的会话号），再投事件；最后收起悬浮面板。
                             TransitionOverlay.showForWake(ctx)
                             ModeController.get(ctx).dispatch(ModeEvent.WakeClicked)
-                            requestClose("点「开机」")
+                            requestClose("点「开机」", PanelCloseTrigger.BUTTON)
                         },
                         onToggleMode = {
                             // 悬浮面板保留「一个键切换两个模式」：用电脑时手边只有这一块
                             ModeController.get(ctx).dispatch(ModeEvent.ToggleManualFreeze)
-                            requestClose("点「桌面 / 桌搭切换」")
+                            requestClose("点「桌面 / 桌搭切换」", PanelCloseTrigger.BUTTON)
                         },
                         onOpenMainPanel = {
                             // 回控制台 = 把手机恢复正常：先冻结桌搭应用，再拉起主面板
@@ -282,7 +387,7 @@ class FloatingPanelView(
                                 Log.e(TAG, "回到主面板失败：startActivity 抛异常（可能被后台启动限制拦截）")
                                 Toast.makeText(ctx, R.string.control_return_main_failed, Toast.LENGTH_SHORT).show()
                             }
-                            requestClose("点「回到主面板」")
+                            requestClose("点「回到主面板」", PanelCloseTrigger.BUTTON)
                         },
                         compact = true,
                         // 任务 25 接口对齐：减少动效是写进 appearance 的全局外观开关，
@@ -311,7 +416,7 @@ class FloatingPanelView(
         // 状态机只记一条日志、不改 UiMode（任务书 §7.3：OrientationChanged 不改进程模式）
         ModeController.get(appContext).dispatch(ModeEvent.OrientationChanged)
         Log.i(TAG, "屏幕旋转（portrait=$portrait）→ 立即收起悬浮控制面板")
-        requestClose("屏幕旋转")
+        requestClose("屏幕旋转", PanelCloseTrigger.ROTATION)
     }
 
     /** 窗口已经被宿主移除：收尾计时协程，并确保 /status 轮询停掉。 */
@@ -350,7 +455,8 @@ class FloatingPanelView(
         val x = bounds.left + (bounds.width() - width) / 2
         val y = bounds.top + (bounds.height() - height) / 2
         // 任务 90G：面板最终位置仍是屏幕居中；入场只改 View 的 translationX / alpha，
-        // 所以这里先按「小条在哪条边」把动画方案算好，onCreate 里再播放。
+        // 所以这里先按「入口在哪条边」把动画方案算好，onCreate 里再播放。
+        // 任务 90JB：入口是左边缘热区，方向自然落在 LEFT；跟手拖动也从同一个起点开始。
         val plan = PanelFlyIn.planForSidebar(
             sidebarLeftPx = sidebarLeftPx,
             sidebarWidthPx = sidebarWidthPx,
@@ -359,6 +465,7 @@ class FloatingPanelView(
             screenWidthPx = bounds.width()
         )
         flyInPlan = plan
+        followStartPx = plan.startTranslationXPx
         Log.i(
             TAG,
             "悬浮控制面板初始参数：portrait=$portrait 尺寸=${width}x${height}px " +
@@ -406,7 +513,7 @@ class FloatingPanelView(
                 TAG,
                 "已经 ${Protocol.CONTROL_PANEL_AUTO_HIDE.inWholeSeconds} 秒没有操作，自动收起悬浮控制面板"
             )
-            requestClose("10 秒无操作")
+            requestClose("10 秒无操作", PanelCloseTrigger.AUTO_HIDE)
         }
     }
 
@@ -422,8 +529,11 @@ class FloatingPanelView(
      *
      * 真正拆窗口推迟到下一帧：按钮点击 / 外部触摸 / 旋转回调都可能正处在事件分发或宿主遍历中，
      * 在那种时机里同步 removeView 容易踩到「视图已被移除但还在派发事件」这类问题。
+     *
+     * @param trigger 关闭来源；面板层只负责上报，真正的「先回程再移除」由
+     *        [FloatingPanelOverlay.hide] 按 [PanelDismissLogic] 执行
      */
-    private fun requestClose(reason: String) {
+    private fun requestClose(reason: String, trigger: PanelCloseTrigger) {
         if (closing) return
         closing = true
         autoHideJob?.cancel()
@@ -431,10 +541,10 @@ class FloatingPanelView(
         val view = composeView
         if (view == null) {
             // 视图还没建好（极罕见）：直接交给调用方
-            onRequestClose(reason)
+            onRequestClose(reason, trigger)
             return
         }
-        view.post { onRequestClose(reason) }
+        view.post { onRequestClose(reason, trigger) }
     }
 }
 
@@ -608,82 +718,282 @@ private fun panelSampleSize(
 }
 
 /**
- * 悬浮控制面板的对外入口（与服务、小条之间的唯一接线处）。
+ * 悬浮控制面板的对外入口（与服务、入口热区之间的唯一接线处）。
  *
- * 它负责「小条 ↔ 面板」这对窗口的交替：
- * - [show]：先收起小条，再显示面板（两块窗口不叠在一起）；
- * - [hide]：先拆面板，再把小条放回来（点小条出面板、面板收起回小条）。
+ * 任务 90JB 起它负责三件事：
+ * 1. **轻点打开**：[show] 走 300ms 从左侧飞入（reduceMotion=true 时瞬时出现）；
+ * 2. **按住拖出**：[beginPull] / [updatePull] / [endPull] 由左边缘热区驱动，
+ *    面板只改 translationX 跟手，松手按 25% 屏宽 / 速度阈值吸附或退回；
+ * 3. **三条关闭路径统一回程**：点外 / 10 秒自收 / 向左滑 → [hide] 先播回程动画（≤250ms）
+ *    再 removeView；reduceMotion=true 时直接移除。
  *
- * 硬性要求 1：调用 [show] 的地方必须处于前台（前台服务上下文或 Activity 在前台）。
+ * 与热区的关系：面板打开时**不隐藏热区**（它完全透明）。隐藏热区会中断正在进行的拖动，
+ * 也会让「面板收起后自动恢复入口」多一次不必要的重建。
+ *
+ * 硬性要求 1：调用 [show] / [beginPull] 的地方必须处于前台
+ * （前台服务上下文或 Activity 在前台）。
  */
 object FloatingPanelOverlay {
 
-    /** 面板的业务 id（与小条的 SidebarGeometry.INSTANCE_ID 区分开，两者是不同窗口）。 */
+    /** 面板的业务 id（与热区 SidebarGeometry.INSTANCE_ID 区分开，两者是不同窗口）。 */
     const val ID: String = "floating_panel"
 
     /** 日志 tag：adb logcat -s FloatingPanel。 */
     private const val TAG = "FloatingPanel"
 
+    /** 正在走收起流程（含回程动画）：期间忽略重复 show / hide。只在主线程读写。 */
+    private var closing = false
+
+    /** 是否正在「按住拖出」：面板已挂上、手指还没松。只在主线程读写。 */
+    private var pulling = false
+
+    /** 跟手起点（面板整块藏在左侧时的 translationX，px）。 */
+    private var pullStartTranslationPx = 0f
+
     /**
-     * 显示面板（幂等：已经显示时直接返回）。
+     * 轻点打开面板（幂等：已经显示时直接返回）。
      *
      * @param reason 显示原因，写进日志与 Debug 事件，便于对日志
      */
-    fun show(context: Context, reason: String = "点侧边小条") {
+    fun show(context: Context, reason: String = "轻点左边缘热区") {
         val appContext = context.applicationContext
         val host = OverlayHost.get(appContext)
+        resetStaleClosing(host, "show")
+        if (closing) {
+            Log.i(TAG, "面板正在收起，本次忽略 show（$reason）")
+            return
+        }
         if (host.isShowing(ID)) {
             Log.i(TAG, "悬浮控制面板已经在显示，本次忽略 show（$reason）")
             return
         }
 
-        // 任务 90G：面板要从「小条所在的边」飞入，必须在收起小条**之前**读它的窗口矩形。
-        // 小条不在显示时返回 null，PanelFlyIn 会按右侧兜底并在日志里说明。
-        val sidebarBounds = host.windowBoundsPx(SidebarOverlay.ID)
-        if (sidebarBounds == null) {
-            Log.i(TAG, "小条窗口不在显示：面板入场方向按右侧兜底（$reason）")
+        // 任务 90JB：入口是左边缘热区；先读它的窗口矩形决定飞入方向。
+        // 拿不到时 PanelFlyIn 按左侧兜底（入口固定在左边），不会再从右边飞出来。
+        val anchorBounds = host.windowBoundsPx(SidebarOverlay.ID)
+        if (anchorBounds == null) {
+            Log.i(TAG, "热区窗口不在显示：面板入场方向按左侧兜底（$reason）")
         }
 
-        // 先收起小条：点小条的位置正好是面板旁边，两块窗口同时存在会互相挡、也会抢层级
-        SidebarOverlay.hide(appContext)
-
+        // 任务 90JB：**不再收起热区**。它全透明；收起会中断正在进行的拖动，
+        // 而且面板收起后还要再重建一次。两块窗口同时存在不会互相挡（热区只有 20dp 宽、在屏幕最左）。
         val content = FloatingPanelView(
             appContext = appContext,
-            onRequestClose = { closeReason -> hide(appContext, closeReason) },
-            sidebarLeftPx = sidebarBounds?.left,
-            sidebarWidthPx = sidebarBounds?.width() ?: 0
+            onRequestClose = { closeReason, trigger -> hide(appContext, closeReason, trigger) },
+            sidebarLeftPx = anchorBounds?.left,
+            sidebarWidthPx = anchorBounds?.width() ?: 0,
+            followDrag = false
         )
         host.show(ID, content, content.windowParams())
-        Log.i(TAG, "请求显示悬浮控制面板（$reason）：id=$ID")
+        if (!host.isShowing(ID)) {
+            Log.e(TAG, "面板窗口没有挂上（可能没有悬浮窗权限），本次 show 失败（$reason）")
+            return
+        }
+        Log.i(TAG, "请求显示悬浮控制面板（$reason）：id=$ID，轻点打开，从左侧飞入")
         DebugBus.emit { DebugEvent.OverlayEvent(ID, "控制面板显示（$reason）") }
+    }
+
+    /**
+     * 开始「按住拖出」：先把面板以「整块藏在左侧」的状态挂上，返回起始 translationX。
+     *
+     * @return 起始 translationX（px，负值）；null = 拉不起来（面板已在显示 / 没有悬浮窗权限 / 正在收起）
+     */
+    fun beginPull(context: Context, reason: String): Float? {
+        val appContext = context.applicationContext
+        val host = OverlayHost.get(appContext)
+        resetStaleClosing(host, "beginPull")
+        if (closing) {
+            Log.i(TAG, "面板正在收起，本次忽略拖出（$reason）")
+            return null
+        }
+        if (pulling) {
+            Log.i(TAG, "已经在跟手拖动中，忽略重复的 beginPull（$reason）")
+            return null
+        }
+        if (host.isShowing(ID)) {
+            Log.i(TAG, "面板已在显示：本次不重新拉起，忽略拖出（$reason）")
+            return null
+        }
+
+        val anchorBounds = host.windowBoundsPx(SidebarOverlay.ID)
+        val content = FloatingPanelView(
+            appContext = appContext,
+            onRequestClose = { closeReason, trigger -> hide(appContext, closeReason, trigger) },
+            sidebarLeftPx = anchorBounds?.left,
+            sidebarWidthPx = anchorBounds?.width() ?: 0,
+            followDrag = true
+        )
+        host.show(ID, content, content.windowParams())
+        if (!host.isShowing(ID)) {
+            Log.e(TAG, "跟手模式下面板窗口没有挂上（可能没有悬浮窗权限），本次拖出失败（$reason）")
+            return null
+        }
+        pullStartTranslationPx = content.followStartTranslationPx
+        pulling = true
+        host.setContentViewTranslation(ID, pullStartTranslationPx)
+        Log.i(
+            TAG,
+            "跟手开始（$reason）：面板起始平移=" + pullStartTranslationPx +
+                "px，窗口仍在屏幕居中位置，只改 translationX"
+        )
+        DebugBus.emit { DebugEvent.OverlayEvent(ID, "控制面板跟手开始（$reason）") }
+        return pullStartTranslationPx
+    }
+
+    /**
+     * 拖动中：把热区给的累计横向位移（px）换算成面板 translationX（只改视图，不重建布局）。
+     *
+     * @return true = 面板还在且已更新
+     */
+    fun updatePull(context: Context, dragXPx: Float): Boolean {
+        if (!pulling) return false
+        val target = PanelFlyIn.followTranslation(pullStartTranslationPx, dragXPx)
+        return OverlayHost.get(context.applicationContext).setContentViewTranslation(ID, target)
+    }
+
+    /**
+     * 松手：吸附居中，或退回左边缘（退回同样走「先回程再移除」）。
+     *
+     * @param commit true = 位移 / 速度达到阈值；false = 没拉成
+     */
+    fun endPull(context: Context, commit: Boolean) {
+        if (!pulling) return
+        pulling = false
+        val appContext = context.applicationContext
+        val host = OverlayHost.get(appContext)
+        val view = host.contentView(ID)
+        val reduceMotion = isReduceMotion(appContext)
+        if (commit) {
+            if (view == null) {
+                Log.w(TAG, "跟手结束要吸附，但面板窗口已不在：按退回处理")
+                hide(appContext, "跟手结束但面板已不在", PanelCloseTrigger.PULL_RETURN)
+                return
+            }
+            val before = view.translationX
+            PanelFlyIn.playSettle(view, reduceMotion)
+            Log.i(
+                TAG,
+                "松手吸附：面板平移 " + before + "px → 0，时长=" +
+                    (if (reduceMotion) 0 else PanelFlyIn.SETTLE_MS) + "ms（reduceMotion=" + reduceMotion + "）"
+            )
+            DebugBus.emit { DebugEvent.OverlayEvent(ID, "控制面板吸附居中") }
+        } else {
+            Log.i(TAG, "松手未到阈值：面板飞回左边缘后移除")
+            hide(appContext, "松手未到 25% 屏宽，退回左边缘", PanelCloseTrigger.PULL_RETURN)
+        }
+    }
+
+    /** 拖动被系统打断（ACTION_CANCEL / 热区被移除）：按「没拉成」处理。 */
+    fun cancelPull(context: Context) {
+        if (!pulling) return
+        pulling = false
+        Log.i(TAG, "拖动被取消：面板飞回左边缘后移除")
+        hide(context.applicationContext, "拖动被取消，回左边缘", PanelCloseTrigger.PULL_RETURN)
     }
 
     /**
      * 收起面板（幂等：没显示时什么都不做）。
      *
-     * 顺序固定：先拆面板（宿主内部 disposeComposition -> removeView -> onDestroy），
-     * 再关 /status 轮询，最后把小条放回来。
+     * 顺序固定（任务 90JB）：
+     * 1. 算回程方案：[PanelDismissLogic.plan]（reduceMotion / 触发来源都在这里决定要不要动画）；
+     * 2. 需要动画 → 只改 translationX 飞回左侧，动画结束再 removeView；
+     * 3. removeView 之后：停 /status 轮询、把入口热区放回来。
      *
-     * @param reason 收起原因，写进日志与 Debug 事件（点外部 / 10 秒 / 点了按钮 / 旋转 / 服务销毁）
+     * @param reason 收起原因，写进日志与 Debug 事件（点外部 / 10 秒 / 向左滑 / 按钮 / 旋转 / 服务销毁）
+     * @param trigger 关闭来源；默认 OTHER = 直接移除（服务销毁等不需要用户等待的路径）
      */
-    fun hide(context: Context, reason: String) {
+    fun hide(context: Context, reason: String, trigger: PanelCloseTrigger = PanelCloseTrigger.OTHER) {
         val appContext = context.applicationContext
         val host = OverlayHost.get(appContext)
         if (!host.isShowing(ID)) {
-            // 没显示：不做事，更不能再调 SidebarOverlay.show（服务销毁时会被调到这里）
+            // 没显示：不做事，更不能再调 SidebarOverlay.show（服务销毁时会被调到这里）；
+            // 顺手把可能残留的 closing 复位，避免之后永远开不了面板
+            if (closing) {
+                Log.w(TAG, "面板已不在但收起标记还是 true：本次复位（$reason）")
+                closing = false
+            }
             Log.i(TAG, "悬浮控制面板没在显示，忽略 hide（$reason）")
             return
         }
+        if (closing) {
+            Log.i(TAG, "面板已在收起流程中，忽略重复请求（$reason）")
+            return
+        }
+        closing = true
+        pulling = false
 
+        val view = host.contentView(ID)
+        val exit = exitTranslationPx(appContext)
+        val current = view?.translationX ?: 0f
+        val reduceMotion = isReduceMotion(appContext)
+        val plan = PanelDismissLogic.plan(trigger, current, exit, reduceMotion)
+        Log.i(
+            TAG,
+            "面板准备收起（" + reason + "）：触发=" + trigger.label +
+                " 当前平移=" + current + "px 回程目标=" + exit + "px " +
+                (if (plan.animate) {
+                    "先播回程 " + plan.durationMs + "ms，结束后 removeView（预算 ≤" + PanelFlyIn.RETURN_MAX_MS + "ms）"
+                } else {
+                    "不播动画（reduceMotion=" + reduceMotion + "，触发=" + trigger.label + "），直接 removeView"
+                })
+        )
+
+        if (view == null || !plan.animate) {
+            removeNow(appContext, reason)
+            return
+        }
+
+        view.animate().cancel()
+        view.animate()
+            .translationX(plan.endTranslationPx)
+            .setDuration(plan.durationMs)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { removeNow(appContext, reason) }
+            .start()
+    }
+
+    /**
+     * 收起状态自愈：窗口已经不在、但 [closing] 还停在 true（例如回程动画被系统取消、
+     * 窗口被别处移除），下一次打开会永远被忽略。这里在每次 show / beginPull 前复位。
+     */
+    private fun resetStaleClosing(host: OverlayHost, caller: String) {
+        if (closing && !host.isShowing(ID)) {
+            Log.w(TAG, "收起标记残留但面板窗口已不在：本次复位（调用方=$caller）")
+            closing = false
+        }
+    }
+
+    /** 真正移除窗口：宿主拆窗口 → 停轮询 → 恢复入口热区。 */
+    private fun removeNow(appContext: Context, reason: String) {
+        val host = OverlayHost.get(appContext)
         host.hide(ID)
         // 面板收起 → 立刻停 /status 轮询（StatusPoller 内部 cancelAndJoin + 取消 HTTP，1 秒内停）
         PcStateProvider.setPanelVisible(false)
-        // 小条回来：下一次点它还能再弹面板
-        SidebarOverlay.show(appContext)
-
+        // 入口热区回来：面板打开期间没有隐藏热区，正常情况这里会走「已在显示」分支
+        if (SidebarOverlay.isShowing(appContext)) {
+            Log.i(TAG, "入口热区仍在显示：本次不重建（$reason）")
+        } else {
+            SidebarOverlay.show(appContext)
+        }
+        closing = false
         Log.i(TAG, "悬浮控制面板已收起（$reason）")
         DebugBus.emit { DebugEvent.OverlayEvent(ID, "控制面板收起（$reason）") }
     }
+
+    /** 面板「整块藏到屏幕左侧」时的 translationX；读不到窗口时按整屏宽兜底。 */
+    private fun exitTranslationPx(appContext: Context): Float {
+        val bounds = OverlayHost.get(appContext).windowBoundsPx(ID)
+        if (bounds != null) {
+            return PanelFlyIn.exitTranslationPx(bounds.left, bounds.width())
+        }
+        val screenWidth = OverlayGeometryHelper.screenBoundsPx(appContext).width()
+        Log.w(TAG, "读不到面板窗口矩形，回程目标按整屏宽兜底：" + (-screenWidth) + "px")
+        return -screenWidth.toFloat()
+    }
+
+    /** 读「减少动效」开关：StateFlow 的内存值，不做磁盘 IO。 */
+    private fun isReduceMotion(appContext: Context): Boolean =
+        SettingsStore.get(appContext).settings.value.appearance.reduceMotion
 
     /** 面板当前是否真的挂着窗口。 */
     fun isShowing(context: Context): Boolean =

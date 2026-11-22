@@ -93,9 +93,14 @@ class PanelFlyInTest {
         assertTrue("面板左边界应 ≥ 屏幕宽，实际 " + leftEdge, leftEdge >= screenWidthPx.toFloat())
     }
 
-    /** 拿不到小条位置（小条没显示）时按右侧兜底，不能崩、也不能算出 NaN。 */
+    /**
+     * 拿不到入口位置（热区没显示）时按**左侧**兜底，不能崩、也不能算出 NaN。
+     *
+     * 任务 90JB：入口从 90G 的右侧小条改成左边缘热区，兜底方向同步改成 LEFT，
+     * 保证面板永远不会再从右边飞出来。
+     */
     @Test
-    fun planForSidebar_withoutAnchor_defaultsToRight() {
+    fun planForSidebar_withoutAnchor_defaultsToLeft() {
         val plan = PanelFlyIn.planForSidebar(
             sidebarLeftPx = null,
             sidebarWidthPx = null,
@@ -103,7 +108,7 @@ class PanelFlyInTest {
             panelWidthPx = panelWidthPx,
             screenWidthPx = screenWidthPx
         )
-        assertEquals(PanelFlyIn.Edge.RIGHT, plan.edge)
+        assertEquals(PanelFlyIn.Edge.LEFT, plan.edge)
     }
 
     /** 传入小条真实矩形时走左/右判定。 */

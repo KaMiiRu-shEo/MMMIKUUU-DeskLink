@@ -642,30 +642,32 @@ class SidebarView(
 }
 
 /**
- * 侧边小条的“入口”：让服务/界面用一行代码就能显示它。
+ * 「边缘入口」的门面：让服务/界面用一行代码就能显示它。
  *
- * 这里不做任何窗口操作，只负责准备内容与参数，真正的 addView/removeView 全在 [OverlayHost]。
+ * 任务 90JB 起它的内容从「可见小条」换成了**左边缘的隐形热区**（[EdgeHotZoneOverlay]），
+ * 但方法名、窗口 id 与调用链全部保持不变，CoreService / MainActivity 一行都不用改。
+ *
+ * 这里不做任何窗口操作，真正的 addView/removeView 全在 [OverlayHost]。
  *
  * 注意（硬性要求 1）：调用 [show] 的地方必须处于前台
  * （前台服务上下文，或 Activity 在前台），**不要**在 BroadcastReceiver 里调。
  */
 object SidebarOverlay {
 
-    /** 侧边小条的业务 id，同时也是 §6 里 OverlayInstance 的 id。 */
+    /** 边缘入口的业务 id（仍是 "sidebar"），同时也是 §6 里 OverlayInstance 的 id。 */
     val ID: String = SidebarGeometry.INSTANCE_ID
 
     /**
-     * 显示（或重新显示）侧边小条。
+     * 显示（或重新显示）边缘入口（任务 90JB 起是隐形热区）。
      *
      * 任务 90B 起多了两道判断：
      * 1. 第一次调用时绑定状态机（**只读**）；之后「PANEL 隐藏、离开 PANEL 显示」由订阅负责；
-     * 2. 当前是 [UiMode.PANEL] 时直接保持隐藏：用户已经在主面板里了，再放一条小条没有意义。
+     * 2. 当前是 [UiMode.PANEL] 时直接保持隐藏：用户已经在主面板里了，不需要边缘入口。
      *
      * 重复调用仍是安全的：宿主对同 id 是「先隐后显」，可用于把窗口压回最上层
      * （任务 09 的 Live2D 场景，CoreService.keepSidebarOnTop 依赖这个行为）。
      *
-     * 面板显示期间调用会被忽略（面板收起后会自动把小条放回来），
-     * 否则 CoreService 的「进桌搭后把小条压回最上层」会在面板打开时把小条也拉到面板上面。
+     * 面板显示期间调用会被忽略：面板打开时热区仍然挂着（它全透明），重复 show 只会白重建一次。
      */
     fun show(context: Context) {
         val appContext = context.applicationContext
@@ -673,9 +675,9 @@ object SidebarOverlay {
         SidebarVisibilityBinding.bind(appContext)
         val mode = ModeController.get(appContext).uiMode
         if (mode == UiMode.PANEL) {
-            // 主面板是「小条要打开的地方」本身：把可能残留的窗口收掉，保持隐藏
+            // 主面板是「入口要打开的地方」本身：把可能残留的窗口收掉，保持隐藏
             OverlayHost.get(appContext).hide(ID)
-            Log.i(TAG, "当前是主面板（PANEL）：小条保持隐藏")
+            Log.i(TAG, "当前是主面板（PANEL）：边缘入口保持隐藏")
             return
         }
         showNow(appContext, "调用方 show")
@@ -684,45 +686,43 @@ object SidebarOverlay {
     /**
      * 状态机离开 PANEL 时由 [SidebarVisibilityBinding] 调用。
      *
-     * 小条已经在显示时不重复 show：重复 show 对同 id 是先隐后显，会白重建一次窗口
-     * （位置也要重新读盘）。真正需要「压到最上层」的是 CoreService.keepSidebarOnTop，
-     * 它仍直接调用 [show]，行为不变。
+     * 入口已经在显示时不重复 show：重复 show 对同 id 是先隐后显，会白重建一次窗口。
+     * 真正需要「压到最上层」的是 CoreService.keepSidebarOnTop，它仍直接调用 [show]，行为不变。
      */
     internal fun showFromMode(appContext: Context, mode: UiMode) {
         if (OverlayHost.get(appContext).isShowing(ID)) {
-            Log.i(TAG, "离开主面板（${mode.displayName}）：小条已在显示，本次不重建")
+            Log.i(TAG, "离开主面板（${mode.displayName}）：边缘入口已在显示，本次不重建")
             return
         }
         showNow(appContext, "离开主面板（${mode.displayName}）")
     }
 
-    /** 真正的建窗入口；只有 [show] 与 [showFromMode] 能到这里。 */
+    /**
+     * 真正的建窗入口；只有 [show] 与 [showFromMode] 能到这里。
+     *
+     * 任务 90JB：可见小条已取消，生产路径改成**左边缘的隐形热区**（[EdgeHotZoneOverlay]）。
+     * [SidebarView] 类与它的单测原样保留（不再被生产路径使用），
+     * 这样既能满足「屏幕上看不到任何悬浮条」，又不用大删代码引发测试返工。
+     *
+     * 方法名与调用链（[show] / [showFromMode] / [onMainPanelVisible] / [onMainPanelHidden]）
+     * 全部保持不变：CoreService 与 MainActivity 一行都不用改。
+     */
     private fun showNow(appContext: Context, reason: String) {
         if (FloatingPanelOverlay.isShowing(appContext)) {
-            Log.i(TAG, "悬浮控制面板正在显示：本次不显示小条（收起面板时会自动恢复）")
+            Log.i(TAG, "悬浮控制面板正在显示：本次不显示边缘入口（收起面板时会自动恢复）")
             return
         }
-        val host = OverlayHost.get(appContext)
-        val store = SettingsStore.get(appContext)
-        // 点小条 / 拖出小条 → 弹面板；面板收起时 FloatingPanelOverlay.hide 会再调回本方法恢复小条。
-        // 两条入口都走同一个 show，只是 reason 不同，便于在 logcat 里区分（任务 90G）。
-        val content = SidebarView(
-            appContext = appContext,
-            settingsStore = store,
-            onTap = { FloatingPanelOverlay.show(appContext, "点侧边小条") },
-            onPullOut = { FloatingPanelOverlay.show(appContext, "从侧边小条拖出") }
-        )
-        host.show(ID, content, content.windowParams())
-        Log.i(TAG, "请求显示侧边小条：id=$ID（$reason）")
+        // 窗口 id 仍是 ID（"sidebar"），但内容换成全透明热区；SidebarView 不再进入生产路径
+        EdgeHotZoneOverlay.show(appContext, reason)
     }
 
-    /** 隐藏侧边小条（服务停止、进主面板、或需要临时收起时调用）。 */
+    /** 隐藏边缘入口（服务停止、进主面板、或需要临时收起时调用）。 */
     fun hide(context: Context) {
         OverlayHost.get(context.applicationContext).hide(ID)
-        Log.i(TAG, "请求隐藏侧边小条：id=$ID")
+        Log.i(TAG, "请求隐藏边缘入口（隐形热区）：id=$ID")
     }
 
-    /** 侧边小条当前是否挂着窗口。 */
+    /** 边缘入口当前是否挂着窗口。 */
     fun isShowing(context: Context): Boolean {
         return OverlayHost.get(context.applicationContext).isShowing(ID)
     }
@@ -731,12 +731,12 @@ object SidebarOverlay {
      * 主面板回到前台（任务 90C 追加，2026-11-19）。
      *
      * 90B 的显隐只看 `UiMode`：PANEL 隐藏、DESK/DESKTOP 显示。但主面板被 Home / 其他 App 顶走时
-     * `UiMode` 仍然是 PANEL，小条就会一直隐藏——用户点完主面板的「桌面模式」还没切过去、
-     * 或直接按 Home 离开时，就再也找不到小条入口。
+     * `UiMode` 仍然是 PANEL，入口就会一直隐藏——用户点完主面板的「桌面模式」还没切过去、
+     * 或直接按 Home 离开时，就再也找不到边缘入口。
      *
      * 现在补一条「主面板可见性」信号：
      * - 主面板可见：按原规则（PANEL 隐藏，DESK/DESKTOP 保持显示）；
-     * - 主面板不可见（[onMainPanelHidden]）：无论 UiMode 是什么，都把入口小条放回来。
+     * - 主面板不可见（[onMainPanelHidden]）：无论 UiMode 是什么，都把边缘入口放回来。
      *
      * 这条信号只影响「入口在不在」，不改 UiMode，也不改冻结。
      */
@@ -746,29 +746,29 @@ object SidebarOverlay {
         if (mode == UiMode.PANEL) {
             hide(appContext)
         } else {
-            // 用 showFromMode：已在显示就跳过，避免主面板每次 onStart 都白重建一次小条
+            // 用 showFromMode：已在显示就跳过，避免主面板每次 onStart 都白重建一次入口
             showFromMode(appContext, mode)
         }
     }
 
     /**
-     * 主面板离开前台（任务 90C 追加，2026-11-19）：把入口小条放回来。
+     * 主面板离开前台（任务 90C 追加，2026-11-19）：把边缘入口放回来。
      *
      * 直接走 [showNow]（绕过 [show] 的 PANEL 守卫）：主面板已经看不见了，
      * 即使状态机还停在 PANEL，用户也需要一个能重新打开面板的入口。
-     * 悬浮面板正在显示时不抢（收起面板时它会自己把小条放回来）。
+     * 悬浮面板正在显示时不抢（面板打开期间热区本来就还挂着）。
      */
     fun onMainPanelHidden(context: Context) {
         val appContext = context.applicationContext
         if (FloatingPanelOverlay.isShowing(appContext)) {
-            Log.i(TAG, "主面板不可见：悬浮面板正在显示，本次不恢复小条")
+            Log.i(TAG, "主面板不可见：悬浮面板正在显示，本次不恢复边缘入口")
             return
         }
         if (isShowing(appContext)) {
-            Log.i(TAG, "主面板不可见：小条已在显示，本次不重建")
+            Log.i(TAG, "主面板不可见：边缘入口已在显示，本次不重建")
             return
         }
-        showNow(appContext, "主面板不可见，恢复小条")
+        showNow(appContext, "主面板不可见，恢复边缘入口")
     }
 }
 
@@ -869,7 +869,7 @@ private object SidebarVisibilityBinding {
             controller = SidebarVisibilityController(host, scope).also {
                 it.bind(ModeController.get(appContext).state)
             }
-            Log.i(TAG, "小条显隐订阅已挂上：PANEL 隐藏，DESK/DESKTOP 显示")
+            Log.i(TAG, "边缘入口显隐订阅已挂上：PANEL 隐藏，DESK/DESKTOP 显示")
         }
     }
 }
