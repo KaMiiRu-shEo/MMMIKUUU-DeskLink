@@ -506,11 +506,48 @@ class CoreService : Service() {
         val reduceMotion = settingsStore.settings.value.appearance.reduceMotion
         val targetPackage = resolveTransitionTarget(transition.target)
         val controller = ModeController.get(this)
+
+        // 2026-11-24 拍板 A：转场期间临时关掉系统窗口动画（「关闭/打开应用」与转屏动画都在
+        // WindowManager 的转场层，层级高于悬浮窗，不关就一定会从遮罩上掠过）。
+        // **必须在放行动作之前关完** —— 否则动作一起，转屏动画就来不及挡了。
+        val frameDrawn = AtomicBoolean(false)
+        val animGuardDone = AtomicBoolean(false)
+        val acked = AtomicBoolean(false)
+        val session = TransitionSession(
+            transition = transition,
+            targetPackage = targetPackage,
+            reduceMotion = reduceMotion,
+            shownAtElapsed = SystemClock.elapsedRealtime()
+        )
+        fun ackIfReady() {
+            if (!frameDrawn.get() || !animGuardDone.get()) return
+            if (!acked.compareAndSet(false, true)) return
+            Log.i(
+                TAG,
+                "遮罩首帧已绘制且系统动画已关 → 放行 ${transition.eventName}（id=${transition.id}）"
+            )
+            controller.notifyTransitionReady(transition.id, true)
+        }
+        session.animGuardJob = serviceScope.launch {
+            session.animGuard = disableSystemAnimations()
+            animGuardDone.set(true)
+            withContext(Dispatchers.Main.immediate) { ackIfReady() }
+        }
+        // 兜底：最多等 ANIM_GUARD_TIMEOUT_MS，不能因为 root 卡住就把状态机拖死
+        serviceScope.launch {
+            delay(ANIM_GUARD_TIMEOUT_MS)
+            if (animGuardDone.compareAndSet(false, true)) {
+                Log.w(TAG, "等系统动画关闭超过 ${ANIM_GUARD_TIMEOUT_MS}ms，先放行动作（动画可能仍会掠过遮罩）")
+                withContext(Dispatchers.Main.immediate) { ackIfReady() }
+            }
+        }
+
         val shown = try {
             // 任务 90IA：目标模式显式传进去（标题按它选），遮罩内部不再反查状态机
             ModeTransitionOverlay.show(this, transition.target) {
-                // 首帧已绘制才回执；状态机收到后才执行 startActivity / goHome
-                controller.notifyTransitionReady(transition.id, true)
+                // 首帧已绘制，再等动画关完才回执；状态机收到后才执行 startActivity / goHome
+                frameDrawn.set(true)
+                ackIfReady()
             }
         } catch (e: Exception) {
             Log.e(TAG, "显示模式转场遮罩失败（改走无遮罩路径）", e)
@@ -518,16 +555,11 @@ class CoreService : Service() {
         }
         if (!shown) {
             // 没有悬浮窗权限 / addView 被拒：立即放行，不让状态机白等 500ms
+            acked.set(true)
             controller.notifyTransitionReady(transition.id, false)
             return
         }
 
-        val session = TransitionSession(
-            transition = transition,
-            targetPackage = targetPackage,
-            reduceMotion = reduceMotion,
-            shownAtElapsed = SystemClock.elapsedRealtime()
-        )
         transitionSession = session
         val fadeMs = if (reduceMotion) 0L else ModeTransitionTiming.FADE_OUT_MS
         Log.i(
@@ -541,10 +573,6 @@ class CoreService : Service() {
                 TAG,
                 "转场没有解析到目标包，本次只能等 ${ModeTransitionWaitLogic.DEADLOCK_MS}ms 死锁兜底"
             )
-        }
-        // 2026-11-24 拍板 A：转场期间临时关掉系统窗口动画，否则「关闭/打开应用」动画会从遮罩上掠过
-        session.animGuardJob = serviceScope.launch {
-            session.animGuard = disableSystemAnimations()
         }
         // 看门狗只做死锁兜底（20 秒），不参与正常判定；轮询负责「目标确认 + 动作完成」
         session.watchdog = serviceScope.launch { armDeadlockWatchdog(session) }
@@ -1410,6 +1438,9 @@ class CoreService : Service() {
 
         /** 关机过渡页淡出结束后再多等的余量（毫秒），确保窗口真的消失再开始冻结。 */
         private const val SHUTDOWN_TRANSITION_MARGIN_MS: Long = 80L
+
+        /** 等「系统窗口动画关闭」的最长时间（毫秒）：root 卡住也不能把状态机拖死。 */
+        private const val ANIM_GUARD_TIMEOUT_MS: Long = 2_500L
 
         /**
          * 进桌搭模式后等多久再重排小条（毫秒）。
