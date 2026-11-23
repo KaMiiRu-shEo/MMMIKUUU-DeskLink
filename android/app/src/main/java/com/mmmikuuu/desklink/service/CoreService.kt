@@ -898,8 +898,16 @@ class CoreService : Service() {
     // 转场期间临时关闭系统窗口动画（2026-11-24 使用者拍板 A）
     // ------------------------------------------------------------------
 
-    /** 一次「临时关动画」的原值备份（同时写进缓存文件，进程被杀也能还原）。 */
-    private class AnimationGuard(val windowScale: String, val transitionScale: String)
+    /**
+     * 一次「临时关动画 + 收起状态栏」的原值备份（同时写进缓存文件，进程被杀也能还原）。
+     *
+     * @param policyControl 原 `policy_control`（`immersive.status=*` 用来把状态栏收起来）
+     */
+    private class AnimationGuard(
+        val windowScale: String,
+        val transitionScale: String,
+        val policyControl: String
+    )
 
     /** 备份文件名（放缓存目录，不改 DataStore、不升 schema）。 */
     private val animBackupFile: File by lazy { File(cacheDir, "transition_anim_backup.txt") }
@@ -924,59 +932,73 @@ class CoreService : Service() {
             RootShell.execBatch(
                 listOf(
                     "settings get global window_animation_scale",
-                    "settings get global transition_animation_scale"
+                    "settings get global transition_animation_scale",
+                    "settings get global policy_control"
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "读取系统动画缩放失败，本次不关动画（遮罩仍会显示）：${e.message}")
+            Log.w(TAG, "读取系统动画/状态栏设置失败，本次不做守卫（遮罩仍会显示）：${e.message}")
             return null
         }
         val windowScale = normalizeAnimValue(reads.getOrNull(0)?.stdout)
         val transitionScale = normalizeAnimValue(reads.getOrNull(1)?.stdout)
-        writeAnimationBackup(windowScale, transitionScale)
+        val policyControl = normalizePolicyValue(reads.getOrNull(2)?.stdout)
+        writeAnimationBackup(windowScale, transitionScale, policyControl)
         val applied = try {
             RootShell.execBatch(
                 listOf(
                     "settings put global window_animation_scale 0",
-                    "settings put global transition_animation_scale 0"
+                    "settings put global transition_animation_scale 0",
+                    // 2026-11-24 使用者要求：遮罩显示时把状态栏也收起来。
+                    // 悬浮窗盖不住状态栏（那是系统窗口），只能用 immersive 策略。
+                    "settings put global policy_control immersive.status=*"
                 )
             ).all { it.success }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "关闭系统窗口动画失败（继续走原流程）：${e.message}")
+            Log.w(TAG, "关闭系统窗口动画/收起状态栏失败（继续走原流程）：${e.message}")
             false
         }
         if (!applied) {
-            Log.w(TAG, "系统窗口动画没关成功；这次的切换动画可能仍会从遮罩上掠过")
+            Log.w(TAG, "系统动画/状态栏守卫没全部生效；切换动画或状态栏可能仍会露在遮罩上")
         } else {
-            Log.i(TAG, "已临时关闭系统窗口动画（原值 window=$windowScale，transition=$transitionScale），收遮罩后立刻还原")
+            Log.i(
+                TAG,
+                "已临时关闭系统窗口动画并收起状态栏（原值 window=$windowScale，transition=$transitionScale，" +
+                    "policy_control=$policyControl），收遮罩后立刻还原"
+            )
         }
-        return AnimationGuard(windowScale, transitionScale)
+        return AnimationGuard(windowScale, transitionScale, policyControl)
     }
 
     /** 把原值还回去（成功后会删掉备份文件）。 */
     private suspend fun restoreSystemAnimations(guard: AnimationGuard, reason: String) {
         val commands = listOf(
             "window_animation_scale" to guard.windowScale,
-            "transition_animation_scale" to guard.transitionScale
+            "transition_animation_scale" to guard.transitionScale,
+            "policy_control" to guard.policyControl
         ).map { (key, value) ->
             if (value == "null") "settings delete global $key" else "settings put global $key $value"
         }
         try {
             val results = RootShell.execBatch(commands)
             if (results.all { it.success }) {
-                Log.i(TAG, "系统窗口动画已还原（$reason）：window=${guard.windowScale}，transition=${guard.transitionScale}")
+                Log.i(
+                    TAG,
+                    "系统动画与状态栏已还原（$reason）：window=${guard.windowScale}，" +
+                        "transition=${guard.transitionScale}，policy_control=${guard.policyControl}"
+                )
                 deleteAnimationBackup()
             } else {
-                Log.w(TAG, "系统窗口动画还原失败（备份文件保留，下次服务启动会再试一次）")
+                Log.w(TAG, "系统动画/状态栏还原失败（备份文件保留，下次服务启动会再试一次）")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "系统窗口动画还原异常（备份文件保留）：${e.message}")
+            Log.w(TAG, "系统动画/状态栏还原异常（备份文件保留）：${e.message}")
         }
     }
 
@@ -993,13 +1015,19 @@ class CoreService : Service() {
             deleteAnimationBackup()
             return
         }
-        if (parts.size != 2) {
+        if (parts.size < 2 || parts.size > 3) {
             Log.w(TAG, "动画备份格式不对，删除：$parts")
             deleteAnimationBackup()
             return
         }
-        Log.w(TAG, "发现上次转场留下的动画备份（进程可能被杀过），先还原：window=${parts[0]}，transition=${parts[1]}")
-        restoreSystemAnimations(AnimationGuard(parts[0], parts[1]), "上次异常退出后的补偿")
+        // 旧版备份只有两段（没有 policy_control），按 null 处理
+        val policy = if (parts.size == 3) parts[2] else "null"
+        Log.w(
+            TAG,
+            "发现上次转场留下的备份（进程可能被杀过），先还原：window=${parts[0]}，" +
+                "transition=${parts[1]}，policy_control=$policy"
+        )
+        restoreSystemAnimations(AnimationGuard(parts[0], parts[1], policy), "上次异常退出后的补偿")
     }
 
     /** `settings get` 的原始输出 → 可安全拼进命令的值（默认 null = 删除该键）。 */
@@ -1008,12 +1036,22 @@ class CoreService : Service() {
         return if (animValueRegex.matches(value)) value else "null"
     }
 
-    private fun writeAnimationBackup(windowScale: String, transitionScale: String) {
+    private fun writeAnimationBackup(windowScale: String, transitionScale: String, policyControl: String) {
         try {
-            animBackupFile.writeText("$windowScale|$transitionScale")
+            animBackupFile.writeText("$windowScale|$transitionScale|$policyControl")
         } catch (e: Exception) {
             Log.w(TAG, "写动画备份失败（崩溃时就无法自动还原）：${e.message}")
         }
+    }
+
+    /**
+     * `policy_control` 的合法值：`null`，或形如 `immersive.status=*` / `immersive.full=apps` 的表达式
+     * （多段用冒号分隔）。只允许这些字符，避免把任意文本拼进 shell。
+     */
+    private fun normalizePolicyValue(raw: String?): String {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty() || value == "null") return "null"
+        return if (POLICY_VALUE_REGEX.matches(value)) value else "null"
     }
 
     private fun deleteAnimationBackup() {
@@ -1439,8 +1477,11 @@ class CoreService : Service() {
         /** 关机过渡页淡出结束后再多等的余量（毫秒），确保窗口真的消失再开始冻结。 */
         private const val SHUTDOWN_TRANSITION_MARGIN_MS: Long = 80L
 
-        /** 等「系统窗口动画关闭」的最长时间（毫秒）：root 卡住也不能把状态机拖死。 */
+        /** 等「系统窗口动画关闭 + 状态栏收起」的最长时间（毫秒）：root 卡住也不能把状态机拖死。 */
         private const val ANIM_GUARD_TIMEOUT_MS: Long = 2_500L
+
+        /** `policy_control` 只允许这些字符（immersive.status=*:immersive.navigation=* 之类）。 */
+        private val POLICY_VALUE_REGEX = Regex("""[A-Za-z0-9_.*:=,-]+""")
 
         /**
          * 进桌搭模式后等多久再重排小条（毫秒）。
