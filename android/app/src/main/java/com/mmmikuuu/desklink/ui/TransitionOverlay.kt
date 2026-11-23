@@ -1153,6 +1153,33 @@ object ModeTransitionTiming {
     }
 
     /**
+     * 从同一份 `dumpsys window windows` 里解析**此刻真正压在最上面的那个应用窗口**是谁（任务 90JD 第二轮）。
+     *
+     * 为什么需要它：`dumpsys activity activities` 的 `mResumedActivity` 会比屏幕**早**一步变成目标应用，
+     * 2026-11-23 真机就撞到过「日志说时钟已在前台且 HAS_DRAWN，但遮罩淡出的那 200ms 里屏幕上还是系统桌面」——
+     * 于是一个「绿屏」变成了用户眼里的「先回桌面、再闪出时钟」。
+     *
+     * 窗口列表是**按 z 序从高到低**排的；我们要跳过：
+     * - 我们自己的悬浮窗（遮罩 / 热区 / 面板，包名 = [ownPackage]）；
+     * - 没有包名的系统窗口（`MiuiShellDropTarget`、`DockAssistantView` 这类）。
+     * 剩下的第一个就是「最上面的应用窗口」。
+     *
+     * @return 最上层应用窗口的包名；解析不出来返回 null
+     */
+    fun parseTopAppPackage(dump: String, ownPackage: String): String? {
+        if (dump.isBlank()) return null
+        for (raw in dump.lines()) {
+            val line = raw.trim()
+            if (!line.startsWith("Window #")) continue
+            val match = COMPONENT_REGEX.find(line) ?: continue
+            val pkg = match.groupValues[1]
+            if (pkg == ownPackage) continue
+            return pkg
+        }
+        return null
+    }
+
+    /**
      * 解析 `pidof <pkg>` 的结果：目标进程还在不在（任务 90JD 兜底①）。
      *
      * 三条口径，绝不含糊：
@@ -1343,7 +1370,8 @@ object ModeTransitionWaitLogic {
  *    淡入会让动作开始时遮罩还是半透明，正好把要盖住的那一下硬切漏出来；
  *    背景图也是解码完直接换上，不播任何入场动画；
  * 2. **收起仍然 200ms 淡出**（reduceMotion 时直接移除，一次都不调动画器）；
- * 3. 从出现到移除仍由 CoreService 的 1450ms（1250 轮询 + 200 淡出 + 50 余量）兜底。
+ * 3. 收起时机（2026-11-23 真机反馈后）= **动作完成 + 目标确认**，不设固定上限，
+ *    只有兜底三条（进程消失 / 服务停止或用户再次触发 / 20 秒）能让它提前收。
  *
  * 线程约定：所有方法都必须在主线程调用；[show] 里还会再检查一次，不在主线程直接返回 false。
  */

@@ -663,7 +663,7 @@ class CoreService : Service() {
     /**
      * **段二**的轮询（任务 90JD）：不设固定上限，只在三种情况下收。
      *
-     * 1. 目标应用**画出首帧**（`dumpsys window windows` 里它的窗口 `mDrawState=HAS_DRAWN`）
+     * 1. 目标应用**画出首帧**（`mDrawState=HAS_DRAWN`）**且此刻最上层应用窗口就是它**
      *    → 200ms 淡出（reduceMotion 直接移除）；
      * 2. 兜底①：目标进程**曾经活着、现在查不到** → 立即收；
      * 3. 兜底③：超过 20 秒（[ModeTransitionWaitLogic.DEADLOCK_MS]）→ 立即收。
@@ -686,23 +686,27 @@ class CoreService : Service() {
             if (probe.processAlive == true) session.processSeen.set(true)
 
             if (probe.foreground == target) {
-                val frameStarted = SystemClock.elapsedRealtime()
-                val frameDrawn = probeTargetFirstFrame(target)
-                val frameMs = SystemClock.elapsedRealtime() - frameStarted
-                if (frameDrawn && session.firstFrameSeen.compareAndSet(false, true)) {
+                val windowStarted = SystemClock.elapsedRealtime()
+                val window = probeTargetWindow(target)
+                val windowMs = SystemClock.elapsedRealtime() - windowStarted
+                // 2026-11-23 真机反馈：mResumedActivity 会比屏幕早一步变成目标应用，
+                // 所以「确认」必须同时满足「画完首帧」+「此刻最上层应用窗口就是它」。
+                val confirmed = window.targetDrawn && window.topApp == target
+                if (confirmed && session.firstFrameSeen.compareAndSet(false, true)) {
                     session.targetSeen.set(true)
                     Log.i(
                         TAG,
-                        "转场首帧确认：$target 窗口 HAS_DRAWN（第 $attempts 次探测，用时 ${frameMs}ms，" +
-                            "遮罩已显示 ${SystemClock.elapsedRealtime() - session.shownAtElapsed}ms）→ " +
+                        "转场首帧确认：$target 窗口 HAS_DRAWN 且在最上层（第 $attempts 次探测，" +
+                            "用时 ${windowMs}ms，遮罩已显示 ${SystemClock.elapsedRealtime() - session.shownAtElapsed}ms）→ " +
                             "等动作完成后再淡出"
                     )
                 }
                 Log.i(
                     TAG,
                     "转场前台命中 #$attempts：$target 已到前台；首帧探测=" +
-                        (if (frameDrawn) "HAS_DRAWN（已画出）" else "还没画完") +
-                        "（用时 ${frameMs}ms，动作已完成=${session.actionFinished.get()}，" +
+                        (if (window.targetDrawn) "HAS_DRAWN（已画出）" else "还没画完") +
+                        "，最上层应用=${window.topApp ?: "未识别"}（用时 ${windowMs}ms，" +
+                        "动作已完成=${session.actionFinished.get()}，" +
                         "遮罩已显示 ${SystemClock.elapsedRealtime() - session.shownAtElapsed}ms）"
                 )
             } else {
@@ -845,21 +849,34 @@ class CoreService : Service() {
         return TransitionProbe(foreground, processAlive)
     }
 
-    /** 读目标应用窗口是否已经画出首帧：`mHasSurface=true` 且 `mDrawState=HAS_DRAWN`。 */
-    private suspend fun probeTargetFirstFrame(target: String): Boolean {
+    /** 一次窗口探测的结果：目标是否画出首帧 + 此刻最上层的应用窗口是谁。 */
+    private data class WindowProbe(val targetDrawn: Boolean, val topApp: String?)
+
+    /**
+     * 一次 `dumpsys window windows` 同时判断两件事（任务 90JD 第二轮）：
+     *
+     * 1. 目标应用的窗口有没有画出首帧（`mHasSurface=true` 且 `mDrawState=HAS_DRAWN`）；
+     * 2. **此刻真正压在最上面**的应用窗口是不是目标。
+     *
+     * 第 2 条是这一轮真机反馈补的：`mResumedActivity` 会比屏幕早一步变成目标应用，
+     * 只看它会出现「日志说时钟已在前台，屏幕上却还是桌面」的假命中。
+     */
+    private suspend fun probeTargetWindow(target: String): WindowProbe {
         val result = try {
             RootShell.exec("dumpsys window windows | grep -E 'Window #|mDrawState=|mHasSurface='")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "段二转场首帧探测异常：${e.message}")
-            return false
+            Log.w(TAG, "转场窗口探测异常：${e.message}")
+            return WindowProbe(false, null)
         }
         if (!result.success) {
-            Log.w(TAG, "段二转场首帧探测命令失败：exit=${result.exit}（本轮按「还没画完」处理）")
-            return false
+            Log.w(TAG, "转场窗口探测命令失败：exit=${result.exit}（本轮按「还没画完」处理）")
+            return WindowProbe(false, null)
         }
-        return ModeTransitionTiming.parseWindowFirstFrame(result.stdout, target) == true
+        val drawn = ModeTransitionTiming.parseWindowFirstFrame(result.stdout, target) == true
+        val topApp = ModeTransitionTiming.parseTopAppPackage(result.stdout, packageName)
+        return WindowProbe(drawn, topApp)
     }
 
     /**

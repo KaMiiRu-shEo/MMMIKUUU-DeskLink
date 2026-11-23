@@ -376,6 +376,52 @@ class ModeTransitionWaitLogicTest {
         assertNull("空输出不许崩", ModeTransitionTiming.parseWindowFirstFrame("", target))
     }
 
+    /**
+     * 最上层应用窗口解析（2026-11-23 真机反馈补的）：跳过我们自己的悬浮窗与没有包名的系统窗口。
+     *
+     * 真机撞到的问题：`mResumedActivity` 已经说是时钟，但屏幕上还是桌面，
+     * 遮罩按「已确认」收掉，淡出的 200ms 里用户看到了桌面。
+     */
+    @Test
+    fun topAppPackageSkipsOwnOverlayAndSystemWindows() {
+        val dump = """
+              Window #0 Window{57c6028 u0 MiuiShellDropTarget}:
+                mHasSurface=true isReadyForDisplay()=true
+              Window #1 Window{d0d6fae u0 DockAssistantView}:
+                mHasSurface=false isReadyForDisplay()=false
+              Window #16 Window{aaa1111 u0 com.mmmikuuu.desklink/ModeTransitionWindow}:
+                mHasSurface=true isReadyForDisplay()=true
+              Window #15 Window{aaf8afd u0 cn.youxiao.flitik/cn.youxiao.flitik.MainActivity}:
+                mHasSurface=true isReadyForDisplay()=true
+              Window #14 Window{439b3d7 u0 com.miui.home/com.miui.home.launcher.Launcher}:
+                mHasSurface=true isReadyForDisplay()=true
+        """.trimIndent()
+        assertEquals(
+            "最上层应用窗口是时钟（自己的遮罩要被跳过）",
+            target,
+            ModeTransitionTiming.parseTopAppPackage(dump, "com.mmmikuuu.desklink")
+        )
+
+        val launcherOnTop = """
+              Window #16 Window{aaa1111 u0 com.mmmikuuu.desklink/ModeTransitionWindow}:
+                mHasSurface=true
+              Window #14 Window{439b3d7 u0 com.miui.home/com.miui.home.launcher.Launcher}:
+                mHasSurface=true
+        """.trimIndent()
+        assertEquals(
+            "时钟还没到最上层：此时不许判「已确认」",
+            other,
+            ModeTransitionTiming.parseTopAppPackage(launcherOnTop, "com.mmmikuuu.desklink")
+        )
+        assertNull("全是系统窗口/自己的窗口：解析不出目标", ModeTransitionTiming.parseTopAppPackage(
+            """
+              Window #0 Window{57c6028 u0 MiuiShellDropTarget}:
+                mHasSurface=true
+            """.trimIndent(),
+            "com.mmmikuuu.desklink"
+        ))
+    }
+
     @Test
     fun pidofParserDistinguishesGoneFromUnknown() {
         assertEquals(true, ModeTransitionTiming.parsePidAlive("15757", exit = 0, timedOut = false, skipped = false))
