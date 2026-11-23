@@ -1174,10 +1174,28 @@ object ModeTransitionTiming {
             val match = COMPONENT_REGEX.find(line) ?: continue
             val pkg = match.groupValues[1]
             if (pkg == ownPackage) continue
+            if (pkg in SYSTEM_UI_PACKAGES) continue
             return pkg
         }
         return null
     }
+
+    /**
+     * 判断「最上层应用」时要忽略的系统界面包名。
+     *
+     * 真机 2026-11-24 实测：进桌搭时弹出了 MIUI 的权限弹窗（`com.miui.securitycenter`），
+     * 它压在最上面，于是「目标是不是最上层」永远不成立 —— 遮罩只能靠宽限收。
+     * 这类窗口压在目标上面并不代表「目标还没到前台」，判定时要跳过。
+     */
+    private val SYSTEM_UI_PACKAGES: Set<String> = setOf(
+        "com.miui.securitycenter",
+        "com.lbe.security.miui",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.android.packageinstaller",
+        "com.android.systemui",
+        "android"
+    )
 
     /**
      * 解析 `pidof <pkg>` 的结果：目标进程还在不在（任务 90JD 兜底①）。
@@ -1440,17 +1458,7 @@ object ModeTransitionOverlay {
         )
         content = newContent
         val ok = try {
-            OverlayHost.get(app).show(
-                ID,
-                newContent,
-                WindowParams(
-                    // -1 = MATCH_PARENT：让窗口跟着屏幕走，转屏时也不用重新算像素
-                    widthPx = ViewGroup.LayoutParams.MATCH_PARENT,
-                    heightPx = ViewGroup.LayoutParams.MATCH_PARENT,
-                    // 遮罩期间吞掉触摸：避免用户点到被盖住的旧界面，造成误触
-                    touchable = true
-                )
-            )
+            OverlayHost.get(app).show(ID, newContent, windowParams())
             OverlayHost.get(app).isShowing(ID)
         } catch (e: Exception) {
             Log.e(TAG, "模式转场遮罩挂窗口抛异常", e)
@@ -1463,6 +1471,50 @@ object ModeTransitionOverlay {
         }
         Log.i(TAG, "模式转场遮罩已加窗口：令牌底色 + 标题 + 背景图（异步）、吞触摸；等首帧确认后再切应用")
         return true
+    }
+
+    /** 遮罩窗口参数：全屏、吞触摸（90I 口径，本卡未改）。 */
+    private fun windowParams(): WindowParams = WindowParams(
+        // -1 = MATCH_PARENT：让窗口跟着屏幕走，转屏时也不用重新算像素
+        widthPx = ViewGroup.LayoutParams.MATCH_PARENT,
+        heightPx = ViewGroup.LayoutParams.MATCH_PARENT,
+        // 遮罩期间吞掉触摸：避免用户点到被盖住的旧界面，造成误触
+        touchable = true
+    )
+
+    /**
+     * 把已经在显示的遮罩**重新压到最上层**（2026-11-24 使用者拍板）。
+     *
+     * 为什么需要：Live2D 桌宠（`com.pavastudio…floatingviewer`）自己也是
+     * `TYPE_APPLICATION_OVERLAY`，它在桌搭启动后添加，层级就压在我们的遮罩上面
+     * （真机逐帧 `docs/截图/90jd/g3.png` 里角色直接挡到了标题）。系统没有公开的「置顶」API，
+     * 只能按同一个 id 再 show 一次 —— 宿主的语义是「先隐后显」，等于把窗口重新加到最上面。
+     *
+     * 代价：会有一次极短的重建闪烁；所以调用方（CoreService）只在「检测到别的应用窗口
+     * 压在最上层」且**每个包只做一次**时调用。
+     *
+     * @return true = 已经重新挂上
+     */
+    fun raise(context: Context): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.w(TAG, "必须主线程才能把遮罩抬到最上层，本次忽略")
+            return false
+        }
+        val app = context.applicationContext
+        val current = content
+        if (current == null) {
+            Log.i(TAG, "遮罩抬层请求忽略：当前没有遮罩")
+            return false
+        }
+        appContext = app
+        return try {
+            OverlayHost.get(app).show(ID, current, windowParams())
+            Log.i(TAG, "遮罩已重新压到最上层（被后来的悬浮窗盖住过）")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "遮罩抬层失败（保持原样，不影响收尾判定）", e)
+            false
+        }
     }
 
     /**

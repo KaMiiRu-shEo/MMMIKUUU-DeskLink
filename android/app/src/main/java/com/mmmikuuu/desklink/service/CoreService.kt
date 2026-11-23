@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -236,7 +237,18 @@ class CoreService : Service() {
             }
         }
 
-        // ⑤ 保活心跳
+        // ⑤ 上次若死在转场中途，动画缩放可能停在 0 —— 这里负责还原（拍板 A 的安全网）
+        serviceScope.launch {
+            try {
+                restorePendingAnimationBackup()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "还原上次残留的动画缩放失败：${e.message}")
+            }
+        }
+
+        // ⑥ 保活心跳
         startKeepAliveHeartbeat()
     }
 
@@ -530,6 +542,10 @@ class CoreService : Service() {
                 "转场没有解析到目标包，本次只能等 ${ModeTransitionWaitLogic.DEADLOCK_MS}ms 死锁兜底"
             )
         }
+        // 2026-11-24 拍板 A：转场期间临时关掉系统窗口动画，否则「关闭/打开应用」动画会从遮罩上掠过
+        session.animGuardJob = serviceScope.launch {
+            session.animGuard = disableSystemAnimations()
+        }
         // 看门狗只做死锁兜底（20 秒），不参与正常判定；轮询负责「目标确认 + 动作完成」
         session.watchdog = serviceScope.launch { armDeadlockWatchdog(session) }
         session.poller = serviceScope.launch {
@@ -709,6 +725,7 @@ class CoreService : Service() {
                         "动作已完成=${session.actionFinished.get()}，" +
                         "遮罩已显示 ${SystemClock.elapsedRealtime() - session.shownAtElapsed}ms）"
                 )
+                raiseMaskIfCoveredByDeskApp(session, window.topApp, target)
             } else {
                 Log.i(
                     TAG,
@@ -849,6 +866,153 @@ class CoreService : Service() {
         return TransitionProbe(foreground, processAlive)
     }
 
+    // ------------------------------------------------------------------
+    // 转场期间临时关闭系统窗口动画（2026-11-24 使用者拍板 A）
+    // ------------------------------------------------------------------
+
+    /** 一次「临时关动画」的原值备份（同时写进缓存文件，进程被杀也能还原）。 */
+    private class AnimationGuard(val windowScale: String, val transitionScale: String)
+
+    /** 备份文件名（放缓存目录，不改 DataStore、不升 schema）。 */
+    private val animBackupFile: File by lazy { File(cacheDir, "transition_anim_backup.txt") }
+
+    /** `settings get` 的返回值只可能是数字或 null；别的值一律不拼进命令。 */
+    private val animValueRegex = Regex("""^[0-9]+(\.[0-9]+)?$""")
+
+    /**
+     * 遮罩出现时临时把 `window_animation_scale` / `transition_animation_scale` 置 0。
+     *
+     * 为什么必须这么做：系统的「关闭应用 / 打开应用」动画画在 WindowManager 的转场层，
+     * 层级比 `TYPE_APPLICATION_OVERLAY` 高 —— 遮罩盖得住应用内容，盖不住这两段动画，
+     * 用户看到的就是「遮罩→桌面→遮罩→时钟」。
+     *
+     * 安全措施：开动之前先把原值写进缓存文件；服务每次启动都会先检查这个文件并还原，
+     * 所以即使进程被杀，下次服务起来（含开机自启）也会把动画恢复。
+     */
+    private suspend fun disableSystemAnimations(): AnimationGuard? {
+        // 先清理上一轮可能残留的（崩溃/被杀）
+        restorePendingAnimationBackup()
+        val reads = try {
+            RootShell.execBatch(
+                listOf(
+                    "settings get global window_animation_scale",
+                    "settings get global transition_animation_scale"
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "读取系统动画缩放失败，本次不关动画（遮罩仍会显示）：${e.message}")
+            return null
+        }
+        val windowScale = normalizeAnimValue(reads.getOrNull(0)?.stdout)
+        val transitionScale = normalizeAnimValue(reads.getOrNull(1)?.stdout)
+        writeAnimationBackup(windowScale, transitionScale)
+        val applied = try {
+            RootShell.execBatch(
+                listOf(
+                    "settings put global window_animation_scale 0",
+                    "settings put global transition_animation_scale 0"
+                )
+            ).all { it.success }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "关闭系统窗口动画失败（继续走原流程）：${e.message}")
+            false
+        }
+        if (!applied) {
+            Log.w(TAG, "系统窗口动画没关成功；这次的切换动画可能仍会从遮罩上掠过")
+        } else {
+            Log.i(TAG, "已临时关闭系统窗口动画（原值 window=$windowScale，transition=$transitionScale），收遮罩后立刻还原")
+        }
+        return AnimationGuard(windowScale, transitionScale)
+    }
+
+    /** 把原值还回去（成功后会删掉备份文件）。 */
+    private suspend fun restoreSystemAnimations(guard: AnimationGuard, reason: String) {
+        val commands = listOf(
+            "window_animation_scale" to guard.windowScale,
+            "transition_animation_scale" to guard.transitionScale
+        ).map { (key, value) ->
+            if (value == "null") "settings delete global $key" else "settings put global $key $value"
+        }
+        try {
+            val results = RootShell.execBatch(commands)
+            if (results.all { it.success }) {
+                Log.i(TAG, "系统窗口动画已还原（$reason）：window=${guard.windowScale}，transition=${guard.transitionScale}")
+                deleteAnimationBackup()
+            } else {
+                Log.w(TAG, "系统窗口动画还原失败（备份文件保留，下次服务启动会再试一次）")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "系统窗口动画还原异常（备份文件保留）：${e.message}")
+        }
+    }
+
+    /**
+     * 服务启动时调用：上一轮如果死在转场中途，动画缩放会停在 0，这里负责还原。
+     */
+    private suspend fun restorePendingAnimationBackup() {
+        val file = animBackupFile
+        if (!file.exists()) return
+        val parts = try {
+            file.readText().trim().split("|")
+        } catch (e: Exception) {
+            Log.w(TAG, "读取动画备份失败，删除脏文件：${e.message}")
+            deleteAnimationBackup()
+            return
+        }
+        if (parts.size != 2) {
+            Log.w(TAG, "动画备份格式不对，删除：$parts")
+            deleteAnimationBackup()
+            return
+        }
+        Log.w(TAG, "发现上次转场留下的动画备份（进程可能被杀过），先还原：window=${parts[0]}，transition=${parts[1]}")
+        restoreSystemAnimations(AnimationGuard(parts[0], parts[1]), "上次异常退出后的补偿")
+    }
+
+    /** `settings get` 的原始输出 → 可安全拼进命令的值（默认 null = 删除该键）。 */
+    private fun normalizeAnimValue(raw: String?): String {
+        val value = raw?.trim().orEmpty()
+        return if (animValueRegex.matches(value)) value else "null"
+    }
+
+    private fun writeAnimationBackup(windowScale: String, transitionScale: String) {
+        try {
+            animBackupFile.writeText("$windowScale|$transitionScale")
+        } catch (e: Exception) {
+            Log.w(TAG, "写动画备份失败（崩溃时就无法自动还原）：${e.message}")
+        }
+    }
+
+    private fun deleteAnimationBackup() {
+        try {
+            if (animBackupFile.exists()) animBackupFile.delete()
+        } catch (e: Exception) {
+            Log.w(TAG, "删除动画备份失败：${e.message}")
+        }
+    }
+
+    /**
+     * 桌搭后台应用（Live2D 桌宠）自己的悬浮窗会压在我们的遮罩上面 —— 真机逐帧里它直接挡到了标题。
+     * 系统没有公开的置顶 API，只能按同一个 id 再 show 一次（先隐后显）；所以**每个包只做一次**，
+     * 避免反复闪。判定用当前配置里的后台应用清单，纯内存读取，不碰磁盘。
+     */
+    private fun raiseMaskIfCoveredByDeskApp(session: TransitionSession, topApp: String?, target: String) {
+        if (topApp == null || topApp == target) return
+        if (topApp == session.lastRaisedFor) return
+        val backgrounds = settingsStore.settings.value.deskSetup.backgroundApps.map { it.trim() }
+        if (topApp !in backgrounds) return
+        session.lastRaisedFor = topApp
+        Log.i(TAG, "检测到桌搭后台应用 $topApp 的悬浮窗压在遮罩上 → 把遮罩重新压到最上层（每个包只做一次）")
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            ModeTransitionOverlay.raise(this@CoreService)
+        }
+    }
+
     /** 一次窗口探测的结果：目标是否画出首帧 + 此刻最上层的应用窗口是谁。 */
     private data class WindowProbe(val targetDrawn: Boolean, val topApp: String?)
 
@@ -980,11 +1144,21 @@ class CoreService : Service() {
                         )
                     }
                     if (transitionSession === session) transitionSession = null
+                    // 遮罩已经移除，立刻把系统窗口动画还回去（无论这次是正常收还是兜底收）
+                    session.animGuardJob?.cancel()
+                    val guard = session.animGuard
+                    if (guard != null) {
+                        serviceScope.launch { restoreSystemAnimations(guard, "遮罩已移除") }
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "收起模式转场遮罩失败，强制移除", e)
                 ModeTransitionOverlay.hideNow(this@CoreService, "收起异常兜底")
                 if (transitionSession === session) transitionSession = null
+                val guard = session.animGuard
+                if (guard != null) {
+                    serviceScope.launch { restoreSystemAnimations(guard, "收起异常兜底") }
+                }
             }
         }
     }
@@ -1014,6 +1188,18 @@ class CoreService : Service() {
         /** 动作完成那一刻「遮罩已显示多少毫秒」；null = 还没完成。用于「动作完成但目标没来」的宽限判定。 */
         @Volatile
         var actionFinishedElapsed: Long? = null
+
+        /** 已经为哪个「压在遮罩上面的应用包」重新抬过一次层（每个包只做一次，避免反复闪）。 */
+        @Volatile
+        var lastRaisedFor: String? = null
+
+        /** 临时关闭系统窗口动画的守卫；null = 没动过系统设置。 */
+        @Volatile
+        var animGuard: AnimationGuard? = null
+
+        /** 关动画的协程（收遮罩时要等它跑完再还原）。 */
+        @Volatile
+        var animGuardJob: Job? = null
 
         /** 前台轮询协程。 */
         @Volatile

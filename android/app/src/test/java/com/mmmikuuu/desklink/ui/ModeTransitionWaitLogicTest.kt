@@ -420,6 +420,19 @@ class ModeTransitionWaitLogicTest {
             """.trimIndent(),
             "com.mmmikuuu.desklink"
         ))
+
+        // 2026-11-24 真机：MIUI 权限弹窗压在最上面，不能因此认为「目标没到前台」
+        val withSecurityDialog = """
+              Window #20 Window{ccc2222 u0 com.miui.securitycenter/com.miui.permcenter.permissions.PermissionsEditorActivity}:
+                mHasSurface=true
+              Window #15 Window{aaf8afd u0 cn.youxiao.flitik/cn.youxiao.flitik.MainActivity}:
+                mHasSurface=true
+        """.trimIndent()
+        assertEquals(
+            "系统权限弹窗要跳过，最上层应用仍然是时钟",
+            target,
+            ModeTransitionTiming.parseTopAppPackage(withSecurityDialog, "com.mmmikuuu.desklink")
+        )
     }
 
     @Test
