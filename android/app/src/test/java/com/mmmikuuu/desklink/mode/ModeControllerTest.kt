@@ -70,6 +70,12 @@ class ModeControllerTest {
         /** 故意要失败的包（验证「单包失败不影响其余」）。 */
         var failPackages: Set<String> = emptySet()
 
+        /** 解冻被调到时的回调：任务 90JD 用它断言「解冻阶段没有遮罩」。 */
+        var onUnsuspend: (() -> Unit)? = null
+
+        /** 启动被调到时的回调：任务 90JD 用它断言「遮罩在 startActivity 之前就铺好了」。 */
+        var onLaunch: ((String) -> Unit)? = null
+
         /** 按调用顺序记录的动作，例如 `suspend:a`、`launch:b`、`ps`。 */
         val calls = mutableListOf<String>()
 
@@ -93,6 +99,7 @@ class ModeControllerTest {
         }
 
         override suspend fun unsuspendAll(pkgs: List<String>): List<PackageResult> {
+            onUnsuspend?.invoke()
             calls += pkgs.map { "unsuspend:$it" }
             return pkgs.map { pkg ->
                 if (pkg in failPackages) {
@@ -105,6 +112,7 @@ class ModeControllerTest {
         }
 
         override suspend fun launch(pkg: String): LaunchResult {
+            onLaunch?.invoke(pkg)
             calls += "launch:$pkg"
             return if (pkg in failPackages) {
                 LaunchResult(pkg, success = false, reason = "测试：启动失败")
@@ -846,19 +854,21 @@ class ModeControllerTest {
     @Test
     fun transitionGate_ignoresSecondModeEventWhileActive() = runTest {
         val h = Harness(this)
-        h.controller.dispatch(ModeEvent.EnterDesk)
+        // 任务 90JD：EnterDesk 改成「启动前才铺」，dispatch 时不再有信号；
+        // 这条用例验的是「转场进行中再来一个模式事件」，所以用段一的 EnterDesktop 当第一个。
+        h.controller.dispatch(ModeEvent.EnterDesktop)
         val first = h.controller.transition.value
         assertNotNull(first)
 
-        h.controller.dispatch(ModeEvent.EnterDesktop)
+        h.controller.dispatch(ModeEvent.EnterDesk)
         assertEquals("第二次模式事件必须被忽略，票据不能被替换", first, h.controller.transition.value)
 
         h.controller.notifyTransitionReady(first!!.id, true)
         advanceUntilIdle()
 
-        assertEquals("只有第一次的桌搭模式生效", UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("第二次的桌面模式一步都不许走", h.actions.calls.none { it == "home" })
-        assertFalse("第二次的桌面模式不许设置手动冻结", h.arbiter.manualFreeze.value)
+        assertEquals("只有第一次的桌面模式生效", UiMode.DESKTOP, h.controller.state.value.uiMode)
+        assertTrue("第二次的桌搭模式一步都不许走", h.packages.calls.none { it.startsWith("launch:") })
+        assertFalse("第二次的桌搭模式不许清掉手动冻结标记", !h.arbiter.manualFreeze.value)
     }
 
     /** 自动冻结（WsDown）不触发转场：信号始终是 null。 */
@@ -889,6 +899,128 @@ class ModeControllerTest {
         assertTrue("回主面板仍然要先冻结桌搭应用", h.packages.suspended.containsAll(DESK_PACKAGES))
         assertTrue("回主面板不按 Home", h.actions.calls.none { it == "home" })
     }
+    // ------------------------------------------------------------------
+    // 任务 90JD：一次转场拆成两段（段一动作前铺 / 段二启动前铺）
+    // ------------------------------------------------------------------
+
+    /**
+     * 段二：EnterDesk 的遮罩信号必须出现在「解冻完成之后、启动之前」。
+     *
+     * 这是本卡最核心的顺序断言，三件事一起锁死：
+     * 1. dispatch 之后**立刻**没有遮罩信号（真正的解冻还要 1.9 秒，那时屏幕上是旧界面）；
+     * 2. 解冻被调用的那一刻，遮罩信号仍然是 null（解冻阶段不铺遮罩）；
+     * 3. 第一次 launch 被调用的那一刻，遮罩信号已经非 null（启动前铺，盖住 launcher → 时钟）。
+     */
+    @Test
+    fun segmentTwo_enterDesk_emitsAfterUnfreezeAndBeforeLaunch() = runTest {
+        val h = Harness(this)
+        // 先造成「两个桌搭包真的被冻结」的既成事实，ensureUnsuspended 才会真的执行 unsuspend
+        h.packages.suspended += DESK_PACKAGES
+        val atUnfreeze = mutableListOf<ModeTransition?>()
+        val atLaunch = mutableListOf<ModeTransition?>()
+        h.packages.onUnsuspend = { atUnfreeze += h.controller.transition.value }
+        h.packages.onLaunch = { atLaunch += h.controller.transition.value }
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        assertNull("段二不能在动作前就发信号（那正是 90I 盖不住的原因）", h.controller.transition.value)
+
+        advanceUntilIdle()
+
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("解冻必须真的被调用过", atUnfreeze.isNotEmpty())
+        assertTrue("解冻阶段一个遮罩信号都不许有", atUnfreeze.all { it == null })
+        assertTrue("启动必须真的被调用过", atLaunch.isNotEmpty())
+        val token = atLaunch.first()
+        assertNotNull("第一次启动之前遮罩信号必须已经发出", token)
+        assertEquals("遮罩信号对应的事件必须是 EnterDesk", "EnterDesk", token!!.eventName)
+        assertEquals("EnterDesk 走段二", ModeTransitionPhase.BEFORE_LAUNCH, token.phase)
+        assertEquals("遮罩等的目标是桌搭前台", ModeTransitionTarget.DESK_FOREGROUND, token.target)
+    }
+
+    /** 段二：解冻完成后、启动前才铺 —— 顺序上「解冻调用」必须早于「启动调用」。 */
+    @Test
+    fun segmentTwo_enterDesk_unfreezeHappensBeforeLaunch() = runTest {
+        val h = Harness(this)
+        h.packages.suspended += DESK_PACKAGES
+        h.packages.calls.clear()
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        val firstUnfreeze = h.packages.calls.indexOfFirst { it.startsWith("unsuspend:") }
+        val firstLaunch = h.packages.calls.indexOfFirst { it.startsWith("launch:") }
+        assertTrue("必须真的解冻过", firstUnfreeze >= 0)
+        assertTrue("必须真的启动过", firstLaunch >= 0)
+        assertTrue(
+            "解冻与启动的顺序不许改回（90C：先解冻、等 1s、再启动）",
+            firstUnfreeze < firstLaunch
+        )
+    }
+
+    /** 段二：配置里一个桌搭应用都没有时，不铺遮罩（否则只能靠 20 秒兜底收）。 */
+    @Test
+    fun segmentTwo_enterDesk_withoutApps_doesNotEmit() = runTest {
+        val h = Harness(this)
+        h.settings = h.settings.copy(deskSetup = DeskSetup(foregroundApp = null, backgroundApps = emptyList()))
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        assertNull("没有要启动的应用就不该有遮罩信号", h.controller.transition.value)
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+    }
+
+    /** 段一：EnterDesktop 仍然是「动作前铺」——dispatch 一返回信号就得在。 */
+    @Test
+    fun segmentOne_enterDesktop_stillEmitsBeforeAction() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+
+        val token = h.controller.transition.value
+        assertNotNull("段一必须动作前铺遮罩", token)
+        assertEquals(ModeTransitionPhase.BEFORE_ACTION, token!!.phase)
+        assertEquals(ModeTransitionTarget.LAUNCHER, token.target)
+
+        h.controller.notifyTransitionReady(token.id, true)
+        advanceUntilIdle()
+        assertNull("动作完成后信号必须归 null", h.controller.transition.value)
+    }
+
+    /** 段一：ReturnToConsole 同样保持「动作前铺」。 */
+    @Test
+    fun segmentOne_returnToConsole_stillEmitsBeforeAction() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+
+        val token = h.controller.transition.value
+        assertNotNull("段一必须动作前铺遮罩", token)
+        assertEquals(ModeTransitionPhase.BEFORE_ACTION, token!!.phase)
+        assertEquals(ModeTransitionTarget.CONSOLE, token.target)
+    }
+
+    /**
+     * 兜底②：遮罩还挂着时用户再次触发模式事件 → 必须发「请立刻收起」的请求。
+     *
+     * 事件本身仍然按 90I 的口径忽略（不连跳两下），但遮罩没有固定上限，
+     * 只忽略不通知就是死锁 —— 所以状态机必须把这条请求发出来。
+     */
+    @Test
+    fun fallbackTwo_secondModeEvent_requestsImmediateDismiss() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        assertNull(h.controller.transitionAbort.value)
+
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+
+        val abort = h.controller.transitionAbort.value
+        assertNotNull("第二次模式事件必须发出「立即收起」请求", abort)
+        assertEquals("请求里要写清是哪个事件触发的", "EnterDesktop", abort!!.eventName)
+        assertNotNull("请求里要带上当时正在等的转场编号", abort.activeId)
+
+        advanceUntilIdle()
+        assertEquals("第二次事件仍然被忽略，只有第一次的桌搭模式生效", UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("第二次的桌面模式一步都不许走", h.actions.calls.none { it == "home" })
+    }
+
     companion object {
         /** 假配置里的前台应用（翻页时钟的位置）。 */
         private const val CLOCK = "com.test.clock"

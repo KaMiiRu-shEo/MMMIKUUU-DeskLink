@@ -1099,6 +1099,208 @@ object ModeTransitionTiming {
             COMPONENT_REGEX.find(line)?.groupValues?.get(1)
         }
     }
+
+    /** 包名白名单：只允许拼进 shell 的合法包名（防命令注入）。 */
+    private val PACKAGE_NAME_REGEX = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+""")
+
+    /** 这个字符串能不能安全地拼进 root 命令（拦掉空格、分号、反引号这类东西）。 */
+    fun isSafePackageName(pkg: String): Boolean =
+        pkg.isNotBlank() && PACKAGE_NAME_REGEX.matches(pkg)
+
+    /**
+     * 从 `dumpsys window windows` 的窗口列表里判断目标应用**是否已经画出首帧**（任务 90JD）。
+     *
+     * 真机（Android 15 / HyperOS）实测的窗口块长这样：
+     * ```
+     *   Window #15 Window{aaf8afd u0 cn.youxiao.flitik/cn.youxiao.flitik.MainActivity}:
+     *     mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+     *       Surface: shown=true      mDrawState=HAS_DRAWN       mLastHidden=false
+     * ```
+     * 只有 `mHasSurface=true` **且** `mDrawState=HAS_DRAWN` 才算画完；`DRAW_PENDING` 还要等。
+     *
+     * @return true = 已画出首帧；false = 窗口在但还没画完；null = 连这个包的窗口都还没建出来
+     */
+    fun parseWindowFirstFrame(dump: String, packageName: String): Boolean? {
+        if (dump.isBlank() || packageName.isBlank()) return null
+        val marker = " " + packageName + "/"
+        var inTarget = false
+        var sawTargetWindow = false
+        var hasSurface = false
+        var drawn = false
+        var result: Boolean? = null
+
+        for (raw in dump.lines()) {
+            val line = raw.trim()
+            if (line.startsWith("Window #")) {
+                // 上一个窗口块已经结束：它是目标窗口就立刻给结论
+                if (inTarget) {
+                    result = hasSurface && drawn
+                    if (result == true) return true
+                }
+                inTarget = line.contains(marker)
+                if (inTarget) sawTargetWindow = true
+                hasSurface = false
+                drawn = false
+                continue
+            }
+            if (!inTarget) continue
+            if (line.contains("mHasSurface=")) hasSurface = line.contains("mHasSurface=true")
+            if (line.contains("mDrawState=")) drawn = line.contains("mDrawState=HAS_DRAWN")
+        }
+        if (inTarget && hasSurface && drawn) return true
+        return if (sawTargetWindow) false else null
+    }
+
+    /**
+     * 解析 `pidof <pkg>` 的结果：目标进程还在不在（任务 90JD 兜底①）。
+     *
+     * 三条口径，绝不含糊：
+     * - 超时 / 未执行 → null（查不出来，不许当成「进程没了」）；
+     * - 输出里有正整数 PID → true；
+     * - 退出码 1 → false（toybox 的 pidof 找不到进程就是 1）；
+     * - 其余（退出码 0 但没输出、别的非零码）→ null（不猜）。
+     */
+    fun parsePidAlive(raw: String, exit: Int, timedOut: Boolean, skipped: Boolean): Boolean? {
+        if (timedOut || skipped) return null
+        val first = raw.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        val pid = first?.toIntOrNull()
+        if (pid != null && pid > 0) return true
+        if (exit == 1 && first == null) return false
+        return null
+    }
+}
+
+/**
+ * 一次遮罩**为什么收起**（任务 90JD）。
+ *
+ * 中文标签直接进日志：排查时一眼能看出是「正常等到了首帧」，还是三条兜底里的哪一条。
+ */
+enum class ModeTransitionEnd(val label: String) {
+    /** 段二正常路径：目标应用首帧已确认，**且**桌搭动作（后台 + 前台置顶）已经全部完成。 */
+    FIRST_FRAME("目标应用首帧已确认、桌搭动作已完成"),
+
+    /** 段一（90I）：目标到前台就收，不看首帧（进桌面/回主面板本身就快）。 */
+    LEGACY_FOREGROUND_HIT("段一：目标已到前台（90I 口径）"),
+
+    /** 段一（90I）：1250/1450ms 轮询窗口到期。 */
+    LEGACY_POLL_EXPIRED("段一：前台轮询窗口到期（90I 预算）"),
+
+    /** 兜底①：目标应用进程曾经活着、现在查不到了。 */
+    FALLBACK_TARGET_GONE("兜底①：目标应用进程消失"),
+
+    /** 兜底②之一：用户再次触发模式事件。 */
+    FALLBACK_USER_EVENT("兜底②：用户再次触发模式事件"),
+
+    /** 兜底②之二：前台服务被停止。 */
+    FALLBACK_SERVICE_STOPPED("兜底②：前台服务停止"),
+
+    /** 兜底③：遮罩显示超过 20 秒仍未确认到目标应用首帧。 */
+    FALLBACK_DEADLOCK("兜底③：遮罩显示超过 20 秒仍未确认目标应用首帧")
+}
+
+/**
+ * 「这个会话只收一次」的闩，同时记住收起的第一个原因（任务 90JD）。
+ *
+ * 为什么不用 AtomicBoolean：轮询命中、20 秒看门狗、兜底②请求可能同时到达，
+ * 除了「只收一次」，还需要知道**是谁先到的**，日志才说得清命中了哪一条。
+ */
+class ModeTransitionEndLatch {
+
+    /** 第一个收起原因；null = 还在等。 */
+    @Volatile
+    var end: ModeTransitionEnd? = null
+        private set
+
+    /** 是否已经决定收起（任何一条原因）。 */
+    val isStopped: Boolean get() = end != null
+
+    /** 抢占「收起」这件唯一的事；返回 true 表示本次抢到，调用方可以真的去收。 */
+    fun stop(reason: ModeTransitionEnd): Boolean = synchronized(this) {
+        if (end != null) {
+            false
+        } else {
+            end = reason
+            true
+        }
+    }
+}
+
+/** 段二等首帧期间，一次判定给出的结论（任务 90JD）。 */
+enum class ModeTransitionVerdict {
+    /** 目标到前台且首帧已绘制 → 淡出收起。 */
+    FIRST_FRAME,
+
+    /** 兜底①：目标进程曾经活着，现在没了 → 立即收起。 */
+    TARGET_PROCESS_GONE,
+
+    /** 兜底③：超过 20 秒还没等到 → 立即收起。 */
+    DEADLOCK_TIMEOUT,
+
+    /** 继续等。 */
+    KEEP_WAITING
+}
+
+/**
+ * 段二（启动前铺）的**纯判定规则**（任务 90JD）。
+ *
+ * 这里没有任何 Android 类：输入是一堆探测结果，输出是「继续等 / 首帧到了 / 命中兜底」。
+ * 真机上的进程消失、20 秒超时、用户再点一次，都能在 JVM 单测里各跑一遍。
+ */
+object ModeTransitionWaitLogic {
+
+    /** 兜底③的阈值：遮罩显示超过 20 秒仍未确认首帧 → 视为异常，立即收起。 */
+    const val DEADLOCK_MS: Long = 20_000L
+
+    /**
+     * 段二的两次探测之间的间隔（毫秒）。
+     *
+     * 段二没有 1.5 秒预算，间隔只影响「首帧确认 → 收起」的反应速度；
+     * 真机一次 `dumpsys` 本身要 150–350ms，所以这里取 120ms 就够，打不满 CPU。
+     */
+    const val LAUNCH_POLL_INTERVAL_MS: Long = 120L
+
+    /**
+     * 判定一次探测的结果，**判定顺序本身就是口径**，单测逐条锁死：
+     *
+     * 1. **首帧已经确认过**（[targetFirstFrameSeen]，由调用方在「目标到前台 + 窗口 HAS_DRAWN」
+     *    那一次探测里置位）**且**桌搭动作已完成（[actionFinished]，来自状态机的「转场结束」信号）
+     *    → [ModeTransitionVerdict.FIRST_FRAME]（哪怕已经超过 20 秒也认）；
+     * 2. 目标进程「曾经活着 → 现在查不到」→ [ModeTransitionVerdict.TARGET_PROCESS_GONE]（兜底①）；
+     * 3. 已显示时间 ≥ [deadlockMs] → [ModeTransitionVerdict.DEADLOCK_TIMEOUT]（兜底③）；
+     * 4. 其余 → [ModeTransitionVerdict.KEEP_WAITING]。
+     *
+     * 为什么「动作完成」也是条件（2026-11-23 使用者拍板②）：90C 的顺序是
+     * 「起前台时钟 → 起后台 Live2D → 再把时钟置顶」，时钟首帧出现时后台还没起完。
+     * 只按首帧收，后面 Live2D 启动那一下会露出来；所以再等状态机把整段动作做完。
+     *
+     * 注意：**没有**「等够 N 秒就收」这条正常路径 —— 20 秒只用于异常兜底，日志会写明命中哪一条。
+     *
+     * @param targetFirstFrameSeen 本次遮罩期间是否**曾经**确认到目标应用画出首帧
+     * @param actionFinished 状态机是否已经发出「转场结束」（整段桌搭动作做完了）
+     * @param targetProcessSeen 本次遮罩期间是否见过目标进程活着；没见过就不判兜底①，
+     *   否则「应用本来就还没启动」会被误判成「进程消失」
+     * @param targetProcessAlive 本次探针结果：true 活着 / false 没了 / null 查不出来
+     */
+    fun decide(
+        elapsedMs: Long,
+        targetPackage: String?,
+        targetFirstFrameSeen: Boolean,
+        actionFinished: Boolean,
+        targetProcessSeen: Boolean,
+        targetProcessAlive: Boolean?,
+        deadlockMs: Long = DEADLOCK_MS
+    ): ModeTransitionVerdict {
+        if (targetPackage != null && targetFirstFrameSeen && actionFinished) {
+            return ModeTransitionVerdict.FIRST_FRAME
+        }
+        if (targetPackage != null && targetProcessSeen && targetProcessAlive == false) {
+            return ModeTransitionVerdict.TARGET_PROCESS_GONE
+        }
+        if (elapsedMs >= deadlockMs) {
+            return ModeTransitionVerdict.DEADLOCK_TIMEOUT
+        }
+        return ModeTransitionVerdict.KEEP_WAITING
+    }
 }
 
 /**
