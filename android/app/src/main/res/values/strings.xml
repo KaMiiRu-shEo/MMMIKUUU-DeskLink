@@ -189,6 +189,15 @@
     <string name="full_screen_guide_title">全屏通知未授权</string>
     <string name="full_screen_guide_text">点这里进入本应用的通知设置，把「全屏通知」打开，亮屏时才能自动弹出 DeskLink 面板。也可以改为授权「显示在其他应用上层」。</string>
 
+    <!-- 面板入口常驻通知（任务 90JC）：90JB 取消可见小条后，这是不依赖任何手势的保底入口。
+         渠道是 IMPORTANCE_LOW + setSilent(true)，所以这些文案只在通知栏里出现，不会响、不会横幅。 -->
+    <string name="panel_entry_channel_name">面板入口</string>
+    <string name="panel_entry_channel_description">常驻通知：点一下打开悬浮控制面板；低优先级，无声、不弹横幅</string>
+    <string name="panel_entry_title">DeskLink 控制面板</string>
+    <string name="panel_entry_text">点此打开控制面板</string>
+    <!-- 权限被拒时只写日志 / Debug 事件用（不弹窗打断用户） -->
+    <string name="panel_entry_permission_denied">通知权限未授予：常驻通知入口暂时不可用，左边缘热区仍可打开控制面板。</string>
+
     <!-- 悬浮窗宿主与侧边小条（任务 09） -->
     <!-- addView 失败的两类归因文案：只分「无权限」和「类型错」，不再围绕 token 排查（F-19） -->
     <string name="overlay_error_no_permission">悬浮窗添加失败（无权限）：请在系统设置里打开「显示在其他应用上层」；HyperOS 还需要打开「后台弹出界面」和「自启动」，然后重新打开本 App。</string>

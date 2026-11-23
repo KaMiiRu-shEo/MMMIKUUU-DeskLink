@@ -22,6 +22,8 @@ import com.mmmikuuu.desklink.ui.TransitionRules
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.RingLog
+import com.mmmikuuu.desklink.debug.DebugBus
+import com.mmmikuuu.desklink.debug.DebugEvent
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
@@ -107,6 +109,13 @@ class CoreService : Service() {
         PcStateProvider.setLastOnlineRecorder { at -> settingsStore.recordLastOnlineAt(at) }
         // 必须在 5 秒内进入前台，否则系统直接 ANR + 杀服务
         startForegroundCompat()
+        // 任务 90JC：常驻「面板入口」通知。它与上面那条保活通知是**两个 id**（1001 / 1004），
+        // 两条同时存在、各自取消；服务被系统回收后重建时 onCreate 会再走一遍，通知自己回来。
+        PanelNotification.show(this)
+        // 通知权限（Android 13+）：首次启动且没授权时问一次。
+        // 必须放到 IO 协程里：读 SharedPreferences 是磁盘 IO，主线程不许碰。
+        // 拒绝只写日志，服务照常跑、热区照常能开面板（见 PanelNotification.requestPermissionIfNeeded）。
+        serviceScope.launch { PanelNotification.requestPermissionIfNeeded(this@CoreService) }
         // 亮灭屏接收器**运行时注册**（任务 08 硬性要求 3：不许写进 Manifest）
         ScreenReceiver.register(this)
         attachSidebar()
@@ -115,6 +124,8 @@ class CoreService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // START_STICKY 重建时 intent 为 null，这里每次都要确保仍在前台
         startForegroundCompat()
+        // 任务 90JC：重复回调 / 系统重建时把常驻面板入口通知补回来（同 id 幂等，不会多出一条）
+        PanelNotification.show(this)
 
         // 任务 15：被系统回收后重新拉起时，intent 一定是 null。
         // 这条路径要把 WS 连接、状态机接线、配置订阅重新接好，否则会出现
@@ -127,6 +138,13 @@ class CoreService : Service() {
             // 否则会出现两套 wirePcSignals 抢同一个事件队列。
             Log.i(TAG, "重复 onStartCommand（系统重建=" + rebuiltBySystem + "）：已初始化过，不重复订阅")
             markAlive("重复 onStartCommand")
+        }
+
+        // 任务 90JC：点通知栏那条常驻通知 → 打开悬浮面板。
+        // 必须放在初始化之后：面板内容会读状态机与配置，先让核心链路接上。
+        // onStartCommand 保证在主线程执行，而 OverlayHost 加窗口也只能在主线程。
+        if (PanelNotification.isOpenPanelAction(intent)) {
+            openPanelFromNotification()
         }
         return START_STICKY
     }
@@ -264,6 +282,9 @@ class CoreService : Service() {
         }
         ModeTransitionOverlay.hideNow(this, "服务销毁")
         ScreenReceiver.unregister(this)
+        // 任务 90JC：服务不再运行 → 收起「面板入口」常驻通知。
+        // 只取消 1004，**不许**碰前台服务的 1001（那一条由 stopForeground / 服务自身生命周期处理）。
+        PanelNotification.hide(this)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -692,6 +713,33 @@ class CoreService : Service() {
                     }
                 }
             }
+    }
+
+    // ------------------------------------------------------------------
+    // 常驻面板入口通知（任务 90JC）
+    // ------------------------------------------------------------------
+
+    /**
+     * 服务收到「打开悬浮面板」动作（= 用户点了通知栏那条常驻通知）。
+     *
+     * 三条口径：
+     * 1. **同一条路径**：这里只调 [FloatingPanelOverlay.show]，与左边缘热区轻点是同一个入口，
+     *    再往下一层就是 `OverlayHost.show(面板 id, ...)`——**没有第二套窗口逻辑**；
+     * 2. **不重复打开**：面板已经在显示时由 [PanelEntryLogic.openIfNeeded] 拦掉，
+     *    连 `FloatingPanelOverlay.show` 都不会调（它内部也有一次 isShowing 短路，双保险）；
+     * 3. **不崩**：show 内部对"没有悬浮窗权限 / addView 被拒"已经全部兜住，这里不加 try-catch
+     *    只是为了不让异常被静默吞掉——真出问题要在日志里看得见。
+     */
+    private fun openPanelFromNotification() {
+        val showing = FloatingPanelOverlay.isShowing(this)
+        val decision = PanelEntryLogic.openIfNeeded(showing) {
+            FloatingPanelOverlay.show(this, "点通知栏常驻通知")
+        }
+        Log.i(
+            TAG,
+            "通知点击：${decision.label}（面板 id=${FloatingPanelOverlay.ID}，点击前面板显示=$showing）"
+        )
+        DebugBus.emit { DebugEvent.OverlayEvent(FloatingPanelOverlay.ID, "通知点击 → ${decision.label}") }
     }
 
     // ------------------------------------------------------------------

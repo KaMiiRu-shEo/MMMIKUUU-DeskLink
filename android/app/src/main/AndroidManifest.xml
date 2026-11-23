@@ -124,6 +124,22 @@
             android:exported="false" />
 
         <!--
+            任务 90JC：只用来申请 POST_NOTIFICATIONS 的**无界面** Activity。
+
+            - Service 里调不了 requestPermissions，所以必须借一个 Activity；
+            - 透明主题 + 没有布局：屏幕上只会出现系统权限框，看不到本应用的页面；
+            - exported=false：只有本应用能拉起；taskAffinity="" + excludeFromRecents：
+              不把主面板一起拉到前台，也不出现在最近任务里；
+            - 请求完（授予 / 拒绝 / 系统不给弹）立刻 finish()，不在后台留页面。
+        -->
+        <activity
+            android:name=".service.PanelNotificationPermissionActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:taskAffinity="" />
+
+        <!--
             全应用唯一的前台服务：维持与电脑的 WS 连接（任务 05）。
 
             - foregroundServiceType 必须是 dataSync，并配合上面的
