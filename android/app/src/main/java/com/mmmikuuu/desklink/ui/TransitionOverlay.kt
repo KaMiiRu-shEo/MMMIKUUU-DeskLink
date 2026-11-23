@@ -1454,7 +1454,8 @@ object ModeTransitionOverlay {
             title = title,
             backgroundUri = imageUri,
             scrimPercent = settings.appearance.scrimPercent,
-            onFirstFrame = onFirstFrame
+            onFirstFrame = onFirstFrame,
+            onOrientationReapply = { reapply(app) }
         )
         content = newContent
         val ok = try {
@@ -1481,6 +1482,24 @@ object ModeTransitionOverlay {
         // 遮罩期间吞掉触摸：避免用户点到被盖住的旧界面，造成误触
         touchable = true
     )
+
+    /**
+     * 按当前方向重建遮罩窗口（2026-11-24 真机反馈）。
+     *
+     * 真机上转屏后遮罩会停在旧方向：竖屏遮罩压在横屏画面上时两边会露出桌面。
+     * 重建一次（宿主同 id = 先隐后显）能保证窗口与内容都是新方向的。
+     */
+    private fun reapply(app: Context) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return
+        val current = content ?: return
+        if (dismissing) return
+        try {
+            OverlayHost.get(app).show(ID, current, windowParams())
+            Log.i(TAG, "遮罩已按新方向重建窗口（MATCH_PARENT，覆盖整屏）")
+        } catch (e: Exception) {
+            Log.e(TAG, "遮罩按新方向重建失败（保留原窗口）", e)
+        }
+    }
 
     /**
      * 把已经在显示的遮罩**重新压到最上层**（2026-11-24 使用者拍板）。
@@ -1614,7 +1633,9 @@ private class ModeTransitionWindow(
     private val backgroundUri: String?,
     /** 蒙层强度（%），有图时实际不会低于 35%。 */
     private val scrimPercent: Int,
-    private val onFirstFrame: () -> Unit
+    private val onFirstFrame: () -> Unit,
+    /** 转屏后按新方向重建窗口（由 [ModeTransitionOverlay] 提供，内容类不直接碰宿主）。 */
+    private val onOrientationReapply: () -> Unit
 ) : OverlayContent {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1735,8 +1756,10 @@ private class ModeTransitionWindow(
     }
 
     override fun onOrientationChanged(portrait: Boolean) {
-        // 窗口宽高是 MATCH_PARENT，转屏由 WindowManager 自动跟随，这里只记一条日志
-        Log.i(TAG, "模式转场遮罩遇到转屏（portrait=$portrait），窗口按 MATCH_PARENT 自动铺满")
+        // 2026-11-24 真机反馈：转屏后遮罩会停在旧方向（竖屏遮罩压在横屏画面上，两边露出桌面）。
+        // 光靠 MATCH_PARENT 不够 —— 这里按新方向把窗口**重建一次**。
+        Log.i(TAG, "模式转场遮罩遇到转屏（portrait=$portrait）→ 按新方向重建窗口，避免竖屏残影")
+        onOrientationReapply()
     }
 
     override fun onDestroy() {

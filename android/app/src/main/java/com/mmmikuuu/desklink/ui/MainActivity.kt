@@ -410,6 +410,14 @@ class MainActivity : ComponentActivity() {
     ) {
         modeController.dispatch(event)
         Log.i(TAG, "$why → 已投递 ${event.name}")
+        // 2026-11-24 使用者反馈：「进入桌搭没必要先进桌面」。
+        // 进桌搭时**不能**立刻 finish —— 否则本页面一关，下面就是系统桌面，屏幕上会先闪一下
+        // 桌面再被时钟替换掉。这里改成等桌搭动作（解冻 + 启动 + 置顶）跑完，由
+        // [MainPanelScreen] 里的状态观察者统一收尾；进桌面模式仍然按下即收尾。
+        if (event == ModeEvent.EnterDesk) {
+            Log.i(TAG, "进桌搭：先不收尾，等桌搭动作完成后再移除本任务（避免露出桌面）")
+            return
+        }
         finishConsole("从主面板进模式：${event.name}")
     }
 
@@ -463,10 +471,23 @@ class MainActivity : ComponentActivity() {
         // 主面板自己的两个按钮还会在 leaveConsole 里立刻收尾；两处都只调 finishConsole 一个实现。
         LaunchedEffect(modeController) {
             var previous = modeController.state.value.uiMode
+            // 2026-11-24：进桌搭时本页面要**留到桌搭动作做完**（见 leaveConsole 的说明），
+            // 否则页脚一关就露出系统桌面。这里用 busy 的 true→false 当作「动作跑完」的信号。
+            var deskActionRunning = false
             modeController.state.collect { latest ->
                 val current = latest.uiMode
-                if (shouldExitConsole(previous, current)) {
-                    finishConsole("模式 ${previous.displayName} → ${current.displayName}")
+                if (current == UiMode.DESK) {
+                    if (latest.busy) {
+                        deskActionRunning = true
+                    } else if (deskActionRunning) {
+                        deskActionRunning = false
+                        finishConsole("桌搭动作已完成（模式=${current.displayName}）")
+                    }
+                } else {
+                    deskActionRunning = false
+                    if (shouldExitConsole(previous, current)) {
+                        finishConsole("模式 ${previous.displayName} → ${current.displayName}")
+                    }
                 }
                 previous = current
             }
