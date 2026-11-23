@@ -804,8 +804,14 @@ class ModeControllerTest {
         )
         val triggered = all.filter { ModeTransitionGate.shouldTransition(it) }
         assertEquals(
-            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole 触发转场",
-            setOf(ModeEvent.EnterDesk, ModeEvent.EnterDesktop, ModeEvent.ReturnToConsole),
+            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole / ToggleManualFreeze 触发转场" +
+                "（最后一条是 2026-11-24 使用者要求补的：悬浮面板的「模式切换」）",
+            setOf(
+                ModeEvent.EnterDesk,
+                ModeEvent.EnterDesktop,
+                ModeEvent.ReturnToConsole,
+                ModeEvent.ToggleManualFreeze
+            ),
             triggered.toSet()
         )
         assertFalse("WsDown 自动冻结不许铺遮罩", ModeTransitionGate.shouldTransition(ModeEvent.WsDown))
@@ -813,6 +819,24 @@ class ModeControllerTest {
         assertEquals(ModeTransitionTarget.DESK_FOREGROUND, ModeTransitionGate.targetOf(ModeEvent.EnterDesk))
         assertEquals(ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.ReturnToConsole))
         assertNull(ModeTransitionGate.targetOf(ModeEvent.WsDown))
+
+        // 悬浮面板的切换：当前冻着 → 这次解冻进桌搭（等首帧）；当前没冻 → 这次冻结回桌面（等到前台）
+        assertEquals(
+            ModeTransitionTarget.DESK_FOREGROUND,
+            ModeTransitionGate.targetFor(ModeEvent.ToggleManualFreeze, shouldFreeze = true)
+        )
+        assertEquals(
+            ModeTransitionWait.FIRST_FRAME,
+            ModeTransitionGate.waitFor(ModeTransitionTarget.DESK_FOREGROUND)
+        )
+        assertEquals(
+            ModeTransitionTarget.LAUNCHER,
+            ModeTransitionGate.targetFor(ModeEvent.ToggleManualFreeze, shouldFreeze = false)
+        )
+        assertEquals(
+            ModeTransitionWait.FOREGROUND,
+            ModeTransitionGate.waitFor(ModeTransitionTarget.LAUNCHER)
+        )
     }
 
     /** 遮罩没有确认之前，原动作一步都不许走；确认后才按桌面模式执行。 */
@@ -994,6 +1018,31 @@ class ModeControllerTest {
         assertNotNull("段一必须动作前铺遮罩", token)
         assertEquals("回主面板的收的判据是「到前台」", ModeTransitionWait.FOREGROUND, token!!.wait)
         assertEquals(ModeTransitionTarget.CONSOLE, token.target)
+    }
+
+    /**
+     * 悬浮面板「模式切换」也要铺遮罩（2026-11-24 使用者要求）。
+     *
+     * 场景：在系统桌面上拉出悬浮面板点「模式切换」→ 会解冻并启动时钟；
+     * 以前这条路径完全没有遮罩，用户直接看到 launcher → 时钟 的裸切换。
+     */
+    @Test
+    fun toggleManualFreeze_masksBeforeAction() = runTest {
+        val h = Harness(this)
+        // 当前是冻结态（桌面模式）→ 这次会解冻进桌搭
+        h.arbiter.setManual(true)
+
+        h.controller.dispatch(ModeEvent.ToggleManualFreeze)
+        val token = h.controller.transition.value
+        assertNotNull("悬浮面板的切换必须也铺遮罩", token)
+        assertEquals(ModeTransitionTarget.DESK_FOREGROUND, token!!.target)
+        assertEquals("进桌搭要等首帧", ModeTransitionWait.FIRST_FRAME, token.wait)
+        assertTrue("遮罩确认前不许启动任何应用", h.packages.calls.none { it.startsWith("launch:") })
+
+        h.controller.notifyTransitionReady(token.id, true)
+        advanceUntilIdle()
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("确认之后才允许启动时钟", h.packages.calls.any { it == "launch:$CLOCK" })
     }
 
     /**

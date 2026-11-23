@@ -134,7 +134,11 @@ object ModeTransitionGate {
     private val TRIGGER_EVENTS: Set<ModeEvent> = setOf(
         ModeEvent.EnterDesktop,
         ModeEvent.EnterDesk,
-        ModeEvent.ReturnToConsole
+        ModeEvent.ReturnToConsole,
+        // 2026-11-24 使用者要求：悬浮面板的「模式切换」（桌面 / 桌搭来回切）也要有遮罩，
+        // 否则在桌面上切桌搭时会直接看到 launcher → 时钟 的裸切换。
+        // 这是对 90I「开闸事件表只 3 条」的有意扩展，已在 90JD 报告 §十五 登记。
+        ModeEvent.ToggleManualFreeze
     )
 
     /** 这个事件要不要先铺遮罩。 */
@@ -145,24 +149,35 @@ object ModeTransitionGate {
         ModeEvent.EnterDesktop -> ModeTransitionTarget.LAUNCHER
         ModeEvent.EnterDesk -> ModeTransitionTarget.DESK_FOREGROUND
         ModeEvent.ReturnToConsole -> ModeTransitionTarget.CONSOLE
+        // 悬浮面板的切换要看「当前冻不冻」才知道往哪边切，见 [targetFor]
         else -> null
     }
 
     /**
-     * 这个事件的遮罩**要等什么才收**（任务 90JD 修订版）。
+     * 求一个事件的**真正**目标：`ToggleManualFreeze` 要看当前策略往哪边切。
      *
-     * 注意：这只是把同样的三条开闸事件各分一个收的判据，[TRIGGER_EVENTS] 一条都没增、没减；
-     * **三条都在 dispatch 那一刻铺遮罩**。
-     * - EnterDesktop / ReturnToConsole：目标是「已经在屏幕上的 launcher / 本 App」，
-     *   动作 0.5–1.8 秒（含冻结），等「到前台 + 动作完成」就够；
-     * - EnterDesk：目标是从别处切过来的时钟，必须等它**真的画出首帧**（否则最后一跳还是露的），
-     *   并且要等整段桌搭动作（起前台 → 起后台 → 再置顶）做完。
+     * [shouldFreeze] 是投递那一刻 `FreezeArbiter.shouldFreeze` 的值：
+     * - true（当前是冻结态）→ 这次会 `enterDesk`（解冻并起时钟），目标是桌搭前台；
+     * - false → 这次会 `enterDesktop`（冻结并回桌面），目标是系统桌面。
+     *
+     * 口径与 [handleToggleManualFreeze] 完全一致：`if (shouldFreeze) enterDesk else enterDesktop`。
      */
-    fun waitOf(event: ModeEvent): ModeTransitionWait? = when (event) {
-        ModeEvent.EnterDesktop, ModeEvent.ReturnToConsole -> ModeTransitionWait.FOREGROUND
-        ModeEvent.EnterDesk -> ModeTransitionWait.FIRST_FRAME
-        else -> null
+    fun targetFor(event: ModeEvent, shouldFreeze: Boolean): ModeTransitionTarget? = when (event) {
+        ModeEvent.ToggleManualFreeze ->
+            if (shouldFreeze) ModeTransitionTarget.DESK_FOREGROUND else ModeTransitionTarget.LAUNCHER
+
+        else -> targetOf(event)
     }
+
+    /** 目标决定「收的判据」：桌搭前台要等首帧，其余等到前台即可。 */
+    fun waitFor(target: ModeTransitionTarget): ModeTransitionWait =
+        if (target == ModeTransitionTarget.DESK_FOREGROUND) {
+            ModeTransitionWait.FIRST_FRAME
+        } else {
+            ModeTransitionWait.FOREGROUND
+        }
+
+
 }
 
 /**
@@ -414,8 +429,9 @@ class ModeController(
         val token: ModeTransition
         synchronized(transitionLock) {
             if (activeTransition != null) return null
-            val target = ModeTransitionGate.targetOf(event) ?: return null
-            val wait = ModeTransitionGate.waitOf(event) ?: return null
+            val target = ModeTransitionGate.targetFor(event, arbiter.shouldFreeze.value)
+                ?: return null
+            val wait = ModeTransitionGate.waitFor(target)
             token = ModeTransition(
                 id = transitionSequence.incrementAndGet(),
                 eventName = event.name,
