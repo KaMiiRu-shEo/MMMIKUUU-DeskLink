@@ -81,6 +81,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
+import com.mmmikuuu.desklink.core.NavMode
+import com.mmmikuuu.desklink.core.NavModeController
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.RingLog
@@ -448,6 +450,13 @@ class SettingsActivity : ComponentActivity() {
                         background = t.successSoft
                     )
                 }
+                // 任务 90JF：入口方式 = 边缘滑动时，提示「需要三键导航」并允许手动切换。
+                // 「入口方式」二选一由 90JG 提供；在那之前（传 null）唯一入口就是边缘滑动，
+                // 所以本组先显示。90JG 落地后把真实选择传给 shouldShowSection 即可，
+                // 选「悬浮球」时本组会自动消失，判断逻辑不用改。
+                if (NavModeController.shouldShowSection(edgeSwipeEntry = null)) {
+                    NavModeSection()
+                }
                 ConnectionSection(
                     form = form,
                     cameraDenied = cameraDenied,
@@ -550,6 +559,195 @@ class SettingsActivity : ComponentActivity() {
                     scanning = false
                     importPayload(payload)
                 }
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 分组：边缘滑动入口（任务 90JF）
+    // ------------------------------------------------------------------
+
+    /**
+     * 边缘滑动入口：三键导航提示 + 手动切换系统导航方式。
+     *
+     * 三条设计约束（与任务卡逐条对应）：
+     * 1. **纯手动**：只有用户点「切换」才会写系统设置；进页面只读值，不做任何自动切换，
+     *    也不在启动 / 开机 / 进出桌搭时改导航方式（硬性要求 1）；
+     * 2. **以系统为准**：显示值只有一个来源 —— `settings get secure navigation_mode`。
+     *    进页面读一次、每次切换后再读一次，本地不缓存导航方式，所以杀进程重开也不会漂；
+     * 3. **失败不静默**：命令超时 / 非 0 退出 → Toast 中文原因 + 重新读系统值后回滚显示。
+     *
+     * 没有 root 时整行置灰并给中文原因（硬性要求 3），不允许「点了没反应」。
+     */
+    @Composable
+    private fun NavModeSection() {
+        val context = LocalContext.current
+        val t = LocalTokens.current
+        val scope = rememberCoroutineScope()
+
+        // 显示值：只用系统读数。null 表示「还没读到 / 读不到」
+        var mode by remember { mutableStateOf<Int?>(null) }
+        // true = 能改；false = 没有 root；null = 还在探测
+        var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        // 行下方的额外提示（字符串资源 id）；null = 不显示
+        var hintRes by remember { mutableStateOf<Int?>(null) }
+
+        // 进页面 / 转屏重建都重新探测一次：界面不保存导航方式，重开必然与系统一致。
+        // 探测走 RootShell（内部 IO 线程），这里只是挂起等待，主线程不执行任何命令。
+        LaunchedEffect(Unit) {
+            val snapshot = NavModeController.probe()
+            rootAvailable = NavModeController.isSupported(snapshot.rootAvailable)
+            // 读值失败时保留上一次显示（afterRead 的既定行为），不把界面清成空白
+            mode = NavModeController.afterRead(mode, snapshot.mode)
+            hintRes = when {
+                !snapshot.rootAvailable -> R.string.settings_nav_mode_root_required
+                snapshot.mode == null -> R.string.settings_nav_mode_read_failed
+                else -> null
+            }
+            Log.i(
+                TAG,
+                "导航方式探测：root=" + snapshot.rootAvailable + "，系统值=" + snapshot.mode
+            )
+        }
+
+        /** 点一下「切换」：写系统值 → 立刻回读 → 以回读结果刷新显示。 */
+        fun toggle() {
+            // 没有 root、或上一次切换还没结束时，点了也不做事（按钮本身也是置灰的）
+            if (busy || rootAvailable != true) return
+            val target = NavModeController.toggleTarget(mode)
+            busy = true
+            hintRes = null
+            scope.launch {
+                val result = NavModeController.setMode(target)
+                // 切换后一律重新读一次系统值（验收目标 ②）：失败时也读，
+                // 这样「行显示回原值」靠的是系统真实值，而不是本地猜的。
+                val fresh = NavModeController.readMode()
+                    ?: run {
+                        // MIUI 偶尔要等 SystemUI 反应一下，再试一次；仍失败就保留旧显示
+                        delay(400L)
+                        NavModeController.readMode()
+                    }
+                mode = NavModeController.afterRead(mode, fresh)
+
+                val reason = result.exceptionOrNull()?.message
+                hintRes = when {
+                    reason != null -> {
+                        // 失败必须有中文原因（硬性要求 4）：Toast 带完整原因，行下留一句常驻结论
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_nav_mode_switch_failed, reason),
+                            Toast.LENGTH_LONG
+                        ).show()
+                        R.string.settings_nav_mode_switch_failed_note
+                    }
+
+                    fresh == null -> R.string.settings_nav_mode_read_after_switch_failed
+                    fresh != target -> R.string.settings_nav_mode_not_applied
+                    else -> null
+                }
+                Log.i(
+                    TAG,
+                    "导航方式切换：目标=" + target + "，系统回读=" + fresh +
+                        "，失败原因=" + (reason ?: "无")
+                )
+                busy = false
+            }
+        }
+
+        val valueText = when {
+            mode == NavMode.THREE_BUTTON.value ->
+                stringResource(R.string.settings_nav_mode_three_button)
+
+            mode == NavMode.GESTURE.value ->
+                stringResource(R.string.settings_nav_mode_gesture)
+
+            rootAvailable == null -> stringResource(R.string.settings_nav_mode_reading)
+            else -> stringResource(R.string.settings_nav_mode_unknown)
+        }
+
+        ListSectionCard(title = stringResource(R.string.settings_group_edge_entry)) {
+            // ① 提示行：为什么边缘滑动要三键
+            ListNote(text = stringResource(R.string.settings_nav_mode_hint))
+            ListRowDivider()
+            // ② 切换行：点一下立即切换，右侧显示系统当前值
+            NavModeRow(
+                title = stringResource(R.string.settings_nav_mode_title),
+                value = valueText,
+                actionText = if (busy) {
+                    stringResource(R.string.settings_nav_mode_switching)
+                } else {
+                    stringResource(R.string.settings_nav_mode_action)
+                },
+                enabled = rootAvailable == true && !busy,
+                highlighted = rootAvailable == true,
+                onClick = ::toggle
+            )
+            // ③ 没 root / 读值失败 / 切换失败：一句中文原因，绝不静默
+            hintRes?.let { res ->
+                ListNote(text = stringResource(res), color = t.warning)
+            }
+            ListRowDivider()
+            // ④ 小字提醒（12sp，DESIGN 的说明档）：不做任何自动恢复
+            Text(
+                text = stringResource(R.string.settings_nav_mode_reminder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = Tokens.Space.xs),
+                style = ListCaptionStyle,
+                color = t.inkSecondary
+            )
+        }
+    }
+
+    /**
+     * 一行「系统导航方式 手势 [切换]」。
+     *
+     * 为什么不复用 [ListNavRow]：那个右侧固定是「选择 ›」，表达的是「点进去挑一个」，
+     * 而这里是**点一下就地切换**；而且它没有禁用态，没 root 时压不住点击。
+     * 视觉上仍复用同一套字号与间距（16sp 标题 / 14sp 值 / 16dp 卡片内边距）。
+     */
+    @Composable
+    private fun NavModeRow(
+        title: String,
+        value: String,
+        actionText: String,
+        enabled: Boolean,
+        highlighted: Boolean,
+        onClick: () -> Unit
+    ) {
+        val t = LocalTokens.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .heightIn(min = 48.dp)
+                .padding(vertical = Tokens.Space.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = ListRowTitleStyle,
+                color = if (enabled) t.ink else t.disabled
+            )
+            Spacer(modifier = Modifier.width(Tokens.Space.md))
+            Text(
+                text = value,
+                style = ListBodyStyle,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                color = when {
+                    enabled -> t.accent            // 可点：值用强调色，和「选择」行一致
+                    highlighted -> t.inkSecondary  // 正在切换：值仍可读，只是暂时不能点
+                    else -> t.disabled             // 没有 root：整行置灰
+                }
+            )
+            Spacer(modifier = Modifier.width(Tokens.Space.sm))
+            ListTextButton(
+                text = actionText,
+                onClick = onClick,
+                enabled = enabled
             )
         }
     }

@@ -495,4 +495,29 @@
     <!-- 抽屉底部的「按钮显示文字标签」开关（使用者拍板：短标签做成可切换） -->
     <string name="main_sheet_labels_title">按钮显示文字标签</string>
     <string name="main_sheet_labels_note">关闭后按钮只显示图标；读屏描述不受影响，随时可以再打开。</string>
+
+    <!-- ============ 任务 90JF：边缘滑动入口的系统导航方式开关（纯手动，绝不自动切） ============ -->
+    <!-- 分组标题：等 90JG 做出「入口方式」二选一之后，本组只在选「边缘滑动」时显示 -->
+    <string name="settings_group_edge_entry">边缘滑动入口</string>
+    <!-- 提示行：说清「为什么要点下面的切换」，不含操作动词，避免和切换行重复 -->
+    <string name="settings_nav_mode_hint">边缘滑动需要三键导航，否则会被系统返回手势抢走。</string>
+    <!-- 切换行：标题 + 右侧当前值（手势 / 三键）+ 「切换」按钮 -->
+    <string name="settings_nav_mode_title">系统导航方式</string>
+    <string name="settings_nav_mode_gesture">手势</string>
+    <string name="settings_nav_mode_three_button">三键</string>
+    <string name="settings_nav_mode_reading">读取中…</string>
+    <string name="settings_nav_mode_unknown">未读取</string>
+    <string name="settings_nav_mode_action">切换</string>
+    <string name="settings_nav_mode_switching">切换中…</string>
+    <!-- 没有 root：整行置灰 + 这一句中文原因（硬性要求 3） -->
+    <string name="settings_nav_mode_root_required">需要 root 才能修改系统导航方式</string>
+    <!-- 读值失败：显示保留上一次的系统值，只多这一句提示，不把界面清空 -->
+    <string name="settings_nav_mode_read_failed">系统值读取失败：可能没有 root，或命令没有返回；点「切换」会重新读一次。</string>
+    <string name="settings_nav_mode_switch_failed">切换失败：%1$s</string>
+    <string name="settings_nav_mode_switch_failed_note">切换没有成功，显示已回到系统当前值。</string>
+    <!-- 命令成功但系统值没变 / 切完读不回来：如实说明，不假装成功 -->
+    <string name="settings_nav_mode_not_applied">命令已执行，但系统仍报告原来的值；MIUI 可能要重启 SystemUI 才生效。</string>
+    <string name="settings_nav_mode_read_after_switch_failed">已执行切换，但没能重新读到系统值；退出本页再进来可刷新。</string>
+    <!-- 一行小字提醒：不做任何自动恢复（硬性要求 1） -->
+    <string name="settings_nav_mode_reminder">切到三键后不会自动切回，需要的话在这里切回手势。</string>
 </resources>
