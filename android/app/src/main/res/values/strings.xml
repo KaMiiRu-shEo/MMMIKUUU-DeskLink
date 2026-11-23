@@ -503,6 +503,8 @@
     <string name="settings_nav_mode_hint">边缘滑动需要三键导航，否则会被系统返回手势抢走。</string>
     <!-- 切换行：标题 + 右侧当前值（手势 / 三键）+ 「切换」按钮 -->
     <string name="settings_nav_mode_title">系统导航方式</string>
+    <!-- 当前值带「当前：」前缀，避免和右侧「切换」按钮混成两个按钮 -->
+    <string name="settings_nav_mode_current">当前：%1$s</string>
     <string name="settings_nav_mode_gesture">手势</string>
     <string name="settings_nav_mode_three_button">三键</string>
     <string name="settings_nav_mode_reading">读取中…</string>

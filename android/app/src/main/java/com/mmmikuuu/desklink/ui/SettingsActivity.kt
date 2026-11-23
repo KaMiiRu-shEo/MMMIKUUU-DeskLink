@@ -655,13 +655,14 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
+        // 已知值统一加「当前：」前缀：右侧只有「切换」一个按钮，值本身不是按钮
+        val modeLabel = when (mode) {
+            NavMode.THREE_BUTTON.value -> stringResource(R.string.settings_nav_mode_three_button)
+            NavMode.GESTURE.value -> stringResource(R.string.settings_nav_mode_gesture)
+            else -> null
+        }
         val valueText = when {
-            mode == NavMode.THREE_BUTTON.value ->
-                stringResource(R.string.settings_nav_mode_three_button)
-
-            mode == NavMode.GESTURE.value ->
-                stringResource(R.string.settings_nav_mode_gesture)
-
+            modeLabel != null -> stringResource(R.string.settings_nav_mode_current, modeLabel)
             rootAvailable == null -> stringResource(R.string.settings_nav_mode_reading)
             else -> stringResource(R.string.settings_nav_mode_unknown)
         }
@@ -701,11 +702,15 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /**
-     * 一行「系统导航方式 手势 [切换]」。
+     * 一行「系统导航方式　当前：手势　[切换]」。
      *
      * 为什么不复用 [ListNavRow]：那个右侧固定是「选择 ›」，表达的是「点进去挑一个」，
      * 而这里是**点一下就地切换**；而且它没有禁用态，没 root 时压不住点击。
      * 视觉上仍复用同一套字号与间距（16sp 标题 / 14sp 值 / 16dp 卡片内边距）。
+     *
+     * **只有「切换」是可点区域**（使用者反馈「为什么有两个可以切换的按钮」）：
+     * 早先整行也可点，加上当前值用了强调色，看起来像并排两个按钮；
+     * 现在值改成正文色 + 「当前：」前缀，行本身不再绑定点击 —— 全行只有一个按钮。
      */
     @Composable
     private fun NavModeRow(
@@ -720,7 +725,6 @@ class SettingsActivity : ComponentActivity() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .heightIn(min = 48.dp)
                 .padding(vertical = Tokens.Space.md),
             verticalAlignment = Alignment.CenterVertically
@@ -735,10 +739,12 @@ class SettingsActivity : ComponentActivity() {
             Text(
                 text = value,
                 style = ListBodyStyle,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
+                // 值是「当前是什么」，不是按钮：用正文色而不是强调色，
+                // 否则它会和右边的「切换」长得一模一样（实测被当成两个按钮）。
                 color = when {
-                    enabled -> t.accent            // 可点：值用强调色，和「选择」行一致
+                    enabled -> t.ink
                     highlighted -> t.inkSecondary  // 正在切换：值仍可读，只是暂时不能点
                     else -> t.disabled             // 没有 root：整行置灰
                 }
