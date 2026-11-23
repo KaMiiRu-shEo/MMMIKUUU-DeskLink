@@ -216,4 +216,81 @@ class PanelNotificationTest {
             PanelEntryLogic.shouldRequestPermission(hasPermission = true, askedBefore = true)
         )
     }
+
+    // ------------------------------------------------------------------
+    // ⑤ 「通知被关掉」时要说清楚原因（2026-11-23 使用者反馈）
+    // ------------------------------------------------------------------
+
+    /** 没权限 → 报权限；即使总开关/渠道也坏，也先报权限。 */
+    @Test
+    fun blockReason_permissionFirst() {
+        assertEquals(
+            PanelNotifyBlock.NO_PERMISSION,
+            PanelEntryLogic.blockReason(
+                hasPermission = false,
+                notificationsEnabled = false,
+                channelDisabled = true
+            )
+        )
+    }
+
+    /** 权限在、但应用级"允许通知"被关 → 报总开关。 */
+    @Test
+    fun blockReason_notificationsTurnedOff() {
+        assertEquals(
+            PanelNotifyBlock.NOTIFICATIONS_DISABLED,
+            PanelEntryLogic.blockReason(
+                hasPermission = true,
+                notificationsEnabled = false,
+                channelDisabled = false
+            )
+        )
+    }
+
+    /** 权限和总开关都在、只把「面板入口」渠道关掉 → 报渠道（这就是设置里那个开关）。 */
+    @Test
+    fun blockReason_channelTurnedOff() {
+        assertEquals(
+            PanelNotifyBlock.CHANNEL_DISABLED,
+            PanelEntryLogic.blockReason(
+                hasPermission = true,
+                notificationsEnabled = true,
+                channelDisabled = true
+            )
+        )
+    }
+
+    /** 三项都正常 → null（可以发）。 */
+    @Test
+    fun blockReason_nothingBlocked() {
+        assertNull(
+            PanelEntryLogic.blockReason(
+                hasPermission = true,
+                notificationsEnabled = true,
+                channelDisabled = false
+            )
+        )
+    }
+
+    /** 渠道可能还没建出来（null）：那不算被关，照常发。 */
+    @Test
+    fun blockReason_channelUnknown_countsAsNotBlocked() {
+        assertNull(
+            PanelEntryLogic.blockReason(
+                hasPermission = true,
+                notificationsEnabled = true,
+                channelDisabled = false
+            )
+        )
+    }
+
+    /** 三种原因的文案必须各不相同（Debug 页要能一眼分清）。 */
+    @Test
+    fun blockReason_labelsAreDistinct() {
+        val labels = PanelNotifyBlock.values().map { it.label }
+        assertEquals("文案不能重复", labels.size, labels.toSet().size)
+        assertTrue("必须含「权限」", labels.any { it.contains("权限") })
+        assertTrue("必须含「开关」", labels.any { it.contains("开关") })
+        assertTrue("必须含「渠道」", labels.any { it.contains("渠道") })
+    }
 }

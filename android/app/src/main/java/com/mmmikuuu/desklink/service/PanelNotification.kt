@@ -112,14 +112,22 @@ object PanelNotification {
         // 渠道先建：Android 8+ 没有渠道的通知会被系统直接丢掉
         ensureChannel(app, manager)
 
-        // ① 权限门：被拒就只记日志。这里**绝不**抛异常、绝不重试弹窗。
-        //    上面的 @SuppressLint 就是为这一处：lint 看不到 lambda 里的权限判断，
-        //    实际的判断在 hasNotificationPermission() 与这里的早退。
-        val allowed = PanelEntryLogic.notificationAllowed(hasNotificationPermission(app))
-        if (!allowed) {
+        // ① 三道闸门：运行时权限 / 应用级通知总开关 / 渠道是否被关。
+        //    任务 90JC 补强（2026-11-23 使用者反馈"通知设置里可以把这个渠道关掉"）：
+        //    光判权限不够——权限在、但用户在设置里把通知或这个渠道关了时，
+        //    notify() 不报错也不显示，日志却会说"已发布"，查起来会以为是自己没发。
+        //    渠道 importance=NONE 就是"用户关掉了这个渠道"的权威标志。
+        val channel = manager.getNotificationChannel(CHANNEL_ID)
+        val channelDisabled = channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE
+        val block = PanelEntryLogic.blockReason(
+            hasPermission = hasNotificationPermission(app),
+            notificationsEnabled = manager.areNotificationsEnabled(),
+            channelDisabled = channelDisabled
+        )
+        if (block != null) {
             val hint = app.getString(R.string.panel_entry_permission_denied)
-            Log.w(TAG, "通知权限未授予：本次不发常驻通知；$hint")
-            DebugBus.emit { DebugEvent.Error(TAG, hint) }
+            Log.w(TAG, "本次不发常驻通知：${block.label}；$hint")
+            DebugBus.emit { DebugEvent.Error(TAG, block.label) }
             return false
         }
 
@@ -328,6 +336,24 @@ object PanelNotification {
 }
 
 /**
+ * 常驻通知发不出去的原因（纯逻辑，可 JVM 单测）。
+ *
+ * 前两种由系统权限/总开关决定，第三种是使用者单独关掉「面板入口」渠道——
+ * 三种都**不会抛异常**，只能靠日志说清楚。
+ */
+internal enum class PanelNotifyBlock(val label: String) {
+
+    /** Android 13+ 没给 `POST_NOTIFICATIONS`。 */
+    NO_PERMISSION("通知权限未授予"),
+
+    /** 应用级"允许通知"被关掉。 */
+    NOTIFICATIONS_DISABLED("本应用的通知总开关被关掉"),
+
+    /** 单独把「面板入口」这个渠道关掉了（设置里那个开关）。 */
+    CHANNEL_DISABLED("渠道「面板入口」被关掉")
+}
+
+/**
  * 点击常驻通知之后，服务该怎么处理（纯逻辑，可 JVM 单测）。
  *
  * 之所以把判定单独拎出来：这是本任务唯一"值得测"的行为——
@@ -371,6 +397,30 @@ internal object PanelEntryLogic {
 
     /** 通知能不能发：只有"有权限"这一种情况为 true。 */
     fun notificationAllowed(hasPermission: Boolean): Boolean = hasPermission
+
+    /**
+     * 为什么发不出去（纯逻辑，JVM 单测直接调）。
+     *
+     * 三种原因**互相独立**，判断顺序也是用户排查的顺序：
+     * 1. 运行时权限没给（Android 13+）；
+     * 2. 应用级通知总开关被关（设置 → 通知 → 允许通知）；
+     * 3. 单独把「面板入口」这个渠道关了（设置 → 通知 → MMMIKUUU → 面板入口）。
+     *
+     * 第 2、3 种**系统不会报错、也不会显示**，所以必须由我们自己说清楚，
+     * 否则日志里那句"已发布"会误导排查（2026-11-23 反馈）。
+     *
+     * @return null = 可以发；否则是第一条拦路的原因
+     */
+    fun blockReason(
+        hasPermission: Boolean,
+        notificationsEnabled: Boolean,
+        channelDisabled: Boolean
+    ): PanelNotifyBlock? {
+        if (!hasPermission) return PanelNotifyBlock.NO_PERMISSION
+        if (!notificationsEnabled) return PanelNotifyBlock.NOTIFICATIONS_DISABLED
+        if (channelDisabled) return PanelNotifyBlock.CHANNEL_DISABLED
+        return null
+    }
 
     /**
      * 安全发送：没权限直接 false；发送过程抛任何异常也**吞掉并返回 false**。
