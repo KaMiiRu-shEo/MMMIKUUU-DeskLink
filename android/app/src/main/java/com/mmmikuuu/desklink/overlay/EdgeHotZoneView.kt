@@ -56,11 +56,30 @@ internal data class HotZoneRect(
 }
 
 /**
+ * 一次热区几何计算的结果（纯逻辑，可 JVM 单测）。
+ *
+ * 为什么不直接返回 [WindowParams]：任务 90JB1 要求「挖孔 / 安全区只做内容提示、
+ * 绝不作为触摸区原点」。把两者分开返回，单测才能同时钉住两件事：
+ * - [contentLeftPx] 仍然报告安全区左边界（横屏就是挖孔内边 138px，只写日志）；
+ * - [WindowParams.xPx] 必须是物理边缘（左侧恒为 0）。
+ */
+internal data class HotZoneLayout(
+    /** 真正交给系统的窗口参数。 */
+    val params: WindowParams,
+    /** 内容 / 日志提示：安全区左边界（px）。**不参与**触摸区 x。 */
+    val contentLeftPx: Int,
+    /** 本次计算使用的物理屏宽（px，已按当前方向摆正）。 */
+    val physicalWidthPx: Int
+)
+
+/**
  * 隐形热区的几何计算（纯逻辑，可 JVM 单测）。
  *
- * 三条硬性口径：
+ * 三条硬性口径（任务 90JB1 修正第 2 条）：
  * 1. 触摸区宽 [HOT_ZONE_WIDTH_DP] = 20dp，**只有 20dp**，别为了好滑偷偷加宽（会多吞滚动）；
- * 2. 位置贴在屏幕左边缘（安全区 left），高度取**安全区全高**；
+ * 2. 触摸区 x 一律按**物理屏幕边缘**算：左侧 = 0，右侧 = 屏宽 − 宽；
+ *    挖孔 / 安全区**只**用于纵向范围与内容提示，**绝不再当触摸区原点**
+ *    （90JB 横屏 x=138 的根因就是拿了安全区左边界）；
  * 3. 手势排除区宽 [EXCLUSION_WIDTH_DP] = 40dp，坐标是**窗口坐标**（左上角恒为 0,0），
  *    高度跟窗口一样，所以旋转后必须重算。
  */
@@ -82,32 +101,72 @@ internal object EdgeHotZoneGeometry {
     fun exclusionWidthPx(density: Float): Int = dpToPx(EXCLUSION_WIDTH_DP, density)
 
     /**
-     * 热区的窗口参数：贴着安全区左边缘、纵向占满安全区。
+     * 物理屏宽（px）：把 WindowMetrics 的 bounds 按当前方向摆正后取宽度。
      *
-     * @param safeLeftPx 安全区左边界（px）；竖屏通常是 0
-     * @param safeTopPx 安全区上边界（px，状态栏以下）
-     * @param safeRightPx 安全区右边界（px，这里只用来记日志，不参与宽度计算）
-     * @param safeBottomPx 安全区下边界（px，导航栏以上）
-     * @param widthPx 热区宽度（px，来自 [widthPx]）
+     * 旋转瞬间 WindowMetrics 可能还停在旧方向（已经是横屏，读到的仍是 1440×3200），
+     * 直接取 bounds.width() 会得到 1440。这里按方向取长边 / 短边：
+     * 竖屏取短边（1440）、横屏取长边（3200），旋转过程中也能拿到正确宽度。
+     *
+     * @param boundsWidthPx WindowMetrics.bounds 的宽（px，可能是旧方向）
+     * @param boundsHeightPx WindowMetrics.bounds 的高（px，可能是旧方向）
+     * @param portrait 当前是不是竖屏（来自 resources.configuration）
      */
-    fun windowParams(
+    fun physicalWidthPx(boundsWidthPx: Int, boundsHeightPx: Int, portrait: Boolean): Int {
+        val width = boundsWidthPx.coerceAtLeast(1)
+        val height = boundsHeightPx.coerceAtLeast(1)
+        return if (portrait) minOf(width, height) else maxOf(width, height)
+    }
+
+    /**
+     * 计算热区布局（任务 90JB1）。
+     *
+     * 触摸区 x **只由物理屏幕边缘决定**：
+     * - 左侧：[anchorRight] = false，x = 0；
+     * - 右侧：[anchorRight] = true，x = 物理屏宽 − 热区宽（当前生产路径只用左侧）。
+     *
+     * 挖孔 / 安全区只剩两个用途：
+     * 1. 纵向范围：y = 安全区上边界、高 = 安全区高（不压状态栏 / 导航栏）；
+     * 2. 内容提示：[HotZoneLayout.contentLeftPx]（横屏就是挖孔内边，只写日志）。
+     *
+     * @param screenWidthPx 物理屏宽（px，来自 [physicalWidthPx]）
+     * @param safeLeftPx 安全区左边界（px）——仅内容提示，**不参与 x**
+     * @param safeTopPx 安全区上边界（px）
+     * @param safeBottomPx 安全区下边界（px）
+     * @param widthPx 热区宽度（px，来自 [widthPx]）
+     * @param anchorRight true = 贴右侧物理边缘
+     */
+    fun layout(
+        screenWidthPx: Int,
         safeLeftPx: Int,
         safeTopPx: Int,
-        safeRightPx: Int,
         safeBottomPx: Int,
-        widthPx: Int
-    ): WindowParams {
-        // 安全区高度至少给 1px：窗口高度传 0 会被系统当成非法参数
+        widthPx: Int,
+        anchorRight: Boolean = false
+    ): HotZoneLayout {
+        // 宽度至少 1px：0 宽窗口会被系统当成非法参数
+        val width = widthPx.coerceAtLeast(1)
+        // 高度至少 1px：窗口高度传 0 会被系统当成非法参数
         val height = (safeBottomPx - safeTopPx).coerceAtLeast(1)
-        return WindowParams(
-            widthPx = widthPx.coerceAtLeast(1),
-            heightPx = height,
-            xPx = safeLeftPx,
-            yPx = safeTopPx,
-            gravity = Gravity.TOP or Gravity.START,
-            // 热区只收手势，不需要「点窗口外」回调
-            touchable = true,
-            watchOutsideTouch = false
+        val x = if (anchorRight) {
+            // 右侧：屏宽 − 宽；屏宽异常小（< 宽）时钳回 0，绝不出现负 x
+            (screenWidthPx - width).coerceAtLeast(0)
+        } else {
+            // 左侧：物理边缘就是 0，**完全不看 safeLeftPx**
+            0
+        }
+        return HotZoneLayout(
+            params = WindowParams(
+                widthPx = width,
+                heightPx = height,
+                xPx = x,
+                yPx = safeTopPx,
+                gravity = Gravity.TOP or Gravity.START,
+                // 热区只收手势，不需要「点窗口外」回调
+                touchable = true,
+                watchOutsideTouch = false
+            ),
+            contentLeftPx = safeLeftPx.coerceAtLeast(0),
+            physicalWidthPx = screenWidthPx.coerceAtLeast(1)
         )
     }
 
@@ -228,7 +287,7 @@ internal interface EdgeHotZoneCallbacks {
  * 左边缘的**隐形**热区（任务 90JB，取代 90G 的可见小条）。
  *
  * ### 它是什么
- * 一个宽 20dp、高 = 安全区全高、贴着屏幕左边缘的**完全透明**窗口。
+ * 一个宽 20dp、高 = 安全区全高、贴着**物理屏幕左边缘（x = 0）**的**完全透明**窗口。
  * 它**不绘制任何东西**（alpha = 0、onDraw 留空、无背景、无子 View），
  * 只做两件事：收手势 + 申报手势排除区。
  *
@@ -277,6 +336,15 @@ internal class EdgeHotZoneView(
     /** 速度追踪器：只在一次手势内存在，抬手/取消立刻回收。 */
     private var velocityTracker: VelocityTracker? = null
 
+    /**
+     * 上一次算出的物理屏宽（px）。
+     *
+     * 任务 90JB1 要求「旋转 / 窗口尺寸变化后重算」，但 updateViewLayout 自身也会触发
+     * onSizeChanged；用物理屏宽做闸门，只有屏幕真的变了（转屏、改分辨率、折叠展开）
+     * 才重排窗口，避免 updateViewLayout → onSizeChanged 的自我循环。
+     */
+    private var lastPhysicalWidthPx = 0
+
     /** 主线程 Handler：热区被移除时如果正拖着面板，用它把「取消」排到下一帧。 */
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -296,28 +364,50 @@ internal class EdgeHotZoneView(
     /**
      * 计算热区第一次出现时的窗口参数（px）。
      *
-     * 位置：安全区左边缘、纵向占满安全区。安全区统一走 [OverlayGeometryHelper]（全工程唯一入口），
-     * 不在这里另写一套 WindowMetrics。
+     * **任务 90JB1**：x 只按物理屏幕边缘算（左侧 = 0），挖孔 / 安全区不再参与 x；
+     * 纵向仍取安全区（不压状态栏 / 导航栏），那只是位置提示。
+     * 安全区统一走 [OverlayGeometryHelper]（全工程唯一入口），不在这里另写一套 WindowMetrics。
      */
     fun windowParams(): WindowParams {
         val portrait = currentPortrait()
         val area = OverlayGeometryHelper.safeAreaPx(appContext, portrait)
+        val bounds = OverlayGeometryHelper.screenBoundsPx(appContext)
+        val layout = buildLayout(area, bounds, portrait)
+        lastPhysicalWidthPx = layout.physicalWidthPx
+        Log.i(TAG, "隐形热区初始参数：" + describeLayout(layout, portrait) + " 完全透明、不绘制")
+        return layout.params
+    }
+
+    /**
+     * 按当前物理屏幕与安全区算一次布局。
+     *
+     * 90JB1 的关键：物理屏宽来自整屏 bounds，并交给 [EdgeHotZoneGeometry.physicalWidthPx]
+     * 按方向摆正（旋转瞬间 WindowMetrics 可能停在旧方向）；安全区只提供 y / 高度 / 内容提示。
+     */
+    private fun buildLayout(area: Rect, bounds: Rect, portrait: Boolean): HotZoneLayout {
+        val screenWidth = EdgeHotZoneGeometry.physicalWidthPx(
+            boundsWidthPx = bounds.width(),
+            boundsHeightPx = bounds.height(),
+            portrait = portrait
+        )
         val width = Dp.px(appContext, EdgeHotZoneGeometry.HOT_ZONE_WIDTH_DP)
-        val params = EdgeHotZoneGeometry.windowParams(
+        return EdgeHotZoneGeometry.layout(
+            screenWidthPx = screenWidth,
             safeLeftPx = area.left,
             safeTopPx = area.top,
-            safeRightPx = area.right,
             safeBottomPx = area.bottom,
             widthPx = width
         )
-        Log.i(
-            TAG,
-            "隐形热区初始参数：portrait=" + portrait +
-                " 安全区=" + area.left + ".." + area.right + " / " + area.top + ".." + area.bottom +
-                " 窗口=(x=" + params.xPx + ",y=" + params.yPx +
-                ",w=" + params.widthPx + ",h=" + params.heightPx + ") 完全透明、不绘制"
-        )
-        return params
+    }
+
+    /** 一条中文日志：把「物理屏宽 / 安全区提示 / 窗口矩形」写在一起，真机核对时直接抄。 */
+    private fun describeLayout(layout: HotZoneLayout, portrait: Boolean): String {
+        val params = layout.params
+        return "portrait=" + portrait +
+            " 物理屏宽=" + layout.physicalWidthPx + "px" +
+            " 安全区左=" + layout.contentLeftPx + "px（仅内容提示，不参与 x）" +
+            " 窗口=(x=" + params.xPx + ",y=" + params.yPx +
+            ",w=" + params.widthPx + ",h=" + params.heightPx + ")"
     }
 
     /**
@@ -329,22 +419,11 @@ internal class EdgeHotZoneView(
     private fun recomputeWindowGeometry(reason: String) {
         val portrait = currentPortrait()
         val area = OverlayGeometryHelper.safeAreaPx(appContext, this, portrait)
-        val width = Dp.px(appContext, EdgeHotZoneGeometry.HOT_ZONE_WIDTH_DP)
-        val params = EdgeHotZoneGeometry.windowParams(
-            safeLeftPx = area.left,
-            safeTopPx = area.top,
-            safeRightPx = area.right,
-            safeBottomPx = area.bottom,
-            widthPx = width
-        )
-        val updated = OverlayHost.get(appContext).updateWindowParams(EdgeHotZoneOverlay.ID, params)
-        Log.i(
-            TAG,
-            "热区重排（" + reason + "）：portrait=" + portrait +
-                " 安全区=" + area.left + ".." + area.right + " / " + area.top + ".." + area.bottom +
-                " 窗口=(x=" + params.xPx + ",y=" + params.yPx +
-                ",w=" + params.widthPx + ",h=" + params.heightPx + ") 已更新=" + updated
-        )
+        val bounds = OverlayGeometryHelper.screenBoundsPx(appContext, this)
+        val layout = buildLayout(area, bounds, portrait)
+        lastPhysicalWidthPx = layout.physicalWidthPx
+        val updated = OverlayHost.get(appContext).updateWindowParams(EdgeHotZoneOverlay.ID, layout.params)
+        Log.i(TAG, "热区重排（" + reason + "）：" + describeLayout(layout, portrait) + " 已更新=" + updated)
         applyGestureExclusion(reason + "（重排后重算）")
     }
 
@@ -419,8 +498,24 @@ internal class EdgeHotZoneView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (isAttachedToWindow) {
-            applyGestureExclusion("尺寸变化 " + oldw + "x" + oldh + " → " + w + "x" + h)
+        if (!isAttachedToWindow) return
+        applyGestureExclusion("尺寸变化 " + oldw + "x" + oldh + " → " + w + "x" + h)
+        // 任务 90JB1「窗口尺寸变化后重算」：x 恒为 0，但物理屏宽 / 安全区可能真的变了
+        // （转屏、wm size、折叠屏展开）。只有物理屏宽变化时才重排，避免自我循环。
+        val portrait = currentPortrait()
+        val bounds = OverlayGeometryHelper.screenBoundsPx(appContext, this)
+        val physicalWidth = EdgeHotZoneGeometry.physicalWidthPx(
+            boundsWidthPx = bounds.width(),
+            boundsHeightPx = bounds.height(),
+            portrait = portrait
+        )
+        if (physicalWidth != lastPhysicalWidthPx) {
+            Log.i(
+                TAG,
+                "窗口尺寸变化：物理屏宽 " + lastPhysicalWidthPx + "px → " + physicalWidth +
+                    "px，按物理边缘重算热区"
+            )
+            recomputeWindowGeometry("窗口尺寸变化")
         }
     }
 
