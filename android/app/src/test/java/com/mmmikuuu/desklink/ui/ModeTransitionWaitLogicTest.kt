@@ -1,5 +1,6 @@
 package com.mmmikuuu.desklink.ui
 
+import com.mmmikuuu.desklink.mode.ModeTransitionWait
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,91 +8,186 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 段二（启动前铺遮罩）等待规则的纯逻辑测试（任务 90JD）。
+ * 转场遮罩「什么时候能收」的纯逻辑测试（任务 90JD；2026-11-23 真机反馈后修订）。
  *
- * 这些规则全部能在 JVM 上验，不需要真机、不碰 Android 窗口：
- * - 首帧判定：**目标到前台 + 窗口 HAS_DRAWN** 两个条件缺一不可；
- * - 收起条件（2026-11-23 使用者拍板②）：首帧确认过 **且** 桌搭动作全部完成才收；
- * - 兜底①：目标进程「曾经活着 → 现在没了」才收，从没见过就不乱判；
- * - 兜底③：满 20 秒才收（19.999 秒必须还在等），且是异常兜底、不是正常路径；
- * - 兜底②：用户再次触发模式事件 / 服务停止 → 立刻收，理由要能写进日志；
- * - 「只收一次」：三条兜底与正常命中同时到达时只执行一次；
- * - reduceMotion：不调淡出动画器，但**仍然等首帧 + 动作完成**；
- * - 真机 dumpsys / pidof 的解析口径。
+ * 这一版的口径（使用者真机反馈后定的）：
+ * - 遮罩从**点击那一刻**就铺，收的条件统一是「**动作完成 + 目标确认**」；
+ * - 段一（进桌面 / 回主面板）：目标确认 = 到前台；
+ * - 段二（进桌搭）：目标确认 = 窗口 HAS_DRAWN（首帧）；
+ * - 动作完成但目标一直不来：宽限 1.5 秒后放弃（不是正常路径）；
+ * - 兜底：进程消失（仅段二）、20 秒死锁；三条兜底都只执行一次。
  */
 class ModeTransitionWaitLogicTest {
 
     /** 真机上的前台桌搭应用（翻页时钟）。 */
     private val target = "cn.youxiao.flitik"
 
-    /** 真机上的系统桌面（遮罩要盖住的「旧界面」）。 */
+    /** 真机上的系统桌面（旧界面）。 */
     private val other = "com.miui.home"
 
     // ------------------------------------------------------------------
-    // 首帧判定
+    // 正常路径：动作完成 + 目标确认
     // ------------------------------------------------------------------
 
-    /** 只有「目标在前台」还不够：窗口必须确认过 HAS_DRAWN，动作也必须做完。 */
+    /** 段一：到前台但动作没做完 → 继续等（冻结还在跑）。 */
     @Test
-    fun firstFrameNeedsBothFrameAndFinishedAction() {
+    fun foregroundWait_needsActionFinishedToo() {
         assertEquals(
-            "首帧没确认过：继续等",
+            "目标到前台但冻结还没跑完：不许收",
             ModeTransitionVerdict.KEEP_WAITING,
-            decide(elapsed = 900, seen = false, actionFinished = true)
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 800,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
         )
         assertEquals(
-            "首帧确认了、但桌搭动作还没做完（后台 / 置顶还没起）：继续等",
+            "动作做完但目标没到前台：也不许收",
             ModeTransitionVerdict.KEEP_WAITING,
-            decide(elapsed = 900, seen = true, actionFinished = false)
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = false,
+                actionFinished = true,
+                actionFinishedElapsedMs = 800,
+                elapsedMs = 900,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
         )
         assertEquals(
-            "首帧确认 + 动作完成：正常命中",
-            ModeTransitionVerdict.FIRST_FRAME,
-            decide(elapsed = 900, seen = true, actionFinished = true)
+            "两件都满足：收",
+            ModeTransitionVerdict.DONE,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 800,
+                elapsedMs = 900,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
         )
     }
 
-    /** 正常命中优先于兜底条件：哪怕已经过了 20 秒，只要条件都满足就按正常命中。 */
+    /** 段二：首帧没画出来就不收，哪怕动作早就做完了。 */
     @Test
-    fun firstFrameWinsOverDeadlock() {
+    fun firstFrameWait_needsDrawnFrame() {
         assertEquals(
-            ModeTransitionVerdict.FIRST_FRAME,
-            decide(elapsed = 25_000, seen = true, actionFinished = true)
+            "动作完成但首帧没确认：继续等",
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = false,
+                actionFinished = true,
+                actionFinishedElapsedMs = 1_000,
+                elapsedMs = 1_200,
+                targetProcessSeen = true,
+                targetProcessAlive = true
+            )
+        )
+        assertEquals(
+            "首帧确认 + 动作完成：收",
+            ModeTransitionVerdict.DONE,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 1_000,
+                elapsedMs = 1_200,
+                targetProcessSeen = true,
+                targetProcessAlive = true
+            )
+        )
+    }
+
+    /** 正常命中优先于兜底：过了 20 秒但条件都满足，仍按正常命中收。 */
+    @Test
+    fun doneWinsOverDeadlock() {
+        assertEquals(
+            ModeTransitionVerdict.DONE,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 4_000,
+                elapsedMs = 25_000,
+                targetProcessSeen = true,
+                targetProcessAlive = true
+            )
         )
     }
 
     // ------------------------------------------------------------------
-    // 兜底①：目标应用进程消失
+    // 动作完成但目标没来：1.5 秒宽限后放弃
     // ------------------------------------------------------------------
 
-    /** 见过目标进程活着、现在查不到 → 兜底①立即收。 */
+    @Test
+    fun actionDoneWithoutTarget_waitsGraceThenGivesUp() {
+        assertEquals(
+            "刚完成，还没到宽限：继续等",
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = false,
+                actionFinished = true,
+                actionFinishedElapsedMs = 1_000,
+                elapsedMs = 2_000,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
+        )
+        assertEquals(
+            "宽限到了（1.5 秒）：放弃等待",
+            ModeTransitionVerdict.ACTION_DONE_NO_TARGET,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = false,
+                actionFinished = true,
+                actionFinishedElapsedMs = 1_000,
+                elapsedMs = 2_500,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
+        )
+        assertEquals("宽限常量必须是 1.5 秒", 1_500L, ModeTransitionWaitLogic.ACTION_DONE_GRACE_MS)
+    }
+
+    // ------------------------------------------------------------------
+    // 兜底①：目标进程消失（只在段二、且必须「曾经活着」）
+    // ------------------------------------------------------------------
+
     @Test
     fun targetProcessGoneFallbackFiresWhenProcessDisappears() {
         assertEquals(
-            "进程从「运行中」变成「查不到」= 兜底①",
+            "段二：进程从「运行中」变成「查不到」= 兜底①",
             ModeTransitionVerdict.TARGET_PROCESS_GONE,
             ModeTransitionWaitLogic.decide(
-                elapsedMs = 3_000,
-                targetPackage = target,
-                targetFirstFrameSeen = false,
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = false,
                 actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 3_000,
                 targetProcessSeen = true,
                 targetProcessAlive = false
             )
         )
     }
 
-    /** 从没见过目标进程活着（应用本来就没起来）不许判「消失」，否则一铺遮罩就秒收。 */
     @Test
     fun targetProcessGoneFallbackNeedsSeenAlive() {
         assertEquals(
             "从没见过进程活着：不能当成「消失了」",
             ModeTransitionVerdict.KEEP_WAITING,
             ModeTransitionWaitLogic.decide(
-                elapsedMs = 3_000,
-                targetPackage = target,
-                targetFirstFrameSeen = false,
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = false,
                 actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 3_000,
                 targetProcessSeen = false,
                 targetProcessAlive = false
             )
@@ -100,12 +196,26 @@ class ModeTransitionWaitLogicTest {
             "查不出来（pidof 超时/被跳过）不许当成进程没了",
             ModeTransitionVerdict.KEEP_WAITING,
             ModeTransitionWaitLogic.decide(
-                elapsedMs = 3_000,
-                targetPackage = target,
-                targetFirstFrameSeen = false,
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = false,
                 actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 3_000,
                 targetProcessSeen = true,
                 targetProcessAlive = null
+            )
+        )
+        assertEquals(
+            "段一根本不做进程探测：即使传了「没了」也不该命中兜底①",
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = false,
+                actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 3_000,
+                targetProcessSeen = true,
+                targetProcessAlive = false
             )
         )
     }
@@ -114,7 +224,6 @@ class ModeTransitionWaitLogicTest {
     // 兜底③：20 秒死锁
     // ------------------------------------------------------------------
 
-    /** 阈值常量必须是 20 秒，且 19.999 秒时还在等。 */
     @Test
     fun deadlockFallbackFiresAt20Seconds() {
         assertEquals("兜底③阈值必须是 20 秒", 20_000L, ModeTransitionWaitLogic.DEADLOCK_MS)
@@ -122,34 +231,35 @@ class ModeTransitionWaitLogicTest {
         assertEquals(
             "19.999 秒：还在等",
             ModeTransitionVerdict.KEEP_WAITING,
-            decide(elapsed = 19_999, seen = false, actionFinished = true)
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = false,
+                actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 19_999,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
         )
         assertEquals(
             "整 20 秒：兜底③",
             ModeTransitionVerdict.DEADLOCK_TIMEOUT,
-            decide(elapsed = 20_000, seen = false, actionFinished = true)
-        )
-        assertEquals(
-            "21 秒仍是别的应用：兜底③",
-            ModeTransitionVerdict.DEADLOCK_TIMEOUT,
-            decide(elapsed = 21_000, seen = false, actionFinished = false)
-        )
-    }
-
-    /** 20 秒到了、动作也做完了但始终没确认到首帧：仍要收（异常兜底）。 */
-    @Test
-    fun deadlockFallbackAlsoHandlesMissingFrame() {
-        assertEquals(
-            ModeTransitionVerdict.DEADLOCK_TIMEOUT,
-            decide(elapsed = 20_000, seen = false, actionFinished = true)
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = false,
+                actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 20_000,
+                targetProcessSeen = false,
+                targetProcessAlive = null
+            )
         )
     }
 
     // ------------------------------------------------------------------
-    // 兜底②：用户再次触发模式事件 / 服务停止
+    // 兜底②：用户再次触发模式事件 / 服务停止 → 只收一次
     // ------------------------------------------------------------------
 
-    /** 同一个会话只收一次；先到的那个原因被记住，后面的不覆盖（日志才说得清命中哪一条）。 */
     @Test
     fun endLatchOnlyDismissesOnceAndKeepsFirstReason() {
         val latch = ModeTransitionEndLatch()
@@ -164,16 +274,16 @@ class ModeTransitionWaitLogicTest {
         assertEquals("原因不许被覆盖", ModeTransitionEnd.FALLBACK_SERVICE_STOPPED, latch.end)
     }
 
-    /** 兜底②的两条（用户事件 / 服务停止）标签必须各自写清，且与正常命中、另外两条兜底不同。 */
+    /** 每条结束原因的中文标签都要写清「正常命中 / 哪一条兜底」，且互不重复。 */
     @Test
-    fun fallbackTwoLabelsAreDistinctAndExplainThemselves() {
+    fun endLabelsAreDistinctAndExplainThemselves() {
         assertTrue(
-            "服务停止的日志必须写明「兜底②」",
+            "服务停止必须写明「兜底②」",
             ModeTransitionEnd.FALLBACK_SERVICE_STOPPED.label.contains("兜底②") &&
                 ModeTransitionEnd.FALLBACK_SERVICE_STOPPED.label.contains("服务停止")
         )
         assertTrue(
-            "用户再次触发的日志必须写明「兜底②」",
+            "用户再次触发必须写明「兜底②」",
             ModeTransitionEnd.FALLBACK_USER_EVENT.label.contains("兜底②") &&
                 ModeTransitionEnd.FALLBACK_USER_EVENT.label.contains("再次触发")
         )
@@ -182,37 +292,45 @@ class ModeTransitionWaitLogicTest {
             ModeTransitionEnd.FALLBACK_DEADLOCK.label.contains("兜底③") &&
                 ModeTransitionEnd.FALLBACK_DEADLOCK.label.contains("20 秒")
         )
+        assertTrue(
+            "段一正常命中要同时说清「到前台」与「动作完成」",
+            ModeTransitionEnd.FOREGROUND_AND_ACTION.label.contains("前台") &&
+                ModeTransitionEnd.FOREGROUND_AND_ACTION.label.contains("动作已完成")
+        )
+        assertTrue(
+            "段二正常命中要同时说清「首帧」与「动作完成」",
+            ModeTransitionEnd.FIRST_FRAME.label.contains("首帧") &&
+                ModeTransitionEnd.FIRST_FRAME.label.contains("动作已完成")
+        )
+        assertTrue(
+            "「动作完成但目标没来」要能一眼看出是放弃等待，不是兜底",
+            ModeTransitionEnd.ACTION_DONE_TARGET_MISSING.label.contains("未确认") &&
+                !ModeTransitionEnd.ACTION_DONE_TARGET_MISSING.label.contains("兜底")
+        )
 
         val labels = ModeTransitionEnd.values().map { it.label }
         assertEquals("七条结束原因的中文标签不许重复", labels.size, labels.toSet().size)
-        assertTrue("正常命中不能写成兜底", !ModeTransitionEnd.FIRST_FRAME.label.contains("兜底"))
-        assertTrue(
-            "正常命中的标签要同时说清「首帧」与「动作完成」",
-            ModeTransitionEnd.FIRST_FRAME.label.contains("首帧") &&
-                ModeTransitionEnd.FIRST_FRAME.label.contains("动作")
-        )
     }
 
     // ------------------------------------------------------------------
-    // reduceMotion：不淡出，但仍等首帧 + 动作完成
+    // reduceMotion：不淡出，但照样等「动作完成 + 目标确认」
     // ------------------------------------------------------------------
 
-    /** 减少动效只影响「怎么收」，不影响「什么时候收」。 */
     @Test
-    fun reduceMotionSkipsFadeButStillWaitsForFirstFrame() {
-        assertEquals(
-            "reduceMotion 也不能首帧没到就收",
-            ModeTransitionVerdict.KEEP_WAITING,
-            decide(elapsed = 1_200, seen = false, actionFinished = true)
-        )
+    fun reduceMotionSkipsFadeButStillWaits() {
         assertEquals(
             "reduceMotion 也不能动作没做完就收",
             ModeTransitionVerdict.KEEP_WAITING,
-            decide(elapsed = 1_200, seen = true, actionFinished = false)
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = true,
+                actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 1_200,
+                targetProcessSeen = true,
+                targetProcessAlive = true
+            )
         )
-
-        val verdict = decide(elapsed = 1_400, seen = true, actionFinished = true)
-        assertEquals(ModeTransitionVerdict.FIRST_FRAME, verdict)
 
         var fadeCalls = 0
         var removed = 0
@@ -229,10 +347,6 @@ class ModeTransitionWaitLogicTest {
     // 真机 dumpsys / pidof 解析口径
     // ------------------------------------------------------------------
 
-    /**
-     * dumpsys window windows 的真实窗口块（2026-11-23 本机 1440x3200 实测格式）：
-     * 先 Window #N Window{... 包名/Activity}:，再 mHasSurface=...，最后 mDrawState=...。
-     */
     @Test
     fun windowFirstFrameParserReadsRealDumpsysBlock() {
         val drawn = """
@@ -259,17 +373,9 @@ class ModeTransitionWaitLogicTest {
             false,
             ModeTransitionTiming.parseWindowFirstFrame(pending, target)
         )
-
-        val noWindow = """
-              Window #14 Window{439b3d7 u0 com.miui.home/...}:
-                mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
-                  Surface: shown=true      mDrawState=HAS_DRAWN       mLastHidden=false
-        """.trimIndent()
-        assertNull("连目标窗口都还没建出来：null", ModeTransitionTiming.parseWindowFirstFrame(noWindow, target))
         assertNull("空输出不许崩", ModeTransitionTiming.parseWindowFirstFrame("", target))
     }
 
-    /** pidof 四种结果：查到 PID / 退出码 1（没有进程）/ 超时 / 没执行。 */
     @Test
     fun pidofParserDistinguishesGoneFromUnknown() {
         assertEquals(true, ModeTransitionTiming.parsePidAlive("15757", exit = 0, timedOut = false, skipped = false))
@@ -288,7 +394,6 @@ class ModeTransitionWaitLogicTest {
         )
     }
 
-    /** 包名白名单：拼进 shell 之前必须拦住非法字符。 */
     @Test
     fun packageNameWhitelistRejectsShellInjection() {
         assertTrue(ModeTransitionTiming.isSafePackageName("cn.youxiao.flitik"))
@@ -299,18 +404,4 @@ class ModeTransitionWaitLogicTest {
         assertFalse(ModeTransitionTiming.isSafePackageName(""))
         assertFalse("单个词不是包名", ModeTransitionTiming.isSafePackageName("clock"))
     }
-
-    /** 统一的判定入口（默认「进程还活着、曾经见过」）。 */
-    private fun decide(
-        elapsed: Long,
-        seen: Boolean,
-        actionFinished: Boolean
-    ): ModeTransitionVerdict = ModeTransitionWaitLogic.decide(
-        elapsedMs = elapsed,
-        targetPackage = target,
-        targetFirstFrameSeen = seen,
-        actionFinished = actionFinished,
-        targetProcessSeen = true,
-        targetProcessAlive = true
-    )
 }

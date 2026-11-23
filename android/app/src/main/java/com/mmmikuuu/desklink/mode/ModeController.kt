@@ -55,26 +55,28 @@ enum class ModeTransitionTarget {
 }
 
 /**
- * 遮罩在**哪一刻**铺（任务 90JD）。
+ * 遮罩**等什么才算可以收**（任务 90JD；2026-11-23 真机反馈后修订）。
  *
- * 90I 的一刀切是「动作前铺、最多 1450ms 收起」，但 EnterDesk 的动作要 4.7–5.4 秒
- * （解冻 1.9s + 固定 1s + 启动），遮罩提前 3.5 秒就没了，`launcher → 时钟` 那一下是裸的。
- * 90JD 按使用者拍板把它拆成两段：
+ * 三次修订的来龙去脉：
+ * 1. 90I：三条事件一律「动作前铺、最多 1450ms 收」——EnterDesk 动作 4.7–5.4 秒，最后一跳露出来；
+ * 2. 90JD 第一版：EnterDesk 改成「解冻完成后、启动前才铺」+「等首帧」——**真机观感失败**：
+ *    解冻那 2–3 秒里主面板已经关闭，屏幕回到系统桌面，这一下是裸的（使用者 2026-11-23 反馈）；
+ * 3. 本版（反馈后）：**三条事件一律「从 dispatch 那一刻就铺」**，区别只在「收」的判据：
+ *    - [FOREGROUND]：目标到前台 **且** 状态机动作完成（冻结 / 解冻 / 启动全做完）才收；
+ *    - [FIRST_FRAME]：目标到前台 **且首帧绘制完成** **且** 动作完成才收（桌搭要等时钟真画出来）。
  *
- * - [BEFORE_ACTION]：动作**之前**就铺（EnterDesktop / ReturnToConsole，动作 657–1492ms，够盖住）；
- * - [BEFORE_LAUNCH]：解冻 / 等待都做完、真正启动目标应用**之前**才铺（EnterDesk），
- *   解冻那 1.9 秒屏幕上是旧界面，铺遮罩只会让用户以为点了没反应。
+ * 换句话说：`wait` 只决定**收**的条件，不再决定**铺**的时刻 —— 铺的时刻统一是「用户点下去的那一帧」。
  */
-enum class ModeTransitionPhase {
-    /** 段一：动作前铺遮罩（沿用 90I 的 1250ms 轮询 + 200ms 淡出预算）。 */
-    BEFORE_ACTION,
+enum class ModeTransitionWait {
+    /** 段一：等「目标到前台 + 动作完成」（进桌面 / 回主面板；动作 0.5–1.8 秒）。 */
+    FOREGROUND,
 
-    /** 段二：启动前才铺遮罩，等目标应用首帧绘制后再收（不设固定上限，只有死锁兜底）。 */
-    BEFORE_LAUNCH
+    /** 段二：等「目标首帧 + 动作完成」（进桌搭；动作 4.7–5.4 秒，必须等时钟真画出来）。 */
+    FIRST_FRAME
 }
 
 /**
- * 一次「转场开始」信号（任务 90I；90JD 增加 [phase]）。
+ * 一次「转场开始」信号（任务 90I；90JD 增加 [wait]）。
  *
  * 状态机只把这张「票据」发出去，`CoreService` 拿着它去显示遮罩、轮询前台、收起遮罩；
  * 状态机不持有 View、不创建窗口、也不播放任何动画。
@@ -82,14 +84,14 @@ enum class ModeTransitionPhase {
  * @param id 本次转场的唯一编号（同一进程内递增，用来丢弃过期的确认）
  * @param eventName 触发转场的状态机事件名（日志对拍用）
  * @param target 等哪个目标到前台
- * @param phase 遮罩在哪一刻铺（段一 / 段二）
- * @param startedAt 发出信号时的墙钟毫秒（只用于日志与测试，不参与 1.5 秒预算）
+ * @param wait 收遮罩要等什么（[ModeTransitionWait]）
+ * @param startedAt 发出信号时的墙钟毫秒（只用于日志与测试）
  */
 data class ModeTransition(
     val id: Long,
     val eventName: String,
     val target: ModeTransitionTarget,
-    val phase: ModeTransitionPhase,
+    val wait: ModeTransitionWait,
     val startedAt: Long
 )
 
@@ -147,16 +149,18 @@ object ModeTransitionGate {
     }
 
     /**
-     * 这个事件的遮罩在**哪一刻**铺（任务 90JD）。
+     * 这个事件的遮罩**要等什么才收**（任务 90JD 修订版）。
      *
-     * 注意：这只是把同样的三条开闸事件各分一个时机，[TRIGGER_EVENTS] 一条都没增、没减。
-     * - EnterDesktop：先按 Home 再冻结，动作 657–1492ms → 段一（动作前铺）；
-     * - ReturnToConsole：冻结后由悬浮面板自己拉起 MainActivity，同样很快 → 段一；
-     * - EnterDesk：解冻 1.9s + 固定 1s + 启动，整段 4.7–5.4s → 段二（启动前才铺）。
+     * 注意：这只是把同样的三条开闸事件各分一个收的判据，[TRIGGER_EVENTS] 一条都没增、没减；
+     * **三条都在 dispatch 那一刻铺遮罩**。
+     * - EnterDesktop / ReturnToConsole：目标是「已经在屏幕上的 launcher / 本 App」，
+     *   动作 0.5–1.8 秒（含冻结），等「到前台 + 动作完成」就够；
+     * - EnterDesk：目标是从别处切过来的时钟，必须等它**真的画出首帧**（否则最后一跳还是露的），
+     *   并且要等整段桌搭动作（起前台 → 起后台 → 再置顶）做完。
      */
-    fun phaseOf(event: ModeEvent): ModeTransitionPhase? = when (event) {
-        ModeEvent.EnterDesktop, ModeEvent.ReturnToConsole -> ModeTransitionPhase.BEFORE_ACTION
-        ModeEvent.EnterDesk -> ModeTransitionPhase.BEFORE_LAUNCH
+    fun waitOf(event: ModeEvent): ModeTransitionWait? = when (event) {
+        ModeEvent.EnterDesktop, ModeEvent.ReturnToConsole -> ModeTransitionWait.FOREGROUND
+        ModeEvent.EnterDesk -> ModeTransitionWait.FIRST_FRAME
         else -> null
     }
 }
@@ -411,49 +415,29 @@ class ModeController(
         synchronized(transitionLock) {
             if (activeTransition != null) return null
             val target = ModeTransitionGate.targetOf(event) ?: return null
-            val phase = ModeTransitionGate.phaseOf(event) ?: return null
+            val wait = ModeTransitionGate.waitOf(event) ?: return null
             token = ModeTransition(
                 id = transitionSequence.incrementAndGet(),
                 eventName = event.name,
                 target = target,
-                phase = phase,
+                wait = wait,
                 startedAt = clock()
             )
             activeTransition = ActiveTransition(token, CompletableDeferred())
         }
         // 先记 active 再发信号：万一 CoreService 是同步订阅（Main.immediate），
         // 它回调 notifyTransitionReady 时能立刻找到这张票据。
-        if (token.phase == ModeTransitionPhase.BEFORE_ACTION) {
-            // 段一：动作前铺（EnterDesktop / ReturnToConsole）。
-            _transition.value = token
-            Log.i(TAG, "转场开始：id=${token.id}，事件=${token.eventName}，目标=${token.target}，段一（动作前铺），等遮罩确认")
-        } else {
-            // 段二：**先不发信号**。解冻那 1.9 秒屏幕上是旧界面，此时铺遮罩既没意义又像卡住；
-            // 等 enterDesk 走到「解冻完成 + 1 秒等待结束 + 真正 startActivity 之前」再发。
-            Log.i(
-                TAG,
-                "转场占位：id=${token.id}，事件=${token.eventName}，目标=${token.target}，" +
-                    "段二（启动前才铺）→ 解冻阶段不显示遮罩"
-            )
-        }
-        return token
-    }
-
-    /**
-     * 段二：真正要启动目标应用了，此刻才把「转场开始」信号发出去（任务 90JD）。
-     *
-     * 调用点只有 [enterDesk]，且必须在 `packages.launch(前台)` **之前**；
-     * 发完由调用方 [awaitTransitionReady] 等遮罩首帧回执，再 startActivity。
-     *
-     * 这里只改一个 StateFlow 的值，不创建窗口、不碰 View、不播动画。
-     */
-    private fun revealTransitionBeforeLaunch(token: ModeTransition) {
+        //
+        // 2026-11-23 真机反馈后定的口径：**三条事件一律在 dispatch 这一帧就发信号**。
+        // 原因是「解冻阶段不铺」会让主面板先关掉、屏幕回到系统桌面，那一下是裸的 ——
+        // 遮罩必须从用户点下去的那一刻就盖住，收的时候再按 wait 去等目标 / 首帧 / 动作完成。
         _transition.value = token
         Log.i(
             TAG,
-            "段二：解冻与 ${Protocol.FREEZE_CMD_DELAY.inWholeMilliseconds}ms 等待都已完成，" +
-                "现在铺遮罩 → 再启动目标应用（id=${token.id}，目标=${token.target}）"
+            "转场开始：id=${token.id}，事件=${token.eventName}，目标=${token.target}，" +
+                "收的判据=${token.wait}，从这一刻起铺遮罩"
         )
+        return token
     }
 
     /**
@@ -573,20 +557,10 @@ class ModeController(
         _state.update { it.copy(busy = true, lastEvent = event.name) }
         Log.i(TAG, "处理事件 ${event.name}（当前模式=${_state.value.uiMode.displayName}）")
         try {
-            // 任务 90I / 90JD：**段一**的转场事件先等遮罩确认显示，再执行原有动作。
+            // 任务 90I / 90JD：转场事件先等遮罩确认显示（首帧 preDraw 回执），再执行原有动作。
             // 等待最多 500ms；超时或显示失败都继续，绝不让一个遮罩把状态机卡住。
-            // **段二**（EnterDesk）刻意不等：遮罩要等解冻与 1 秒等待都做完、启动前才铺，
-            // 那段等待放在 enterDesk() 里（见 revealTransitionBeforeLaunch）。
-            val token = item.transition
-            if (token != null && token.phase == ModeTransitionPhase.BEFORE_ACTION) {
-                awaitTransitionReady(token)
-            } else if (token != null) {
-                Log.i(
-                    TAG,
-                    "段二转场：${event.name} 动作前不铺遮罩（解冻阶段屏幕上是旧界面），" +
-                        "等解冻完成、启动前再铺（id=${token.id}）"
-                )
-            }
+            // 三条事件都走这条 —— 遮罩在 dispatch 时就已经挂上，动作必须等它真的上屏再开始。
+            item.transition?.let { awaitTransitionReady(it) }
             when (event) {
                 ModeEvent.ScreenOn -> handleScreenOn()
                 ModeEvent.PowerOn -> handlePowerOn(SOURCE_POWER_ON, item.extras)
@@ -597,7 +571,7 @@ class ModeController(
                 ModeEvent.WakeSuccess -> handleWakeSuccess(item.extras)
                 ModeEvent.WakeFailed -> handleWakeFailed()
                 ModeEvent.ToggleManualFreeze -> handleToggleManualFreeze(item.extras)
-                ModeEvent.EnterDesk -> enterDesk(item.extras, "用户点「桌搭模式」", item.transition)
+                ModeEvent.EnterDesk -> enterDesk(item.extras, "用户点「桌搭模式」")
                 ModeEvent.EnterDesktop -> enterDesktop(item.extras, "用户点「桌面模式」")
                 ModeEvent.ReturnToConsole -> enterConsole(item.extras)
                 ModeEvent.BootCompleted -> handleBootCompleted()
@@ -945,19 +919,12 @@ class ModeController(
      * **已在运行的后台应用仍然只解冻、不 `am start`**（台账第 50 条），避免 Live2D
      * 弹出软件界面而不是保留桌面悬浮形态；这一条没有改。
      *
-     * 2026-11-23（任务 90JD）：遮罩改为**段二** —— 解冻与 1 秒等待期间屏幕上一片安静，
-     * 直到 [revealTransitionBeforeLaunch] 把信号发出去（就在第一个 `launch` 之前）。
+     * 2026-11-23（任务 90JD + 真机反馈）：遮罩**从用户点「桌搭模式」那一刻就已经铺好**
+     * （dispatch 时发信号、首帧回执后才允许进到这里），所以解冻 / 1 秒等待 / 启动的全过程
+     * 屏幕上都是遮罩，看不到「回到桌面」「切进时钟」的裸切换。
      * 解冻 / 等待 / 启动的**顺序一个字都没动**（仍是 90C 定的：先解冻 → delay 1s → 先前台后后台）。
-     *
-     * @param transition 本次 EnterDesk 的转场票据；只有**用户事件** [ModeEvent.EnterDesk] 会带它。
-     *   由 [ModeEvent.PowerOn] / [ModeEvent.WakeSuccess] / [ModeEvent.ToggleManualFreeze]
-     *   间接进来的桌搭动作传 null —— 那三条不在开闸事件表里（90I 口径），不铺遮罩。
      */
-    private suspend fun enterDesk(
-        extras: List<String>,
-        reason: String,
-        transition: ModeTransition? = null
-    ) {
+    private suspend fun enterDesk(extras: List<String>, reason: String) {
         val settings = settingsProvider()
         val setup = settings.deskSetup
         val foreground = setup.foregroundApp?.trim()?.takeIf { it.isNotEmpty() }
@@ -1009,23 +976,6 @@ class ModeController(
                 success = true,
                 detail = "解冻后进程仍在运行，未重复启动界面"
             )
-        }
-
-        // 步骤 3.5（任务 90JD 段二）：**此刻**才铺遮罩。
-        // 位置很关键：解冻与 1 秒等待都已经结束，屏幕上还是旧界面（没有系统切换动画），
-        // 而下面第一行 launch 会触发 launcher → 时钟 的硬切。遮罩必须赶在它之前上屏。
-        // 没有要启动的应用时不铺：否则一张等不到前台的遮罩只能靠 20 秒兜底收，纯属捣乱。
-        if (transition != null) {
-            if (foreground != null || needLaunch.isNotEmpty()) {
-                revealTransitionBeforeLaunch(transition)
-                // 等遮罩首帧回执（最多 500ms）再 startActivity，保证 launch 的那一帧前面已经有不透明遮罩
-                awaitTransitionReady(transition)
-            } else {
-                Log.w(
-                    TAG,
-                    "段二转场：前台与后台都没有要启动的应用，本次不铺遮罩（id=${transition.id}）"
-                )
-            }
         }
 
         // 步骤 4：先启动前台（时钟），再启动没在运行的后台，最后再把前台置顶一次。

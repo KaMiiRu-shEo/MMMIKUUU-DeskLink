@@ -900,19 +900,18 @@ class ModeControllerTest {
         assertTrue("回主面板不按 Home", h.actions.calls.none { it == "home" })
     }
     // ------------------------------------------------------------------
-    // 任务 90JD：一次转场拆成两段（段一动作前铺 / 段二启动前铺）
+    // 任务 90JD（2026-11-23 真机反馈后修订）：三条事件都「点击即铺」，区别只在收的判据
     // ------------------------------------------------------------------
 
     /**
-     * 段二：EnterDesk 的遮罩信号必须出现在「解冻完成之后、启动之前」。
+     * EnterDesk：遮罩必须在 **dispatch 那一帧**就铺开，并且在解冻、启动的每一步都还在。
      *
-     * 这是本卡最核心的顺序断言，三件事一起锁死：
-     * 1. dispatch 之后**立刻**没有遮罩信号（真正的解冻还要 1.9 秒，那时屏幕上是旧界面）；
-     * 2. 解冻被调用的那一刻，遮罩信号仍然是 null（解冻阶段不铺遮罩）；
-     * 3. 第一次 launch 被调用的那一刻，遮罩信号已经非 null（启动前铺，盖住 launcher → 时钟）。
+     * 为什么改成这样（真机反馈）：旧版「解冻阶段不铺」在主面板关闭后会让屏幕回到系统桌面，
+     * 那一下是裸的；新版从用户点下去就盖住，**解冻 → 等待 → 启动**全程都有遮罩，
+     * 收的时候才去等「首帧 + 动作完成」。
      */
     @Test
-    fun segmentTwo_enterDesk_emitsAfterUnfreezeAndBeforeLaunch() = runTest {
+    fun enterDesk_masksFromDispatch_throughUnfreezeAndLaunch() = runTest {
         val h = Harness(this)
         // 先造成「两个桌搭包真的被冻结」的既成事实，ensureUnsuspended 才会真的执行 unsuspend
         h.packages.suspended += DESK_PACKAGES
@@ -922,19 +921,18 @@ class ModeControllerTest {
         h.packages.onLaunch = { atLaunch += h.controller.transition.value }
 
         h.controller.dispatch(ModeEvent.EnterDesk)
-        assertNull("段二不能在动作前就发信号（那正是 90I 盖不住的原因）", h.controller.transition.value)
+        val atDispatch = h.controller.transition.value
+        assertNotNull("EnterDesk 必须在 dispatch 这一帧就发遮罩信号", atDispatch)
+        assertEquals("EnterDesk 的收的判据是「首帧」", ModeTransitionWait.FIRST_FRAME, atDispatch!!.wait)
+        assertEquals("遮罩等的目标是桌搭前台", ModeTransitionTarget.DESK_FOREGROUND, atDispatch.target)
 
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         assertTrue("解冻必须真的被调用过", atUnfreeze.isNotEmpty())
-        assertTrue("解冻阶段一个遮罩信号都不许有", atUnfreeze.all { it == null })
+        assertTrue("解冻那一刻遮罩必须已经挂着", atUnfreeze.all { it?.eventName == "EnterDesk" })
         assertTrue("启动必须真的被调用过", atLaunch.isNotEmpty())
-        val token = atLaunch.first()
-        assertNotNull("第一次启动之前遮罩信号必须已经发出", token)
-        assertEquals("遮罩信号对应的事件必须是 EnterDesk", "EnterDesk", token!!.eventName)
-        assertEquals("EnterDesk 走段二", ModeTransitionPhase.BEFORE_LAUNCH, token.phase)
-        assertEquals("遮罩等的目标是桌搭前台", ModeTransitionTarget.DESK_FOREGROUND, token.target)
+        assertTrue("启动那一刻遮罩必须还挂着", atLaunch.all { it != null })
     }
 
     /** 段二：解冻完成后、启动前才铺 —— 顺序上「解冻调用」必须早于「启动调用」。 */
@@ -957,16 +955,17 @@ class ModeControllerTest {
         )
     }
 
-    /** 段二：配置里一个桌搭应用都没有时，不铺遮罩（否则只能靠 20 秒兜底收）。 */
+    /** 配置里一个桌搭应用都没有时：遮罩照铺，动作瞬间结束，由「动作完成但目标没来」的宽限收掉。 */
     @Test
-    fun segmentTwo_enterDesk_withoutApps_doesNotEmit() = runTest {
+    fun enterDesk_withoutApps_stillMasksThenFinishes() = runTest {
         val h = Harness(this)
         h.settings = h.settings.copy(deskSetup = DeskSetup(foregroundApp = null, backgroundApps = emptyList()))
         h.controller.dispatch(ModeEvent.EnterDesk)
+        assertNotNull("点下去就要有遮罩（否则用户看到的是面板凭空消失）", h.controller.transition.value)
         advanceUntilIdle()
 
-        assertNull("没有要启动的应用就不该有遮罩信号", h.controller.transition.value)
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+        assertNull("动作结束后信号必须归 null，遮罩由 CoreService 按宽限收掉", h.controller.transition.value)
     }
 
     /** 段一：EnterDesktop 仍然是「动作前铺」——dispatch 一返回信号就得在。 */
@@ -977,7 +976,7 @@ class ModeControllerTest {
 
         val token = h.controller.transition.value
         assertNotNull("段一必须动作前铺遮罩", token)
-        assertEquals(ModeTransitionPhase.BEFORE_ACTION, token!!.phase)
+        assertEquals("进桌面的收的判据是「到前台」", ModeTransitionWait.FOREGROUND, token!!.wait)
         assertEquals(ModeTransitionTarget.LAUNCHER, token.target)
 
         h.controller.notifyTransitionReady(token.id, true)
@@ -993,7 +992,7 @@ class ModeControllerTest {
 
         val token = h.controller.transition.value
         assertNotNull("段一必须动作前铺遮罩", token)
-        assertEquals(ModeTransitionPhase.BEFORE_ACTION, token!!.phase)
+        assertEquals("回主面板的收的判据是「到前台」", ModeTransitionWait.FOREGROUND, token!!.wait)
         assertEquals(ModeTransitionTarget.CONSOLE, token.target)
     }
 

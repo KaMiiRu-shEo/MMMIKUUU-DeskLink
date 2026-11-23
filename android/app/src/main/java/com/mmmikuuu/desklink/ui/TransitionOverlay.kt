@@ -43,6 +43,7 @@ import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.mode.ModeEvent
 import com.mmmikuuu.desklink.mode.ModeTransitionTarget
+import com.mmmikuuu.desklink.mode.ModeTransitionWait
 import com.mmmikuuu.desklink.overlay.OverlayContent
 import com.mmmikuuu.desklink.overlay.OverlayHost
 import com.mmmikuuu.desklink.overlay.WindowParams
@@ -1176,14 +1177,14 @@ object ModeTransitionTiming {
  * 中文标签直接进日志：排查时一眼能看出是「正常等到了首帧」，还是三条兜底里的哪一条。
  */
 enum class ModeTransitionEnd(val label: String) {
-    /** 段二正常路径：目标应用首帧已确认，**且**桌搭动作（后台 + 前台置顶）已经全部完成。 */
-    FIRST_FRAME("目标应用首帧已确认、桌搭动作已完成"),
+    /** 段二正常路径：目标首帧已确认，**且**整段桌搭动作（解冻 / 启动 / 置顶）已经全部完成。 */
+    FIRST_FRAME("目标应用首帧已确认、动作已完成"),
 
-    /** 段一（90I）：目标到前台就收，不看首帧（进桌面/回主面板本身就快）。 */
-    LEGACY_FOREGROUND_HIT("段一：目标已到前台（90I 口径）"),
+    /** 段一正常路径：目标已到前台，**且**动作（冻结 / Home）已经全部完成。 */
+    FOREGROUND_AND_ACTION("目标已到前台、动作已完成"),
 
-    /** 段一（90I）：1250/1450ms 轮询窗口到期。 */
-    LEGACY_POLL_EXPIRED("段一：前台轮询窗口到期（90I 预算）"),
+    /** 动作已完成，但目标一直没确认（到前台 / 首帧）：宽限期到了就放弃等待。 */
+    ACTION_DONE_TARGET_MISSING("动作已完成但目标未确认（放弃等待）"),
 
     /** 兜底①：目标应用进程曾经活着、现在查不到了。 */
     FALLBACK_TARGET_GONE("兜底①：目标应用进程消失"),
@@ -1194,8 +1195,8 @@ enum class ModeTransitionEnd(val label: String) {
     /** 兜底②之二：前台服务被停止。 */
     FALLBACK_SERVICE_STOPPED("兜底②：前台服务停止"),
 
-    /** 兜底③：遮罩显示超过 20 秒仍未确认到目标应用首帧。 */
-    FALLBACK_DEADLOCK("兜底③：遮罩显示超过 20 秒仍未确认目标应用首帧")
+    /** 兜底③：遮罩显示超过 20 秒仍未确认到目标。 */
+    FALLBACK_DEADLOCK("兜底③：遮罩显示超过 20 秒仍未确认目标")
 }
 
 /**
@@ -1225,13 +1226,16 @@ class ModeTransitionEndLatch {
     }
 }
 
-/** 段二等首帧期间，一次判定给出的结论（任务 90JD）。 */
+/** 遮罩等待期间，一次判定给出的结论（任务 90JD 修订版）。 */
 enum class ModeTransitionVerdict {
-    /** 目标到前台且首帧已绘制 → 淡出收起。 */
-    FIRST_FRAME,
+    /** 目标已确认（段一=到前台 / 段二=首帧）且动作已完成 → 淡出收起。 */
+    DONE,
 
     /** 兜底①：目标进程曾经活着，现在没了 → 立即收起。 */
     TARGET_PROCESS_GONE,
+
+    /** 动作已完成但目标一直没确认，宽限期已过 → 收起（不算兜底，但要写清原因）。 */
+    ACTION_DONE_NO_TARGET,
 
     /** 兜底③：超过 20 秒还没等到 → 立即收起。 */
     DEADLOCK_TIMEOUT,
@@ -1241,60 +1245,80 @@ enum class ModeTransitionVerdict {
 }
 
 /**
- * 段二（启动前铺）的**纯判定规则**（任务 90JD）。
+ * 遮罩等待期的**纯判定规则**（任务 90JD；2026-11-23 真机反馈后修订）。
  *
- * 这里没有任何 Android 类：输入是一堆探测结果，输出是「继续等 / 首帧到了 / 命中兜底」。
- * 真机上的进程消失、20 秒超时、用户再点一次，都能在 JVM 单测里各跑一遍。
+ * 这里没有任何 Android 类：输入是一堆探测结果，输出是「继续等 / 可以收 / 命中兜底」。
+ * 真机上的进程消失、20 秒超时、动作完成但目标不来，都能在 JVM 单测里各跑一遍。
  */
 object ModeTransitionWaitLogic {
 
-    /** 兜底③的阈值：遮罩显示超过 20 秒仍未确认首帧 → 视为异常，立即收起。 */
+    /** 兜底③的阈值：遮罩显示超过 20 秒仍未确认目标 → 视为异常，立即收起。 */
     const val DEADLOCK_MS: Long = 20_000L
 
     /**
-     * 段二的两次探测之间的间隔（毫秒）。
+     * 两次探测之间的间隔（毫秒）。
      *
-     * 段二没有 1.5 秒预算，间隔只影响「首帧确认 → 收起」的反应速度；
-     * 真机一次 `dumpsys` 本身要 150–350ms，所以这里取 120ms 就够，打不满 CPU。
+     * 遮罩没有固定预算，间隔只影响「确认 → 收起」的反应速度；
+     * 真机一次 `dumpsys` 本身要 150–600ms，所以这里取 120ms 就够，打不满 CPU。
      */
     const val LAUNCH_POLL_INTERVAL_MS: Long = 120L
 
     /**
+     * 动作完成后，还愿意再等目标多久（毫秒）。
+     *
+     * 为什么需要：动作做完说明「该做的都做了」，此时目标还没确认到（比如 goHome 失败、
+     * 解析不到桌面包）多半是出错了；再挂 20 秒会让人以为卡死。
+     * 这不是正常路径的上限 —— 正常路径早在目标确认那一刻就收了。
+     */
+    const val ACTION_DONE_GRACE_MS: Long = 1_500L
+
+    /**
      * 判定一次探测的结果，**判定顺序本身就是口径**，单测逐条锁死：
      *
-     * 1. **首帧已经确认过**（[targetFirstFrameSeen]，由调用方在「目标到前台 + 窗口 HAS_DRAWN」
-     *    那一次探测里置位）**且**桌搭动作已完成（[actionFinished]，来自状态机的「转场结束」信号）
-     *    → [ModeTransitionVerdict.FIRST_FRAME]（哪怕已经超过 20 秒也认）；
-     * 2. 目标进程「曾经活着 → 现在查不到」→ [ModeTransitionVerdict.TARGET_PROCESS_GONE]（兜底①）；
-     * 3. 已显示时间 ≥ [deadlockMs] → [ModeTransitionVerdict.DEADLOCK_TIMEOUT]（兜底③）；
-     * 4. 其余 → [ModeTransitionVerdict.KEEP_WAITING]。
+     * 1. 目标已确认（[targetSeen]：段一=到前台 / 段二=首帧）**且**动作已完成
+     *    → [ModeTransitionVerdict.DONE]（哪怕已经超过 20 秒也认）；
+     * 2. 段二里「目标进程曾经活着 → 现在查不到」→ [ModeTransitionVerdict.TARGET_PROCESS_GONE]（兜底①）；
+     * 3. 动作已完成、目标却一直没确认，且过了 [actionGraceMs] → [ModeTransitionVerdict.ACTION_DONE_NO_TARGET]；
+     * 4. 已显示时间 ≥ [deadlockMs] → [ModeTransitionVerdict.DEADLOCK_TIMEOUT]（兜底③）；
+     * 5. 其余 → [ModeTransitionVerdict.KEEP_WAITING]。
      *
-     * 为什么「动作完成」也是条件（2026-11-23 使用者拍板②）：90C 的顺序是
-     * 「起前台时钟 → 起后台 Live2D → 再把时钟置顶」，时钟首帧出现时后台还没起完。
-     * 只按首帧收，后面 Live2D 启动那一下会露出来；所以再等状态机把整段动作做完。
+     * 为什么「动作完成」也是条件（使用者拍板②）：90C 的顺序是「起前台时钟 → 起后台 Live2D →
+     * 再把时钟置顶」，时钟首帧出现时后台还没起完；回主面板也一样 —— 主面板先到前台，
+     * 冻结还在跑。只按「到前台」收，冻结完成那一下就在遮罩外面了（2026-11-23 真机反馈）。
      *
-     * 注意：**没有**「等够 N 秒就收」这条正常路径 —— 20 秒只用于异常兜底，日志会写明命中哪一条。
+     * 注意：**没有**「等够 N 秒就收」这条正常路径 —— 20 秒只用于异常兜底，日志写明命中哪一条。
      *
-     * @param targetFirstFrameSeen 本次遮罩期间是否**曾经**确认到目标应用画出首帧
-     * @param actionFinished 状态机是否已经发出「转场结束」（整段桌搭动作做完了）
+     * @param wait 收的判据（段一=到前台 / 段二=首帧）
+     * @param targetSeen 目标是否已确认（段一=到前台 / 段二=首帧 HAS_DRAWN）
+     * @param actionFinished 状态机是否已发「转场结束」（冻结 / 解冻 / 启动全部做完）
+     * @param actionFinishedElapsedMs 动作完成那一刻「遮罩已显示多少毫秒」；null = 还没完成
      * @param targetProcessSeen 本次遮罩期间是否见过目标进程活着；没见过就不判兜底①，
      *   否则「应用本来就还没启动」会被误判成「进程消失」
      * @param targetProcessAlive 本次探针结果：true 活着 / false 没了 / null 查不出来
      */
     fun decide(
-        elapsedMs: Long,
-        targetPackage: String?,
-        targetFirstFrameSeen: Boolean,
+        wait: ModeTransitionWait,
+        targetSeen: Boolean,
         actionFinished: Boolean,
+        actionFinishedElapsedMs: Long?,
+        elapsedMs: Long,
         targetProcessSeen: Boolean,
         targetProcessAlive: Boolean?,
-        deadlockMs: Long = DEADLOCK_MS
+        deadlockMs: Long = DEADLOCK_MS,
+        actionGraceMs: Long = ACTION_DONE_GRACE_MS
     ): ModeTransitionVerdict {
-        if (targetPackage != null && targetFirstFrameSeen && actionFinished) {
-            return ModeTransitionVerdict.FIRST_FRAME
+        if (targetSeen && actionFinished) {
+            return ModeTransitionVerdict.DONE
         }
-        if (targetPackage != null && targetProcessSeen && targetProcessAlive == false) {
+        if (wait == ModeTransitionWait.FIRST_FRAME && targetProcessSeen && targetProcessAlive == false) {
             return ModeTransitionVerdict.TARGET_PROCESS_GONE
+        }
+        if (actionFinished &&
+            !targetSeen &&
+            actionFinishedElapsedMs != null &&
+            elapsedMs - actionFinishedElapsedMs >= actionGraceMs
+        ) {
+            return ModeTransitionVerdict.ACTION_DONE_NO_TARGET
         }
         if (elapsedMs >= deadlockMs) {
             return ModeTransitionVerdict.DEADLOCK_TIMEOUT
