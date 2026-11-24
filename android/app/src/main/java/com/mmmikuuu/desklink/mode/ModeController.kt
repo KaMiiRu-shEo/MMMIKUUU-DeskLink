@@ -121,7 +121,7 @@ data class ModeTransitionAbort(
 object ModeTransitionGate {
 
     /** 等 `CoreService` 回「遮罩已显示」的最长时间；超时也必须放行，绝不能让状态机卡死。 */
-    const val ACK_TIMEOUT_MS: Long = 500L
+    const val ACK_TIMEOUT_MS: Long = 1200L
 
     /**
      * 只有用户主动切「桌面 / 桌搭 / 面板」的三条事件才铺遮罩。

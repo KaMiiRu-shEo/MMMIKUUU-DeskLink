@@ -938,58 +938,55 @@ class CoreService : Service() {
     private suspend fun disableSystemAnimations(): AnimationGuard? {
         // 先清理上一轮可能残留的（崩溃/被杀）
         restorePendingAnimationBackup()
-        val reads = try {
-            RootShell.execBatch(
-                listOf(
-                    "settings get global window_animation_scale",
-                    "settings get global transition_animation_scale",
-                    "settings get system accelerometer_rotation",
-                    "settings get system user_rotation",
-                    "dumpsys window displays | grep -m1 -E 'mDisplayRotation=|mRotation='"
-                )
-            )
+        // 2026-11-24 第二轮性能修正：**一个 su 会话做完「读原值 + 写新值」**。
+        // 上一版是 3 个会话（读 / 写 / 备份各一次），实测 2.5–3 秒才生效，
+        // 而状态机等回执只有 500–1200ms —— 守卫永远来不及，等于没做。
+        // 注意：这里刻意用普通字符串 + \$ 转义，而不是 raw string（raw string 里 $ 会被 Kotlin 当插值）。
+        val command =
+            "W=\$(settings get global window_animation_scale)\n" +
+            "T=\$(settings get global transition_animation_scale)\n" +
+            "A=\$(settings get system accelerometer_rotation)\n" +
+            "U=\$(settings get system user_rotation)\n" +
+            "R=\$(dumpsys window displays | grep -m1 -oE 'ROTATION_[0-9]+')\n" +
+            "case \"\$R\" in ROTATION_90) N=1;; ROTATION_180) N=2;; ROTATION_270) N=3;; *) N=0;; esac\n" +
+            "settings put global window_animation_scale 0\n" +
+            "settings put global transition_animation_scale 0\n" +
+            "settings put system accelerometer_rotation 0\n" +
+            "settings put system user_rotation \$N\n" +
+            "echo \"DSL_GUARD=\$W|\$T|\$A|\$U|\$N\"\n"
+        val result = try {
+            RootShell.exec(command)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "读取系统动画/状态栏设置失败，本次不做守卫（遮罩仍会显示）：${e.message}")
+            Log.w(TAG, "转场守卫命令异常，本次不做守卫（遮罩仍会显示）：${e.message}")
             return null
         }
-        val windowScale = normalizeAnimValue(reads.getOrNull(0)?.stdout)
-        val transitionScale = normalizeAnimValue(reads.getOrNull(1)?.stdout)
-        val accelerometerRotation = normalizeAnimValue(reads.getOrNull(2)?.stdout)
-        val userRotation = normalizeAnimValue(reads.getOrNull(3)?.stdout)
-        // 2026-11-24 使用者拍板 B：**只在遮罩显示的这几秒锁方向**，收遮罩后解锁、让系统自己转。
-        // 为什么要锁：HyperOS 不认 ignore_orientation_request（真机实测），只能靠「关自动旋转 + 钉住 user_rotation」。
-        val currentRotation = ModeTransitionTiming.parseDisplayRotation(reads.getOrNull(4)?.stdout.orEmpty())
+        if (!result.success) {
+            Log.w(TAG, "转场守卫命令失败（exit=${result.exit}），本次不锁方向：${result.stderr.take(80)}")
+            return null
+        }
+        val payload = result.stdout.lineSequence()
+            .firstOrNull { it.trim().startsWith("DSL_GUARD=") }
+            ?.trim()
+            ?.removePrefix("DSL_GUARD=")
+            ?.split("|")
+        if (payload == null || payload.size != 5) {
+            Log.w(TAG, "转场守卫输出解析失败（原值没拿到），本次不锁方向：${result.stdout.take(120)}")
+            return null
+        }
+        val windowScale = normalizeAnimValue(payload[0])
+        val transitionScale = normalizeAnimValue(payload[1])
+        val accelerometerRotation = normalizeAnimValue(payload[2])
+        val userRotation = normalizeAnimValue(payload[3])
+        val lockedRotation = payload[4].trim().toIntOrNull()
         writeAnimationBackup(windowScale, transitionScale, accelerometerRotation, userRotation)
-        val applied = try {
-            RootShell.execBatch(
-                buildList {
-                    add("settings put global window_animation_scale 0")
-                    add("settings put global transition_animation_scale 0")
-                    // 遮罩显示期间锁住方向；currentRotation 解析不到就不锁（宁可让屏幕转，也不瞎转屏幕）
-                    if (currentRotation != null) {
-                        add("settings put system accelerometer_rotation 0")
-                        add("settings put system user_rotation $currentRotation")
-                    }
-                }
-            ).all { it.success }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "关闭系统窗口动画/收起状态栏失败（继续走原流程）：${e.message}")
-            false
-        }
-        if (!applied) {
-            Log.w(TAG, "系统窗口动画没关成功；这次的切换动画可能仍会从遮罩上掠过")
-        } else {
-            Log.i(
-                TAG,
-                "转场守卫已生效：关系统动画（原 window=$windowScale，transition=$transitionScale），" +
-                    "锁方向到 user_rotation=${currentRotation ?: "（解析不到，未锁）"}" +
-                    "（原 accelerometer_rotation=$accelerometerRotation，user_rotation=$userRotation）"
-            )
-        }
+        Log.i(
+            TAG,
+            "转场守卫已生效（单会话）：关系统动画（原 window=$windowScale，transition=$transitionScale），" +
+                "锁方向 user_rotation=${lockedRotation ?: "（解析不到）"}" +
+                "（原 accelerometer_rotation=$accelerometerRotation，user_rotation=$userRotation）"
+        )
         return AnimationGuard(windowScale, transitionScale, accelerometerRotation, userRotation)
     }
 
