@@ -463,4 +463,138 @@ class ModeTransitionWaitLogicTest {
         assertFalse(ModeTransitionTiming.isSafePackageName(""))
         assertFalse("单个词不是包名", ModeTransitionTiming.isSafePackageName("clock"))
     }
+
+    // ------------------------------------------------------------------
+    // 任务 90JD1：进桌面时「三条件全满足才收」
+    // ------------------------------------------------------------------
+
+    /**
+     * 任务 90JD1 要求 2：`EnterDesktop` 的结束条件有**三条**——
+     * ① launcher 窗口已画出首帧（由调用方置 [ModeTransitionWaitLogic.decide] 的 `targetSeen`）
+     * ② 显示方向已稳定（`rotationStable`，连续两次采样一致）
+     * ③ 冻结动作已完成（`actionFinished`）
+     * 三条全满足才是 DONE；少任何一条都要继续等（除非兜底命中）。
+     */
+    @Test
+    fun enterDesktop_needsAllThreeConditions() {
+        // ① 只差目标确认：动作做完、方向稳定，但窗口还没画出来 → 等
+        assertEquals(
+            "launcher 首帧没确认：不许收",
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = false,
+                actionFinished = true,
+                actionFinishedElapsedMs = 500,
+                elapsedMs = 900,
+                targetProcessSeen = false,
+                targetProcessAlive = null,
+                rotationStable = true
+            )
+        )
+
+        // ② 只差方向稳定：目标已上屏、动作已完成，但屏幕还在转 → 等
+        assertEquals(
+            "首帧到了、冻结也做完了，但方向还在变：仍然不许收（这正是「遮罩断开」的成因）",
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 500,
+                elapsedMs = 900,
+                targetProcessSeen = false,
+                targetProcessAlive = null,
+                rotationStable = false
+            )
+        )
+
+        // ③ 只差动作完成：目标上屏 + 方向稳定，但冻结还在跑 → 等
+        assertEquals(
+            "冻结还没跑完：不许收",
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = false,
+                actionFinishedElapsedMs = null,
+                elapsedMs = 900,
+                targetProcessSeen = false,
+                targetProcessAlive = null,
+                rotationStable = true
+            )
+        )
+
+        // 三条都满足 → 收
+        assertEquals(
+            "三条全满足才收",
+            ModeTransitionVerdict.DONE,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 500,
+                elapsedMs = 900,
+                targetProcessSeen = false,
+                targetProcessAlive = null,
+                rotationStable = true
+            )
+        )
+    }
+
+    /**
+     * 方向一直不稳定时，**不许**无限挂着：20 秒死锁兜底照样生效（三条兜底保留）。
+     */
+    @Test
+    fun enterDesktop_stillHasDeadlockFallbackWhenRotationNeverSettles() {
+        assertEquals(
+            ModeTransitionVerdict.KEEP_WAITING,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 500,
+                elapsedMs = 19_999,
+                targetProcessSeen = false,
+                targetProcessAlive = null,
+                rotationStable = false
+            )
+        )
+        assertEquals(
+            "满 20 秒仍然只等方向：兜底③必须兜住",
+            ModeTransitionVerdict.DEADLOCK_TIMEOUT,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FOREGROUND,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 500,
+                elapsedMs = 20_000,
+                targetProcessSeen = false,
+                targetProcessAlive = null,
+                rotationStable = false
+            )
+        )
+    }
+
+    /**
+     * 段二（进桌搭）不判方向稳定：默认参数是 `true`，行为与 90JD 完全一致。
+     *
+     * 为什么不做：进桌搭的目标是时钟（横屏应用），它自己就会要求显示方向变成横屏，
+     * 遮罩方向在那一刻本来就该跟着走；这一段另有「首帧 + 动作完成」两道闸。
+     */
+    @Test
+    fun enterDeskIgnoresRotationGateByDefault() {
+        assertEquals(
+            ModeTransitionVerdict.DONE,
+            ModeTransitionWaitLogic.decide(
+                wait = ModeTransitionWait.FIRST_FRAME,
+                targetSeen = true,
+                actionFinished = true,
+                actionFinishedElapsedMs = 4_000,
+                elapsedMs = 4_300,
+                targetProcessSeen = true,
+                targetProcessAlive = true
+            )
+        )
+    }
 }

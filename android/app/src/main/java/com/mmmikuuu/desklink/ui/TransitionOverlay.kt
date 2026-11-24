@@ -9,14 +9,18 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.SensorManager
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -1128,6 +1132,30 @@ object ModeTransitionTiming {
         return null
     }
 
+    /**
+     * 只看「单词」的旋转解析（任务 90JD1）。
+     *
+     * 与 [parseDisplayRotation] 的区别：那个要求整行里带 `mDisplayRotation=` 前缀；
+     * 这个直接在一段文本里找第一个 `ROTATION_数字`，因为真机命令用的是
+     * `dumpsys window displays | grep -m1 -oE 'ROTATION_[0-9]+'`（只回一个单词）。
+     *
+     * @return 0/1/2/3；找不到返回 null（调用方不许猜）
+     */
+    fun parseRotationWord(raw: String): Int? {
+        if (raw.isBlank()) return null
+        val match = ROTATION_WORD_REGEX.find(raw) ?: return null
+        return when (match.groupValues[0]) {
+            "ROTATION_90" -> GravityRotationRules.ROTATION_90
+            "ROTATION_180" -> GravityRotationRules.ROTATION_180
+            "ROTATION_270" -> GravityRotationRules.ROTATION_270
+            "ROTATION_0" -> GravityRotationRules.ROTATION_0
+            else -> null
+        }
+    }
+
+    /** `ROTATION_0` / `ROTATION_90` / `ROTATION_180` / `ROTATION_270` 这四个单词。 */
+    private val ROTATION_WORD_REGEX = Regex("""ROTATION_(0|90|180|270)""")
+
     /** 包名白名单：只允许拼进 shell 的合法包名（防命令注入）。 */
     private val PACKAGE_NAME_REGEX = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+""")
 
@@ -1243,6 +1271,270 @@ object ModeTransitionTiming {
     }
 }
 
+// ----------------------------------------------------------------------
+// 重力方向（任务 90JD1）
+// ----------------------------------------------------------------------
+
+/**
+ * 「遮罩该按哪个方向摆」的**纯规则**（任务 90JD1）。
+ *
+ * 为什么要有这一层：遮罩是 `TYPE_APPLICATION_OVERLAY` 全屏窗口，**它没有「自己的方向」**——
+ * 屏幕上能看到什么方向，完全由「显示方向」决定；而显示方向默认跟着**前台应用**的要求走
+ * （进桌面时 launcher 竖屏、进桌搭时时钟横屏），于是转场期间一定会转屏，遮罩也跟着转。
+ *
+ * 本卡的硬性要求是「方向跟**重力**（手上怎么拿），不跟前台应用」，做法是：
+ * 1. 用 [GravityRotationTracker]（`OrientationEventListener`，传感器）读设备物理姿态；
+ * 2. 转场期间把 `user_rotation` 锁到这个方向（见 `CoreService.disableSystemAnimations`）；
+ * 3. 收遮罩后把 `user_rotation` / `accelerometer_rotation` 还原成调用前的值。
+ *
+ * 这里只有纯换算：给角度，返回 0/1/2/3。**绝不用** `configuration.orientation`，
+ * 也**绝不用**前台应用的 `screenOrientation`（那是本卡第一个硬性禁令）。
+ */
+object GravityRotationRules {
+
+    /**
+     * 四个旋转值的字面量。
+     *
+     * 与 `android.view.Surface.ROTATION_0/90/180/270`（= 0/1/2/3）逐字对应，
+     * 也等于 `settings put system user_rotation` 的取值。刻意写成字面量：
+     * JVM 单测跑在「没有 Android 实现」的环境里（`returnDefaultValues = true`），
+     * 直接用字面量能保证单测验的是**同一套数字**，不是被 mock 掉的 0。
+     */
+    const val ROTATION_0: Int = 0
+    const val ROTATION_90: Int = 1
+    const val ROTATION_180: Int = 2
+    const val ROTATION_270: Int = 3
+
+    /**
+     * 重力角度（0–359，`OrientationEventListener` 的输出）→ 显示旋转值（0/1/2/3）。
+     *
+     * 换算表（手机自然方向是竖屏；AOSP 对「设备物理姿态 → 显示旋转」的标准换算）：
+     *
+     * | 重力角度 | 设备怎么拿 | 锁定值 |
+     * |---|---|---|
+     * | 0（含 315–359） | 正着竖持 | `ROTATION_0` |
+     * | 90（45–134） | 顺时针转 90°（横持，左边朝上） | `ROTATION_270` |
+     * | 180（135–224） | 倒着竖持 | `ROTATION_180` |
+     * | 270（225–314） | 顺时针转 270°（横持，右边朝上） | `ROTATION_90` |
+     *
+     * 为什么 90° 对应 `ROTATION_270`：屏幕内容是**反向补偿**设备的旋转的，
+     * 设备顺时针转 90°，内容要逆时针转 90° 才「正」；这两个值是标准换算，不是笔误。
+     *
+     * 注意：本机是手机（自然方向竖屏）。如果以后上平板（自然方向横屏），
+     * 这张表要按 `Display.getNaturalWidth/Height` 再翻一次，届时另开卡。
+     */
+    fun surfaceRotationOf(orientationDegrees: Int): Int {
+        val d = normalize(orientationDegrees)
+        return when {
+            d < 45 -> ROTATION_0
+            d < 135 -> ROTATION_270
+            d < 225 -> ROTATION_180
+            d < 315 -> ROTATION_90
+            else -> ROTATION_0
+        }
+    }
+
+    /** 旋转值 → 角度（0/90/180/270），只给日志与单测看，不参与任何判定。 */
+    fun degreesOf(rotation: Int): Int = when (rotation) {
+        ROTATION_90 -> 90
+        ROTATION_180 -> 180
+        ROTATION_270 -> 270
+        else -> 0
+    }
+
+    /** 这个旋转值是不是横屏姿态（90 / 270）。 */
+    fun isLandscape(rotation: Int): Boolean =
+        rotation == ROTATION_90 || rotation == ROTATION_270
+
+    /** 把任意角度收进 [0, 360)，负数也能正确换算（传感器偶发给 -1 时不至于算错）。 */
+    fun normalize(degrees: Int): Int = ((degrees % 360) + 360) % 360
+
+    /**
+     * 重力样本最长可以用多久（毫秒）。
+     *
+     * 5Hz 的监听器正常每 200ms 刷新一次；超过 1.5 秒没新样本，说明传感器停了、
+     * 设备平放了、或者进程被冻结过 —— 这种「陈旧方向」比「不锁方向」更危险。
+     */
+    const val MAX_SAMPLE_AGE_MS: Long = 1_500L
+
+    /**
+     * 这枚重力样本现在还能不能用（任务 90JD1）。
+     *
+     * 为什么要单独抽出来：真机上「上一次横着拿过一下、现在平放在桌上」会让监听器停止回调，
+     * 只剩一个陈旧角度；如果拿它去锁方向，转场会把整块屏幕掰成横屏（本卡要消灭的现象）。
+     * 判定条件就两条：角度有效（>= 0）且样本不旧于 [MAX_SAMPLE_AGE_MS]。
+     */
+    fun isUsable(sampledAtElapsed: Long, nowElapsed: Long): Boolean =
+        sampledAtElapsed > 0L && nowElapsed - sampledAtElapsed <= MAX_SAMPLE_AGE_MS
+}
+
+/**
+ * 「显示方向稳定了没有」的判定（任务 90JD1）。
+ *
+ * 口径（任务要求）：**连续两次采样一致**才算稳定。第一次采样只用来记住基准；
+ * 之后只要有一次不一样，就作废重来（不稳定的转屏中途绝不能算数）。
+ *
+ * 为什么需要它：切到桌面时，如果只等「launcher 窗口画出首帧」就收起遮罩，
+ * 有可能正好卡在「屏幕还在转」的那一帧 —— 遮罩一撤，用户就看到半转不转的画面，
+ * 观感上就是「遮罩断了」。加上这一条之后，收的时机被推到「方向不再变化」之后。
+ *
+ * 纯逻辑、无 Android 依赖，JVM 单测直接覆盖。
+ */
+class RotationStabilitySampler {
+
+    /** 上一次的有效采样；null = 还没采过。 */
+    private var last: Int? = null
+
+    /** 已经满足「连续两次一致」了吗。 */
+    @Volatile
+    var isStable: Boolean = false
+        private set
+
+    /**
+     * 喂一次采样。
+     *
+     * @param rotation 本次读到的显示旋转（0–3）；null = 这次没读到（不许当成「一致」）
+     * @return 本次采样之后是否已经稳定
+     */
+    fun sample(rotation: Int?): Boolean {
+        if (rotation == null) return isStable
+        val previous = last
+        last = rotation
+        isStable = previous == rotation
+        return isStable
+    }
+
+    /** 新的一次转场要重新开始数（上一次的稳定不能顺延）。 */
+    fun reset() {
+        last = null
+        isStable = false
+    }
+}
+
+/**
+ * 读**重力方向**的唯一实现（任务 90JD1）。
+ *
+ * 用 [OrientationEventListener]（内部就是加速度计 / 重力传感器），**不是**
+ * `configuration.orientation`，也**不是**前台应用的 `screenOrientation`。
+ *
+ * 用法：
+ * 1. 服务启动时在主线程 `start()`（一次就好，长期挂着，代价是传感器 5Hz 左右）；
+ * 2. 每次转场开始前 `snapshot()` 取**一次**方向，之后整段转场都用这个值
+ *    （任务要求：显示期间不许再变）；
+ * 3. 服务销毁时 `stop()`。
+ *
+ * 线程约定：`start()` / `stop()` 必须在主线程；`snapshot()` 任意线程可读。
+ */
+class GravityRotationTracker(context: Context) {
+
+    /** 最近一次读到的重力角度（0–359）；-1 = 当前**没有有效方向**（还没收到过 / 设备平放）。 */
+    @Volatile
+    private var lastDegrees: Int = -1
+
+    /** 最近一次读到的时间（`SystemClock.elapsedRealtime`），用来判断样本有多旧。 */
+    @Volatile
+    private var lastAtElapsed: Long = 0L
+
+    /**
+     * 监听器。`SENSOR_DELAY_NORMAL` 大约 5Hz，只存一个整数，不做任何计算，
+     * 对电量的影响可以忽略（真机上长期挂着的代价写在报告里）。
+     *
+     * **关键一条（2026-11-24 真机踩到）**：设备平放在桌上时，`OrientationEventListener`
+     * 会持续回调 [ORIENTATION_UNKNOWN]。这时必须**把已有样本作废**，不能沿用上一次的值 ——
+     * 否则「上午横着拿过一下、现在平放在桌上」会被判成横屏，转场时把整块屏幕掰成横屏，
+     * 遮罩也跟着转（正是本卡要消灭的现象）。平放 = 判断不了「手上怎么拿」= 本次不锁方向。
+     */
+    private val listener = object : OrientationEventListener(
+        context.applicationContext,
+        SensorManager.SENSOR_DELAY_NORMAL
+    ) {
+        override fun onOrientationChanged(orientation: Int) {
+            if (orientation == ORIENTATION_UNKNOWN) {
+                // 平放 / 传感器给不出方向：作废，让 snapshot() 返回 null（本次不锁方向）
+                lastDegrees = -1
+                return
+            }
+            lastDegrees = orientation
+            lastAtElapsed = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private var started: Boolean = false
+
+    /** 开始监听（主线程；重复调用只生效一次）。 */
+    fun start() {
+        if (started) return
+        started = true
+        val available = listener.canDetectOrientation()
+        if (!available) {
+            Log.w(TAG, "重力方向监听不可用（传感器被禁用 / 设备不支持）→ 本次转场不锁方向")
+            return
+        }
+        try {
+            listener.enable()
+            Log.i(TAG, "重力方向监听已启动（OrientationEventListener，SENSOR_DELAY_NORMAL ≈ 5Hz）")
+        } catch (e: Exception) {
+            Log.e(TAG, "启动重力方向监听失败（转场不锁方向，遮罩仍会显示）", e)
+        }
+    }
+
+    /** 停止监听（主线程；服务销毁时调用）。 */
+    fun stop() {
+        if (!started) return
+        started = false
+        try {
+            listener.disable()
+            Log.i(TAG, "重力方向监听已停止")
+        } catch (e: Exception) {
+            Log.w(TAG, "停止重力方向监听失败（不影响功能）：${e.message}")
+        }
+    }
+
+    /**
+     * 取一次「现在手上是怎么拿的」。
+     *
+     * @return null = 设备平放 / 传感器不可用 / 样本太旧（超过 [MAX_SAMPLE_AGE_MS]）；
+     *   这时调用方**不许**拿 `configuration.orientation` 或前台应用方向来兜底，
+     *   只能「不锁方向」并在日志里说明（本卡硬性要求 1）。
+     */
+    fun snapshot(): GravityRotation? {
+        val degrees = lastDegrees
+        if (degrees < 0) return null
+        val sampledAt = lastAtElapsed
+        if (!GravityRotationRules.isUsable(sampledAt, SystemClock.elapsedRealtime())) return null
+        return GravityRotation(
+            orientationDegrees = GravityRotationRules.normalize(degrees),
+            surfaceRotation = GravityRotationRules.surfaceRotationOf(degrees),
+            sampledAtElapsed = sampledAt
+        )
+    }
+
+    companion object {
+        /** 样本最老可以用多久（毫秒），与 [GravityRotationRules.MAX_SAMPLE_AGE_MS] 同一口径。 */
+        const val MAX_SAMPLE_AGE_MS: Long = GravityRotationRules.MAX_SAMPLE_AGE_MS
+    }
+}
+
+/**
+ * 一次「重力方向」采样结果（任务 90JD1）。
+ *
+ * @param orientationDegrees 原始重力角度（0–359，日志用）
+ * @param surfaceRotation 换算出来的显示旋转（0–3，直接写进 `user_rotation`）
+ * @param sampledAtElapsed 采样时刻（开机毫秒），用来判断这枚样本有多旧
+ */
+data class GravityRotation(
+    val orientationDegrees: Int,
+    val surfaceRotation: Int,
+    val sampledAtElapsed: Long
+) {
+    /** 日志写法：`重力=270°（横屏）→ 锁定 user_rotation=1`。 */
+    fun describe(): String =
+        "重力=${orientationDegrees}°（" +
+            (if (GravityRotationRules.isLandscape(surfaceRotation)) "横屏" else "竖屏") +
+            "）→ 锁定 user_rotation=${surfaceRotation}（" +
+            GravityRotationRules.degreesOf(surfaceRotation) + "°）"
+}
+
 /**
  * 一次遮罩**为什么收起**（任务 90JD）。
  *
@@ -1354,10 +1646,41 @@ object ModeTransitionWaitLogic {
     const val MIN_VISIBLE_MS: Long = 600L
 
     /**
+     * 窗口 dump 读不到目标窗口时，允许「前台连续命中几次」就认账（任务 90JD1）。
+     *
+     * 为什么需要：`parseWindowFirstFrame` 靠 `Window #` 行里的 `包名/Activity` 认窗口；
+     * 个别 ROM（或窗口还没建出来的那一瞬）会解析不到，返回 null（= 查不出来）。
+     * 如果死等 `HAS_DRAWN`，遮罩只能靠「动作完成 + 1.5 秒宽限」收，正常路径会被拖慢。
+     *
+     * 折中口径：`frameDrawn == true` 立刻认；`frameDrawn == null` 且「前台连续两次都是目标」
+     * 也认（此时 `dumpsys activity` 已经两次说它在最前面了，足够作为「已经上屏」的证据）。
+     * `frameDrawn == false`（明确说还没画完）永不认。
+     */
+    const val WINDOW_UNKNOWN_FOREGROUND_HITS: Int = 2
+
+    /**
+     * 目标是否算「已经确认上屏」（任务 90JD1）。
+     *
+     * 三个输入分别对应三种真机现象：
+     * - `frameDrawn == true`：窗口 `mHasSurface=true` + `mDrawState=HAS_DRAWN`，最硬的证据；
+     * - `frameDrawn == null`：这次没解析到窗口（ROM 字段不同 / 还没建），退到「前台连续命中」；
+     * - `foregroundHits`：**连续**几次探测到「前台就是目标」（中途变过就清零）。
+     */
+    fun confirmTarget(
+        frameDrawn: Boolean?,
+        foregroundHits: Int,
+        unknownHits: Int = WINDOW_UNKNOWN_FOREGROUND_HITS
+    ): Boolean = when (frameDrawn) {
+        true -> true
+        false -> false
+        null -> foregroundHits >= unknownHits
+    }
+
+    /**
      * 判定一次探测的结果，**判定顺序本身就是口径**，单测逐条锁死：
      *
-     * 1. 目标已确认（[targetSeen]：段一=到前台 / 段二=首帧）**且**动作已完成
-     *    → [ModeTransitionVerdict.DONE]（哪怕已经超过 20 秒也认）；
+     * 1. 目标已确认（[targetSeen]：段一=到前台**且窗口已画出首帧** / 段二=首帧）**且**动作已完成
+     *    **且**显示方向已稳定（[rotationStable]）→ [ModeTransitionVerdict.DONE]（哪怕已经超过 20 秒也认）；
      * 2. 段二里「目标进程曾经活着 → 现在查不到」→ [ModeTransitionVerdict.TARGET_PROCESS_GONE]（兜底①）；
      * 3. 动作已完成、目标却一直没确认，且过了 [actionGraceMs] → [ModeTransitionVerdict.ACTION_DONE_NO_TARGET]；
      * 4. 已显示时间 ≥ [deadlockMs] → [ModeTransitionVerdict.DEADLOCK_TIMEOUT]（兜底③）；
@@ -1367,15 +1690,20 @@ object ModeTransitionWaitLogic {
      * 再把时钟置顶」，时钟首帧出现时后台还没起完；回主面板也一样 —— 主面板先到前台，
      * 冻结还在跑。只按「到前台」收，冻结完成那一下就在遮罩外面了（2026-11-23 真机反馈）。
      *
+     * 为什么「方向稳定」也是条件（任务 90JD1 要求 2）：只等 launcher 首帧就收，可能正好收在
+     * 「屏幕还在转」的那一帧；遮罩一撤就看到半转不转的画面，观感就是「遮罩断开」。
+     * 要求「连续两次采样一致」（[RotationStabilitySampler]）之后才收，收的时机一定在转屏结束之后。
+     *
      * 注意：**没有**「等够 N 秒就收」这条正常路径 —— 20 秒只用于异常兜底，日志写明命中哪一条。
      *
      * @param wait 收的判据（段一=到前台 / 段二=首帧）
-     * @param targetSeen 目标是否已确认（段一=到前台 / 段二=首帧 HAS_DRAWN）
+     * @param targetSeen 目标是否已确认（段一=到前台且首帧 / 段二=首帧 HAS_DRAWN）
      * @param actionFinished 状态机是否已发「转场结束」（冻结 / 解冻 / 启动全部做完）
      * @param actionFinishedElapsedMs 动作完成那一刻「遮罩已显示多少毫秒」；null = 还没完成
      * @param targetProcessSeen 本次遮罩期间是否见过目标进程活着；没见过就不判兜底①，
      *   否则「应用本来就还没启动」会被误判成「进程消失」
      * @param targetProcessAlive 本次探针结果：true 活着 / false 没了 / null 查不出来
+     * @param rotationStable 显示方向是否已「连续两次采样一致」；段二（进桌搭）不判这一条，传 true
      */
     fun decide(
         wait: ModeTransitionWait,
@@ -1385,10 +1713,11 @@ object ModeTransitionWaitLogic {
         elapsedMs: Long,
         targetProcessSeen: Boolean,
         targetProcessAlive: Boolean?,
+        rotationStable: Boolean = true,
         deadlockMs: Long = DEADLOCK_MS,
         actionGraceMs: Long = ACTION_DONE_GRACE_MS
     ): ModeTransitionVerdict {
-        if (targetSeen && actionFinished) {
+        if (targetSeen && actionFinished && rotationStable) {
             return ModeTransitionVerdict.DONE
         }
         if (wait == ModeTransitionWait.FIRST_FRAME && targetProcessSeen && targetProcessAlive == false) {

@@ -73,6 +73,9 @@ class ModeControllerTest {
         /** 解冻被调到时的回调：任务 90JD 用它断言「解冻阶段没有遮罩」。 */
         var onUnsuspend: (() -> Unit)? = null
 
+        /** 冻结被调到时的回调：任务 90JD1 用它断言「冻结跑的时候遮罩还盖着」。 */
+        var onSuspend: (() -> Unit)? = null
+
         /** 启动被调到时的回调：任务 90JD 用它断言「遮罩在 startActivity 之前就铺好了」。 */
         var onLaunch: ((String) -> Unit)? = null
 
@@ -87,6 +90,7 @@ class ModeControllerTest {
         }
 
         override suspend fun suspendAll(pkgs: List<String>): List<PackageResult> {
+            onSuspend?.invoke()
             calls += pkgs.map { "suspend:$it" }
             return pkgs.map { pkg ->
                 if (pkg in failPackages) {
@@ -140,6 +144,17 @@ class ModeControllerTest {
         /** 下一次弹面板走哪条路径（默认主路径成功）。 */
         var panelOutcome: PanelOutcome = PanelOutcome(PanelMethod.ACTIVITY, "测试：主路径成功")
 
+        /**
+         * 按顺序消费的面板结果队列（任务 90JD1 用）。
+         *
+         * 关机兜底要验「第 1 次失败 → 重试一次 → 通知 / 仍失败」，需要两次调用返回**不同**结果；
+         * 队列非空时优先取队列，取空后回落到 [panelOutcome]。
+         */
+        val panelQueue: ArrayDeque<PanelOutcome> = ArrayDeque()
+
+        /** 前 N 次 `showPanel()` 直接抛异常（模拟「拉起被系统拦 + 通知也发不出去」）。 */
+        var panelThrows: Int = 0
+
         /** 亮的亮屏 / 熄屏命令是否成功。 */
         var screenOk: Boolean = true
 
@@ -165,7 +180,11 @@ class ModeControllerTest {
 
         override suspend fun showPanel(): PanelOutcome {
             calls += "panel"
-            return panelOutcome
+            if (panelThrows > 0) {
+                panelThrows -= 1
+                throw IllegalStateException("测试：拉起面板时抛异常")
+            }
+            return panelQueue.removeFirstOrNull() ?: panelOutcome
         }
 
         override suspend fun showFullScreenIntentGuide() {
@@ -335,6 +354,175 @@ class ModeControllerTest {
         assertEquals("模式不能变", modeBefore, h.controller.state.value.uiMode)
         assertEquals("一个包都不许冻", suspendedBefore, h.packages.suspended.toSet())
         assertFalse("不许熄屏", h.actions.calls.contains("sleep"))
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90JD1：关机落点与三条兜底
+    // ------------------------------------------------------------------
+
+    /**
+     * 兜底顺序第 1 步：第一次拉面板失败（FAILED）→ **重试一次**成功后照常熄屏。
+     *
+     * 现场：HyperOS 拦后台启动 Activity 时是「静默失败」，`showPanel()` 内部等 1.2 秒
+     * 才发现主界面没到前台；紧接着第二次往往就能成（第一次拉起把进程顶到前台了）。
+     */
+    @Test
+    fun powerOff_firstPanelFailed_retriesOnceThenSleeps() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.actions.panelQueue.addLast(PanelOutcome(PanelMethod.FAILED, "测试：第一次被拦"))
+        h.actions.panelQueue.addLast(PanelOutcome(PanelMethod.ACTIVITY, "测试：重试成功"))
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertEquals("必须调两次 showPanel（第 1 次 + 重试一次）", 2, h.actions.calls.count { it == "panel" })
+        assertTrue("重试成功后照常熄屏", h.actions.calls.contains("sleep"))
+        assertEquals("落点必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /**
+     * 兜底顺序第 2 步：两次都不成 ACTIVITY，但**全屏 Intent 通知**发出去了 → 仍算「已唤起」，熄屏。
+     *
+     * 为什么这里允许熄屏：通知已经在通知栏 / 锁屏上，息屏后点一下就是面板；
+     * 而「不熄屏」只留给「通知也发不出去」那种彻底失败。
+     */
+    @Test
+    fun powerOff_fullScreenNotificationCountsAsShown() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.actions.panelQueue.addLast(PanelOutcome(PanelMethod.FAILED, "测试：第一次被拦"))
+        h.actions.panelQueue.addLast(
+            PanelOutcome(PanelMethod.FULL_SCREEN_NOTIFICATION, "测试：已发全屏通知")
+        )
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertEquals(2, h.actions.calls.count { it == "panel" })
+        assertTrue("通知已发出 → 可以熄屏", h.actions.calls.contains("sleep"))
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /**
+     * 兜底顺序第 3 步：两次都失败（含抛异常）→ **不熄屏**，模式仍是 PANEL，且必须留中文提示。
+     *
+     * 这是「关机落到桌面」的正面防线：屏幕不黑，用户能直接看到「面板没起来」。
+     */
+    @Test
+    fun powerOff_allPanelAttemptsFailed_keepsScreenOnAndStaysPanel() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.actions.panelQueue.addLast(PanelOutcome(PanelMethod.FAILED, "测试：第一次被拦"))
+        h.actions.panelQueue.addLast(PanelOutcome(PanelMethod.FAILED, "测试：重试也被拦"))
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertEquals("必须真的重试过一次", 2, h.actions.calls.count { it == "panel" })
+        assertFalse("彻底失败时**不许**熄屏", h.actions.calls.contains("sleep"))
+        assertEquals("结束状态必须是 PANEL", UiMode.PANEL, h.controller.state.value.uiMode)
+        val message = h.controller.state.value.message.orEmpty()
+        assertTrue("必须给用户一句中文说明，实际=$message", message.contains("取消熄屏"))
+    }
+
+    /** 抛异常也走同一条兜底链（不许把异常吞掉当成功）。 */
+    @Test
+    fun powerOff_panelThrows_retriesAndDoesNotSleep() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.actions.panelThrows = 2
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertEquals("抛异常也要重试一次", 2, h.actions.calls.count { it == "panel" })
+        assertFalse("两次都抛异常 → 不熄屏", h.actions.calls.contains("sleep"))
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /** 关机也会铺转场遮罩，且等的是**主面板**（任务要求 4：落点 PANEL）。 */
+    @Test
+    fun powerOff_triggersMaskTargetingConsole() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        // 注意：这里是「刚 dispatch 完、动作还没跑」的那一帧
+        val token = h.controller.transition.value
+        assertNotNull("关机必须铺遮罩（否则冻结那 1.5 秒是裸的）", token)
+        assertEquals("关机落点是主面板", ModeTransitionTarget.CONSOLE, token!!.target)
+        assertEquals("等主面板到前台（+窗口首帧）", ModeTransitionWait.FOREGROUND, token.wait)
+
+        advanceUntilIdle()
+        assertNull("动作做完要发转场结束信号", h.controller.transition.value)
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90JD1：桌面 → 面板「先铺遮罩、后开面板」
+    // ------------------------------------------------------------------
+
+    /**
+     * `ReturnToConsole` 的顺序：**信号先发出**（遮罩先铺），动作（冻结）在后；
+     * 动作跑完才发「转场结束」。
+     *
+     * 为什么这么测：真正 addView 的窗口在 `CoreService`（JVM 单测里不存在），
+     * 状态机能保证的是「信号在动作之前」——这正是「先铺后现」在状态机这一侧的全部要求；
+     * 窗口侧另由 `CoreService` 的「面板窗口 HAS_DRAWN 才收」保证（真机日志取证）。
+     */
+    @Test
+    fun returnToConsole_maskSignalPrecedesFreezeAction() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+
+        // dispatch 刚返回：信号已经在，动作还没开始（事件还排在队列里）
+        val token = h.controller.transition.value
+        assertNotNull("遮罩信号必须在动作之前就发出去", token)
+        assertEquals(ModeTransitionTarget.CONSOLE, token!!.target)
+        assertEquals("等主面板到前台（+ 窗口首帧）", ModeTransitionWait.FOREGROUND, token.wait)
+        assertTrue(
+            "此刻还没有任何冻结动作（动作还排在队列里）",
+            h.packages.calls.none { it.startsWith("suspend:") }
+        )
+
+        advanceUntilIdle()
+        assertTrue("动作必须真的执行了冻结", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertNull("动作完成后才发「转场结束」", h.controller.transition.value)
+        assertEquals("落点：主面板", UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /**
+     * 「先铺后现」的另一半：**冻结正在跑的时候**，遮罩信号必须仍然在（不许提前收）。
+     *
+     * 测法：在假包操作的 `suspendAll` 里读一次 `transition.value` —— 那一刻正是真机上
+     * 「动作已开始、还没结束」的现场。
+     */
+    @Test
+    fun returnToConsole_maskStillUpWhileFreezeRunning() = runTest {
+        val h = Harness(this)
+        var during: ModeTransition? = null
+        var sawNull = false
+        h.packages.onSuspend = {
+            during = h.controller.transition.value
+            if (during == null) sawNull = true
+        }
+
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+        advanceUntilIdle()
+
+        assertNotNull("冻结期间的观察点必须被调到（否则本用例没测到东西）", during)
+        assertFalse("冻结跑的时候遮罩不许已经收掉", sawNull)
+        assertEquals(ModeTransitionTarget.CONSOLE, during!!.target)
+        assertNull("冻结结束后才收", h.controller.transition.value)
     }
 
     // ------------------------------------------------------------------
@@ -783,7 +971,12 @@ class ModeControllerTest {
     // 任务 90I：转场门
     // ------------------------------------------------------------------
 
-    /** 只有三条用户主动切模式的事件触发转场；自动冻结等 11 条一律不触发。 */
+    /**
+     * 只有用户主动切模式的事件（+ 关机）触发转场；自动冻结等 10 条一律不触发。
+     *
+     * 2026-11-24（任务 90JD1）：开闸表新增 `PowerOff` —— 关机那条路径也要盖住，
+     * 否则「冻结 → 回主面板 → 熄屏」这 1.5–3 秒是裸的（使用者反馈「关机时同样断开」）。
+     */
     @Test
     fun transitionGate_onlyThreeUserModeEventsTrigger() {
         val all = listOf(
@@ -804,13 +997,14 @@ class ModeControllerTest {
         )
         val triggered = all.filter { ModeTransitionGate.shouldTransition(it) }
         assertEquals(
-            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole / ToggleManualFreeze 触发转场" +
-                "（最后一条是 2026-11-24 使用者要求补的：悬浮面板的「模式切换」）",
+            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole / ToggleManualFreeze / PowerOff 触发转场" +
+                "（ToggleManualFreeze 是 2026-11-24 使用者要求补的；PowerOff 是 90JD1 为了让关机不裸切补的）",
             setOf(
                 ModeEvent.EnterDesk,
                 ModeEvent.EnterDesktop,
                 ModeEvent.ReturnToConsole,
-                ModeEvent.ToggleManualFreeze
+                ModeEvent.ToggleManualFreeze,
+                ModeEvent.PowerOff
             ),
             triggered.toSet()
         )
@@ -818,6 +1012,7 @@ class ModeControllerTest {
         assertEquals(ModeTransitionTarget.LAUNCHER, ModeTransitionGate.targetOf(ModeEvent.EnterDesktop))
         assertEquals(ModeTransitionTarget.DESK_FOREGROUND, ModeTransitionGate.targetOf(ModeEvent.EnterDesk))
         assertEquals(ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.ReturnToConsole))
+        assertEquals("关机落点是主面板", ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.PowerOff))
         assertNull(ModeTransitionGate.targetOf(ModeEvent.WsDown))
 
         // 悬浮面板的切换：当前冻着 → 这次解冻进桌搭（等首帧）；当前没冻 → 这次冻结回桌面（等到前台）
@@ -865,7 +1060,9 @@ class ModeControllerTest {
     fun transitionGate_ackTimeout_doesNotBlockForever() = runTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.EnterDesktop)
-        assertEquals(500L, ModeTransitionGate.ACK_TIMEOUT_MS)
+        // 2026-11-24：上一条提交（0a48d5a）把回执超时从 500ms 放宽到 1200ms（root 守卫要 0.4–1.3 秒），
+        // 但漏改了这条断言，基线因此一直是红的；本卡顺手修正（已写进 90JD1 报告 §六）。
+        assertEquals(1200L, ModeTransitionGate.ACK_TIMEOUT_MS)
 
         // 不调 notifyTransitionReady：直接让虚拟时间跑到超时
         advanceUntilIdle()

@@ -68,7 +68,16 @@ enum class ModeTransitionTarget {
  * 换句话说：`wait` 只决定**收**的条件，不再决定**铺**的时刻 —— 铺的时刻统一是「用户点下去的那一帧」。
  */
 enum class ModeTransitionWait {
-    /** 段一：等「目标到前台 + 动作完成」（进桌面 / 回主面板；动作 0.5–1.8 秒）。 */
+    /**
+     * 段一：等「目标**到前台且窗口画出首帧** + 动作完成 + 显示方向稳定」
+     * （进桌面 / 回主面板 / 关机；动作 0.5–1.8 秒）。
+     *
+     * 2026-11-24（任务 90JD1）加了两条：
+     * - 「窗口画出首帧」：只凭 `mResumedActivity` 会在屏幕上还显示旧界面的那一瞬就算命中，
+     *   回主面板时表现就是「面板还没真的画出来，遮罩先没了」；
+     * - 「显示方向稳定」：launcher 是竖屏、时钟是横屏，切桌面时屏幕会转一次；
+     *   只等首帧有可能收在转屏中途，用户看到的就是「遮罩断开」。
+     */
     FOREGROUND,
 
     /** 段二：等「目标首帧 + 动作完成」（进桌搭；动作 4.7–5.4 秒，必须等时钟真画出来）。 */
@@ -124,12 +133,17 @@ object ModeTransitionGate {
     const val ACK_TIMEOUT_MS: Long = 1200L
 
     /**
-     * 只有用户主动切「桌面 / 桌搭 / 面板」的三条事件才铺遮罩。
+     * 只有用户主动切「桌面 / 桌搭 / 面板」的事件、以及**电脑关机**，才铺遮罩。
      *
      * 刻意**不包含** `WsDown` 这类自动冻结：断链冻结是电脑端/网络触发的，
      * 用户没有在切模式，铺一层全屏遮罩只会让人以为误触（台账 V13-2）。
-     * 也不包含 `PowerOn` / `WakeSuccess` / `ToggleManualFreeze`：它们虽然可能间接改模式，
-     * 但属于自动链路或「冻结开关」语义，本任务卡只点名下面三条。
+     * 也不包含 `PowerOn` / `WakeSuccess`：它们虽然可能间接改模式，
+     * 但属于自动链路，铺遮罩反而会盖住「正在唤醒电脑」的过渡页。
+     *
+     * 2026-11-24（任务 90JD1）**新增 `PowerOff`**：使用者反馈「电脑关机时同样断开，
+     * 而且落到了桌面」。关机这条路径的动作序列是「冻结 → 回主面板 → 熄屏」，
+     * 全程 1.5–3 秒且会切前台；不铺遮罩就一定会看到桌面/时钟裸切。
+     * 这是对 90I「开闸事件表只 3 条」的第二次有意扩展，理由与验收见 90JD1 报告 §三。
      */
     private val TRIGGER_EVENTS: Set<ModeEvent> = setOf(
         ModeEvent.EnterDesktop,
@@ -138,7 +152,9 @@ object ModeTransitionGate {
         // 2026-11-24 使用者要求：悬浮面板的「模式切换」（桌面 / 桌搭来回切）也要有遮罩，
         // 否则在桌面上切桌搭时会直接看到 launcher → 时钟 的裸切换。
         // 这是对 90I「开闸事件表只 3 条」的有意扩展，已在 90JD 报告 §十五 登记。
-        ModeEvent.ToggleManualFreeze
+        ModeEvent.ToggleManualFreeze,
+        // 2026-11-24 任务 90JD1：电脑关机（1074）也要盖住，落点必须是主面板。
+        ModeEvent.PowerOff
     )
 
     /** 这个事件要不要先铺遮罩。 */
@@ -149,6 +165,8 @@ object ModeTransitionGate {
         ModeEvent.EnterDesktop -> ModeTransitionTarget.LAUNCHER
         ModeEvent.EnterDesk -> ModeTransitionTarget.DESK_FOREGROUND
         ModeEvent.ReturnToConsole -> ModeTransitionTarget.CONSOLE
+        // 关机复用「回到主面板」那条动作（enterConsole + showPanel），所以等主面板
+        ModeEvent.PowerOff -> ModeTransitionTarget.CONSOLE
         // 悬浮面板的切换要看「当前冻不冻」才知道往哪边切，见 [targetFor]
         else -> null
     }
@@ -688,6 +706,20 @@ class ModeController(
      *
      * 说明：冻结失败也继续走「面板 + 熄屏」—— 用户能看见的最后反馈不能因为一个包失败就没了，
      * 失败原因会逐包写进 [ModeState.steps] 与日志。
+     *
+     * ### 2026-11-24（任务 90JD1）修「关机落到桌面」
+     *
+     * 旧实现：`showPanel()` 抛异常 / 返回 FAILED 时只写一条 warning，然后照样熄屏 ——
+     * 屏幕黑掉前停在系统桌面，用户下次亮屏看到的就是桌面，而不是主面板。
+     *
+     * 现在的口径（任务要求 4）：落点**必须是** [UiMode.PANEL]，拉面板失败按顺序兜底
+     * 1. **重试一次**（`PanelLauncher` 内部是「startActivity → 全屏 Intent 通知」，
+     *    重试一次等于把两条路各再走一遍）；
+     * 2. 重试仍失败 → 这一步的「全屏 Intent 通知」已经在 1 里走过；若返回的是
+     *    [PanelMethod.FULL_SCREEN_NOTIFICATION]，说明「通知已发出、屏要点一下才铺开」，
+     *    按「已唤起」处理并写清走的哪条路；
+     * 3. 两条都不通 → **不熄屏**，保留当前界面 + 中文日志 + Debug 事件，
+     *    让用户亲眼看到「面板没起来」，而不是黑屏后一头雾水。
      */
     private suspend fun handlePowerOff(extras: List<String>) {
         val settings = settingsProvider()
@@ -711,23 +743,90 @@ class ModeController(
         // —— 与悬浮面板点「回到主面板」时走的是同一个函数，行为/日志/步骤完全一致。
         enterConsole(extras)
 
-        // 与悬浮面板那条路径一样：动作做完后由调用方拉起主面板。
-        val panel = try {
-            actions.showPanel()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "PowerOff：拉起主面板失败（继续熄屏）：${e.message}")
-            null
+        // ── 第 1 步：拉起主面板（失败就重试一次） ─────────────────────────────
+        var attempt = 1
+        var panel = tryShowPanelOnce(attempt)
+        if (panel == null || panel.method == PanelMethod.FAILED) {
+            Log.w(
+                TAG,
+                "PowerOff：第 $attempt 次拉起主面板失败（${describePanel(panel)}）→ " +
+                    "${POWER_OFF_PANEL_RETRY_DELAY_MS}ms 后重试一次（兜底第 1 步）"
+            )
+            delay(POWER_OFF_PANEL_RETRY_DELAY_MS)
+            attempt += 1
+            panel = tryShowPanelOnce(attempt)
         }
-        if (panel != null) {
-            Log.i(TAG, "PowerOff：已把主面板拉到前台（方式=${panel.method}），等 ${SHUTDOWN_PANEL_SETTLE_MS}ms 再熄屏")
-            if (panel.method == PanelMethod.ACTIVITY) {
+
+        when (panel?.method) {
+            PanelMethod.ACTIVITY -> {
+                Log.i(
+                    TAG,
+                    "PowerOff：第 $attempt 次已把主面板拉到前台（方式=ACTIVITY），" +
+                        "等 ${SHUTDOWN_PANEL_SETTLE_MS}ms 让首帧画出来再熄屏"
+                )
                 delay(SHUTDOWN_PANEL_SETTLE_MS)
+                sleepOrLog()
             }
-        } else {
-            Log.w(TAG, "PowerOff：主面板没能拉到前台（见上一条日志），熄屏后可能停在系统桌面")
+
+            PanelMethod.FULL_SCREEN_NOTIFICATION -> {
+                // 走到这里说明「后台启动 Activity」被系统拦了，面板靠全屏 Intent 通知唤起
+                // （任务要求 4 的兜底第 2 步：用全屏 Intent 通知唤起）。
+                Log.w(
+                    TAG,
+                    "PowerOff：第 $attempt 次主界面被拦，已改发**全屏 Intent 通知**唤起面板（${panel.detail ?: "原因未知"}）；" +
+                        "落点仍是主面板，随后熄屏"
+                )
+                DebugBus.emit {
+                    DebugEvent.Error(TAG, "关机弹面板降级为全屏通知：${panel.detail ?: "原因未知"}")
+                }
+                sleepOrLog()
+            }
+
+            PanelMethod.FAILED, null -> {
+                // 任务要求 4 的兜底第 3 步：**不要熄屏**，把当前界面留给用户看。
+                val detail = panel?.detail ?: "showPanel() 抛异常（详见上一条日志）"
+                Log.e(
+                    TAG,
+                    "PowerOff：主面板与全屏通知都没成功（$detail）→ **不熄屏**，" +
+                        "保留当前界面让用户看到发生了什么；模式仍是 ${_state.value.uiMode.displayName}"
+                )
+                DebugBus.emit { DebugEvent.Error(TAG, "关机回主面板彻底失败，已取消熄屏：$detail") }
+                _state.update {
+                    it.copy(
+                        message = "电脑关机了，但主面板没能拉起来（$detail）；已取消熄屏，请手动打开 DeskLink"
+                    )
+                }
+                Log.i(TAG, "PowerOff 结束：模式=${_state.value.uiMode.displayName}（未熄屏）")
+                return
+            }
         }
+
+        Log.i(TAG, "PowerOff 结束：模式=${_state.value.uiMode.displayName}（落点=主面板）")
+    }
+
+    /**
+     * 拉起主面板一次，异常也翻成 null（**绝不静默**：异常原因一定写日志）。
+     *
+     * @param attempt 第几次（只用于日志）
+     */
+    private suspend fun tryShowPanelOnce(attempt: Int): PanelOutcome? = try {
+        actions.showPanel()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "PowerOff：第 $attempt 次拉起主面板抛异常：${e.message}")
+        null
+    }
+
+    /** 面板结果的日志写法（给失败分支用）。 */
+    private fun describePanel(outcome: PanelOutcome?): String = when {
+        outcome == null -> "抛异常"
+        outcome.method == PanelMethod.FAILED -> "FAILED：${outcome.detail ?: "原因未知"}"
+        else -> "${outcome.method}：${outcome.detail ?: "无附加说明"}"
+    }
+
+    /** 熄屏；命令失败也要留痕（不改变落点，只是屏幕可能还亮着）。 */
+    private suspend fun sleepOrLog() {
         if (!actions.sleepScreen()) {
             Log.e(TAG, "PowerOff：熄屏命令（keyevent 223）没有执行成功，屏幕可能还亮着")
         }
@@ -1245,6 +1344,9 @@ class ModeController(
     companion object {
         /** 关机时拉起主面板后、熄屏前留给 Activity 起来的时间（毫秒）。 */
         private const val SHUTDOWN_PANEL_SETTLE_MS: Long = 800L
+
+        /** 关机时第 1 次拉面板失败后、重试前停一下（毫秒）；给系统一点时间放开后台启动限制。 */
+        private const val POWER_OFF_PANEL_RETRY_DELAY_MS: Long = 400L
 
         /** 日志 tag：`adb logcat -s ModeController`。 */
         const val TAG: String = "ModeController"
