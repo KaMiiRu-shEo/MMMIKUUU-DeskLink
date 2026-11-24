@@ -449,22 +449,39 @@ class ModeControllerTest {
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
     }
 
-    /** 关机也会铺转场遮罩，且等的是**主面板**（任务要求 4：落点 PANEL）。 */
+    /**
+     * 关机**不再自己铺遮罩**：`PowerOff` 不在开闸表里，它复用 `ReturnToConsole` 的那张。
+     *
+     * 2026-11-24 返工（使用者要求「关机回主面板的对应操作改为直接复用桌面模式、桌搭模式对应的
+     * 返回主面板操作」）：如果两条事件都铺，会出现「PowerOff 一张 + ReturnToConsole 一张」打架。
+     */
     @Test
-    fun powerOff_triggersMaskTargetingConsole() = runTest {
+    fun powerOff_isNotItsOwnTransition_butReusesReturnToConsole() = runTest {
         val h = Harness(this)
+        assertFalse("PowerOff 本身不铺遮罩（由它投递的 ReturnToConsole 负责）", ModeTransitionGate.shouldTransition(ModeEvent.PowerOff))
+        assertNull("PowerOff 本身没有转场目标", ModeTransitionGate.targetOf(ModeEvent.PowerOff))
+        assertTrue(ModeTransitionGate.shouldTransition(ModeEvent.ReturnToConsole))
+
         h.controller.dispatch(ModeEvent.EnterDesk)
         advanceUntilIdle()
 
+        // 冻结执行的那一刻，遮罩必须已经是「正在回到主面板」那张（目标 CONSOLE）
+        var maskTargetDuringFreeze: ModeTransitionTarget? = null
+        h.packages.onSuspend = { maskTargetDuringFreeze = h.controller.transition.value?.target }
         h.controller.dispatch(ModeEvent.PowerOff)
-        // 注意：这里是「刚 dispatch 完、动作还没跑」的那一帧
-        val token = h.controller.transition.value
-        assertNotNull("关机必须铺遮罩（否则冻结那 1.5 秒是裸的）", token)
-        assertEquals("关机落点是主面板", ModeTransitionTarget.CONSOLE, token!!.target)
-        assertEquals("等主面板到前台（+窗口首帧）", ModeTransitionWait.FOREGROUND, token.wait)
-
         advanceUntilIdle()
-        assertNull("动作做完要发转场结束信号", h.controller.transition.value)
+
+        assertEquals(
+            "关机复用的就是「回到主面板」那张遮罩",
+            ModeTransitionTarget.CONSOLE,
+            maskTargetDuringFreeze
+        )
+        assertEquals(
+            "最后处理的事件必须是 ReturnToConsole（证明是复用它，不是另写一套）",
+            "ReturnToConsole",
+            h.controller.state.value.lastEvent
+        )
+        assertEquals("落点仍然必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
     }
 
     // ------------------------------------------------------------------
@@ -997,22 +1014,21 @@ class ModeControllerTest {
         )
         val triggered = all.filter { ModeTransitionGate.shouldTransition(it) }
         assertEquals(
-            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole / ToggleManualFreeze / PowerOff 触发转场" +
-                "（ToggleManualFreeze 是 2026-11-24 使用者要求补的；PowerOff 是 90JD1 为了让关机不裸切补的）",
+            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole / ToggleManualFreeze 触发转场" +
+                "（ToggleManualFreeze 是 2026-11-24 使用者要求补的；PowerOff 不在这里 —— 它复用 ReturnToConsole，见 90JD1 返工）",
             setOf(
                 ModeEvent.EnterDesk,
                 ModeEvent.EnterDesktop,
                 ModeEvent.ReturnToConsole,
-                ModeEvent.ToggleManualFreeze,
-                ModeEvent.PowerOff
+                ModeEvent.ToggleManualFreeze
             ),
             triggered.toSet()
         )
         assertFalse("WsDown 自动冻结不许铺遮罩", ModeTransitionGate.shouldTransition(ModeEvent.WsDown))
+        assertFalse("PowerOff 不自己铺遮罩（复用 ReturnToConsole）", ModeTransitionGate.shouldTransition(ModeEvent.PowerOff))
         assertEquals(ModeTransitionTarget.LAUNCHER, ModeTransitionGate.targetOf(ModeEvent.EnterDesktop))
         assertEquals(ModeTransitionTarget.DESK_FOREGROUND, ModeTransitionGate.targetOf(ModeEvent.EnterDesk))
         assertEquals(ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.ReturnToConsole))
-        assertEquals("关机落点是主面板", ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.PowerOff))
         assertNull(ModeTransitionGate.targetOf(ModeEvent.WsDown))
 
         // 悬浮面板的切换：当前冻着 → 这次解冻进桌搭（等首帧）；当前没冻 → 这次冻结回桌面（等到前台）

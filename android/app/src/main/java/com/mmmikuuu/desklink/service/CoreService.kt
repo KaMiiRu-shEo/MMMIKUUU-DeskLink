@@ -9,10 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import com.mmmikuuu.desklink.core.RootShell
 import com.mmmikuuu.desklink.ui.GravityRotation
 import com.mmmikuuu.desklink.ui.GravityRotationRules
@@ -545,11 +547,20 @@ class CoreService : Service() {
         // 整段转场都用这一个值（显示期间不再采样、不再变）。
         // 拿不到样本时宁可不锁方向，也**绝不**退回 `configuration.orientation` 或前台应用方向。
         val gravity = gravityTracker?.snapshot()
+        // 没有重力样本时的兜底方向：**在这一帧**读当前的显示旋转。
+        // 为什么必须现在读、不能等 su 守卫去读（2026-11-24 21:37 真机踩到）：
+        // 主面板点下去后调用方会立刻 finish，屏幕随即按 launcher 的要求转成竖屏 ——
+        // 等 0.9 秒后守卫里的 `dumpsys` 读到的是「已经翻成竖屏」的值，冻住的也就是竖屏，
+        // 遮罩照样翻一次（就是「没变化」）。此刻（动作还没开始、面板还在）读到的才是
+        // 「用户点下去那一瞬间看到的方向」。
+        val freezeRotation = if (gravity == null) currentDisplayRotation() else null
         if (gravity == null) {
             Log.w(
                 TAG,
-                "转场开始：没有重力方向样本（传感器还没报过 / 不可用）→ 本次**不锁方向**" +
-                    "（不会拿前台应用的方向凑数）；遮罩仍会显示"
+                "转场方向：没有重力方向样本（手机平放 / 传感器给不出方向）→ 本次**冻结点下去那一瞬间的显示方向**" +
+                    "（user_rotation=${freezeRotation ?: "读不到"}，" +
+                    (freezeRotation?.let { GravityRotationRules.degreesOf(it).toString() + "°" } ?: "未知") +
+                    "；不猜方向、也不跟随前台应用）"
             )
         } else {
             val age = SystemClock.elapsedRealtime() - gravity.sampledAtElapsed
@@ -572,6 +583,7 @@ class CoreService : Service() {
             shownAtElapsed = SystemClock.elapsedRealtime()
         )
         session.gravity = gravity
+        session.freezeRotation = freezeRotation
         fun ackIfReady() {
             if (!frameDrawn.get() || !animGuardDone.get()) return
             if (!acked.compareAndSet(false, true)) return
@@ -583,7 +595,10 @@ class CoreService : Service() {
         }
         session.animGuardJob = serviceScope.launch {
             try {
-                session.animGuard = disableSystemAnimations(session.gravity?.surfaceRotation)
+                session.animGuard = disableSystemAnimations(
+                    gravityRotation = session.gravity?.surfaceRotation,
+                    freezeRotation = session.freezeRotation
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1056,7 +1071,15 @@ class CoreService : Service() {
         /** 原 `user_rotation`；遮罩期间锁到「手上怎么拿」。 */
         val userRotation: String,
         /** 本次锁到的旋转值（0–3）；null = 没锁（没有重力样本，绝不拿前台应用方向兜底）。 */
-        val lockedRotation: Int?
+        val lockedRotation: Int?,
+        /**
+         * 原 `wm fixed-to-user-rotation` 的读数（`enabled` / `disabled`）；`""` = 读不到，本次没动它。
+         *
+         * 2026-11-24 真机教训：只写 `user_rotation` + `accelerometer_rotation=0` **挡不住
+         * 应用强制方向** —— 系统桌面强制竖屏，转场中途照样把显示掰回竖屏（遮罩跟着变、窗口重挂一次）。
+         * 必须把这个设备级开关临时置 `enabled`，显示才会真的钉在「手上怎么拿」上。
+         */
+        val fixedToUserRotation: String
     )
 
     /** 备份文件名（放缓存目录，不改 DataStore、不升 schema）。 */
@@ -1066,35 +1089,52 @@ class CoreService : Service() {
     private val animValueRegex = Regex("""^[0-9]+(\.[0-9]+)?$""")
 
     /**
+     * 同步读「当前显示的旋转值」（0–3）；读不到返回 null。
+     *
+     * 走公开 API（`DisplayManager` + `Display.rotation`），**不需要 root、不碰磁盘、不阻塞**，
+     * 所以可以在转场开始的那一帧立刻拿到「用户点下去时看到的方向」。
+     *
+     * 只在**没有重力样本**时用于「冻结当前方向」；方向判定本身仍然只认重力（见
+     * [disableSystemAnimations] 的口径说明）。
+     */
+    private fun currentDisplayRotation(): Int? = try {
+        val manager = getSystemService(DisplayManager::class.java)
+        manager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+    } catch (e: Exception) {
+        Log.w(TAG, "读取当前显示方向失败（本次不冻结点下去那一刻的方向）：${e.message}")
+        null
+    }
+
+    /**
      * 遮罩出现时做三件事（**一个 su 会话**做完，真机约 0.4–1.3 秒）：
      * 1. `window_animation_scale` / `transition_animation_scale` 置 0 —— 系统的「关闭/打开应用」
      *    与转屏动画画在 WindowManager 的转场层，层级比 `TYPE_APPLICATION_OVERLAY` 高；
-     * 2. `accelerometer_rotation=0` + `user_rotation=<重力方向>` —— 转场期间把显示方向**钉在
-     *    「手上怎么拿」**上，不让前台应用（launcher 竖屏 / 时钟横屏）把它拽走（任务 90JD1 方案 A）；
-     * 3. 把四件原值 + 本次锁到的值回传，收遮罩时**逐条还原**。
+     * 2. `accelerometer_rotation=0` + `user_rotation=<方向>` + **`wm fixed-to-user-rotation enabled`**
+     *    —— 转场期间把显示方向钉死，不让前台应用（launcher 竖屏 / 时钟横屏）把它拽走；
+     * 3. 把五件原值回传，收遮罩时**逐条还原**（顺序：先解钉，再还 `user_rotation`）。
      *
-     * 为什么第 2 条用重力方向而不是「当前显示方向」：90JD 最后一版读的是 `dumpsys window displays`
-     * 的 `mDisplayRotation`，那等于「现在前台应用要求的方向」—— 从横屏时钟切到竖屏桌面时，
-     * 锁的是横屏（时钟要的），转场中途 launcher 又把它转回竖屏，遮罩于是跟着转、跟着重建，
-     * 用户看到的就是「遮罩断开 + 横屏遮罩变竖屏」。这正是本卡要根除的现象。
+     * ### 方向的来源（口径，两段）
+     * - **有重力样本** → 用**重力方向**（`GRAVITY`）：这是本卡的主路径，设备怎么拿就怎么摆；
+     * - **没有重力样本**（手机平放在桌上，系统层面 `ORIENTATION_UNKNOWN`）→ `FREEZE`：
+     *   **不猜、也不跟随**，只把「此刻的显示方向」原样钉住，让它在整段转场里不变。
+     *   为什么这不是「拿应用方向当方向」：方向判定仍然只认重力；`FREEZE` 分支的语义是「不动」，
+     *   等价于把当前画面冻结 3 秒，前台应用再怎么请求也掰不动它。
      *
-     * 安全措施：开动之前先把原值写进缓存文件；服务每次启动都会先检查这个文件并还原，
-     * 所以即使进程被杀，下次服务起来（含开机自启）也会把动画与方向恢复。
+     * ### 为什么还要 `wm fixed-to-user-rotation`
+     * 2026-11-24 真机实测：只写 `user_rotation` + `accelerometer_rotation=0`，系统桌面（强制竖屏）
+     * 一上来仍然把显示转回竖屏 —— 遮罩跟着变竖屏、窗口重挂一次，用户看到的就是「没变化 / 断开」。
+     * 加上这个设备级开关才是真的钉住。**它必须在收遮罩时还原成 `disabled`**（原值写进备份文件，
+     * 服务启动时也会补偿一次），否则手机会被锁死在一个方向上（铁律 18）。
      *
-     * @param lockedRotation 本次要锁的旋转值（0–3，来自重力方向快照）；**null = 没有重力样本，
-     *   本次不碰 `user_rotation` / `accelerometer_rotation`**（宁可不动，也不拿应用方向凑数）
+     * @param lockedRotation 本次要锁的旋转值（0–3，来自重力方向快照）；null = 没有重力样本 → `FREEZE`
      */
-    private suspend fun disableSystemAnimations(lockedRotation: Int?): AnimationGuard? {
+    private suspend fun disableSystemAnimations(gravityRotation: Int?, freezeRotation: Int?): AnimationGuard? {
         // 先清理上一轮可能残留的（崩溃/被杀）
         restorePendingAnimationBackup()
         // 2026-11-24 第二轮性能修正：**一个 su 会话做完「读原值 + 写新值」**。
         // 上一版是 3 个会话（读 / 写 / 备份各一次），实测 2.5–3 秒才生效，
         // 而状态机等回执只有 500–1200ms —— 守卫永远来不及，等于没做。
         // 注意：这里刻意用普通字符串 + \$ 转义，而不是 raw string（raw string 里 $ 会被 Kotlin 当插值）。
-        //
-        // 2026-11-24（90JD1）：方向那段改成**条件拼接** —— 只有拿到重力样本才写
-        // `accelerometer_rotation` + `user_rotation`；没样本就不写，命令里也就不会出现任何
-        // 「读 dumpsys 猜方向」的分支。
         //
         // ⚠️ 真机坑（2026-11-24 本卡实测）：多行命令**末尾绝不能带换行**。
         // `RootShell` 会把命令包成 `{ <cmd> ; } 2> errfile`，如果 cmd 以 `\n` 结尾，
@@ -1106,14 +1146,41 @@ class CoreService : Service() {
             "T=\$(settings get global transition_animation_scale)",
             "A=\$(settings get system accelerometer_rotation)",
             "U=\$(settings get system user_rotation)",
+            "F=\$(wm fixed-to-user-rotation)",
             "settings put global window_animation_scale 0",
             "settings put global transition_animation_scale 0"
         )
-        if (lockedRotation != null) {
-            guardLines += "settings put system accelerometer_rotation 0"
-            guardLines += "settings put system user_rotation $lockedRotation"
+        if (gravityRotation != null) {
+            // 有重力样本：方向只认它（本卡的主路径）
+            guardLines += "N=$gravityRotation"
+            guardLines += "SRC=GRAVITY"
+        } else if (freezeRotation != null) {
+            // 没有重力样本（手机平放在桌上 / 传感器给不出方向）：
+            // **不猜方向，也不跟随前台应用** —— 把「用户点下去那一瞬间的显示方向」原样钉住，
+            // 让它在整段转场里保持不变。这样前台应用（launcher 竖屏 / 时钟横屏）
+            // 就没法在遮罩期间把屏幕掰走，遮罩也就不会「变竖屏 / 重挂一次」。
+            // 注意：这不是「拿应用方向当方向」—— 方向判定仍然只认重力，
+            // 这里只是「不动」，等价于把点下去那一刻的画面冻结 3 秒。
+            guardLines += "N=$freezeRotation"
+            guardLines += "SRC=FREEZE"
+        } else {
+            // 连当前方向都读不到（极罕见）：退回「什么都不动」，只关动画
+            guardLines += "N=0"
+            guardLines += "SRC=NONE"
         }
-        guardLines += "echo \"DSL_GUARD=\$W|\$T|\$A|\$U\""
+        if (gravityRotation == null && freezeRotation == null) {
+            // 读不到方向就只关动画，不碰 user_rotation / accelerometer_rotation
+            guardLines += "echo \"DSL_GUARD=\$W|\$T|\$A|\$U|\$F|\$SRC|\""
+        } else {
+            // ⚠️ 顺序绝不能反（2026-11-24 21:44 真机实测）：
+            // 这台 ROM 上「先写 user_rotation、再开 fixed-to-user-rotation」**不生效** ——
+            // 值写进去的时候还没钉住，被系统忽略了；之后打开开关也不会拿旧值重算，
+            // 屏幕就停在应用要的方向上（正是「还是没变化」）。必须**先开钉、再写值**。
+            guardLines += "wm fixed-to-user-rotation enabled"
+            guardLines += "settings put system accelerometer_rotation 0"
+            guardLines += "settings put system user_rotation \$N"
+            guardLines += "echo \"DSL_GUARD=\$W|\$T|\$A|\$U|\$F|\$SRC|\$N\""
+        }
         val command = guardLines.joinToString("\n")
         val result = try {
             RootShell.exec(command)
@@ -1132,7 +1199,7 @@ class CoreService : Service() {
             ?.trim()
             ?.removePrefix("DSL_GUARD=")
             ?.split("|")
-        if (payload == null || payload.size != 4) {
+        if (payload == null || payload.size < 4) {
             Log.w(TAG, "转场守卫输出解析失败（原值没拿到），本次不锁方向：${result.stdout.take(120)}")
             return null
         }
@@ -1140,20 +1207,40 @@ class CoreService : Service() {
         val transitionScale = normalizeAnimValue(payload[1])
         val accelerometerRotation = normalizeAnimValue(payload[2])
         val userRotation = normalizeAnimValue(payload[3])
-        writeAnimationBackup(windowScale, transitionScale, accelerometerRotation, userRotation)
+        // 第 5 段是 fixed-to-user-rotation 的原值；老备份文件只有 4 段，这时按「读不到」处理
+        val fixedToUserRotation = payload.getOrNull(4)?.trim()
+            ?.takeIf { it == "enabled" || it == "disabled" }
+            ?: ""
+        // 第 6/7 段：方向来源（GRAVITY / FREEZE）与最终钉住的值
+        val source = payload.getOrNull(5)?.trim().orEmpty()
+        val pinned = payload.getOrNull(6)?.trim()?.toIntOrNull()
+        writeAnimationBackup(windowScale, transitionScale, accelerometerRotation, userRotation, fixedToUserRotation)
+        val directionText = when {
+            source == "GRAVITY" && pinned != null ->
+                "锁方向 user_rotation=$pinned（**重力方向**，" +
+                    GravityRotationRules.degreesOf(pinned) + "°）"
+
+            pinned != null ->
+                "**冻结当前方向** user_rotation=$pinned（没有重力样本，不猜也不跟随 —— " +
+                    GravityRotationRules.degreesOf(pinned) + "°）"
+
+            else -> "**未锁方向**（读数失败）"
+        }
         Log.i(
             TAG,
             "转场守卫已生效（单会话）：关系统动画（原 window=$windowScale，transition=$transitionScale）；" +
-                if (lockedRotation != null) {
-                    "锁方向 user_rotation=$lockedRotation（重力方向，" +
-                        GravityRotationRules.degreesOf(lockedRotation) + "°），" +
-                        "原 accelerometer_rotation=$accelerometerRotation，原 user_rotation=$userRotation"
-                } else {
-                    "**未锁方向**（没有重力样本；原 accelerometer_rotation=$accelerometerRotation，" +
-                        "原 user_rotation=$userRotation 保持不动）"
-                }
+                directionText + " + 固定显示方向 wm fixed-to-user-rotation=enabled（原=" +
+                (if (fixedToUserRotation.isEmpty()) "读不到" else fixedToUserRotation) + "），" +
+                "原 accelerometer_rotation=$accelerometerRotation，原 user_rotation=$userRotation"
         )
-        return AnimationGuard(windowScale, transitionScale, accelerometerRotation, userRotation, lockedRotation)
+        return AnimationGuard(
+            windowScale,
+            transitionScale,
+            accelerometerRotation,
+            userRotation,
+            pinned,
+            fixedToUserRotation
+        )
     }
 
     /**
@@ -1165,7 +1252,12 @@ class CoreService : Service() {
      */
     private suspend fun restoreSystemAnimations(guard: AnimationGuard, reason: String) {
         val lines = mutableListOf<String>()
-        // 动画缩放：原值可能是 null（从没设过）→ 删掉键，回到系统默认
+        // ① 先把「固定显示方向」关掉 —— 顺序很重要：如果先还 user_rotation 再解钉，
+        //    屏幕会在钉住状态下按旧值转一次，白闪一下。
+        if (guard.fixedToUserRotation == "enabled" || guard.fixedToUserRotation == "disabled") {
+            lines += "wm fixed-to-user-rotation ${guard.fixedToUserRotation}"
+        }
+        // ② 动画缩放：原值可能是 null（从没设过）→ 删掉键，回到系统默认
         lines += if (guard.windowScale != "null") {
             "settings put global window_animation_scale ${guard.windowScale}"
         } else {
@@ -1176,7 +1268,7 @@ class CoreService : Service() {
         } else {
             "settings delete global transition_animation_scale"
         }
-        // 方向两项：原值是 null（没设过）时**什么都不做** —— 删掉会改变设备的实际行为
+        // ③ 方向两项：原值是 null（没设过）时**什么都不做** —— 删掉会改变设备的实际行为
         if (guard.accelerometerRotation != "null") {
             lines += "settings put system accelerometer_rotation ${guard.accelerometerRotation}"
         }
@@ -1188,10 +1280,12 @@ class CoreService : Service() {
             // 上面那条 put 已经把原值写回去了；这里不需要额外动作，只做回读。
             Log.i(
                 TAG,
-                "转场锁方向结束：把 user_rotation 还原成调用前的 ${guard.userRotation}（锁定时用的 ${guard.lockedRotation}）"
+                "转场锁方向结束：把 user_rotation 还原成调用前的 ${guard.userRotation}（锁定时用的 ${guard.lockedRotation}），" +
+                    "wm fixed-to-user-rotation 还原成=" +
+                    (if (guard.fixedToUserRotation.isEmpty()) "（读不到，未动）" else guard.fixedToUserRotation)
             )
         }
-        lines += "echo \"DSL_RESTORED=\$(settings get system accelerometer_rotation)|\$(settings get system user_rotation)|\$(settings get global window_animation_scale)|\$(settings get global transition_animation_scale)\""
+        lines += "echo \"DSL_RESTORED=\$(settings get system accelerometer_rotation)|\$(settings get system user_rotation)|\$(settings get global window_animation_scale)|\$(settings get global transition_animation_scale)|\$(wm fixed-to-user-rotation)\""
         val command = lines.joinToString("\n")
         try {
             val result = RootShell.exec(command)
@@ -1210,8 +1304,10 @@ class CoreService : Service() {
             Log.i(
                 TAG,
                 "转场守卫已还原（$reason）：原值 window=${guard.windowScale}，transition=${guard.transitionScale}，" +
-                    "accelerometer_rotation=${guard.accelerometerRotation}，user_rotation=${guard.userRotation}；" +
-                    "还原后回读=$readBack"
+                    "accelerometer_rotation=${guard.accelerometerRotation}，user_rotation=${guard.userRotation}，" +
+                    "fixed-to-user-rotation=" +
+                    (if (guard.fixedToUserRotation.isEmpty()) "（未动）" else guard.fixedToUserRotation) +
+                    "；还原后回读=$readBack（顺序：accelerometer|user_rotation|window|transition|fixed-to-user）"
             )
             deleteAnimationBackup()
         } catch (e: CancellationException) {
@@ -1222,7 +1318,8 @@ class CoreService : Service() {
     }
 
     /**
-     * 服务启动时调用：上一轮如果死在转场中途，动画缩放会停在 0，这里负责还原。
+     * 服务启动时调用：上一轮如果死在转场中途，动画缩放会停在 0、显示方向可能还钉着，
+     * 这里负责还原（**这是「进程被杀也不会把手机锁死」的唯一保险**）。
      */
     private suspend fun restorePendingAnimationBackup() {
         val file = animBackupFile
@@ -1241,13 +1338,22 @@ class CoreService : Service() {
         }
         val accel = if (parts.size >= 3) parts[2] else "null"
         val userRotation = if (parts.size >= 4) parts[3] else "null"
+        val fixed = if (parts.size >= 5) parts[4] else ""
         Log.w(
             TAG,
             "发现上次转场留下的备份（进程可能被杀过），先还原：window=${parts[0]}，" +
-                "transition=${parts[1]}，accelerometer_rotation=$accel，user_rotation=$userRotation"
+                "transition=${parts[1]}，accelerometer_rotation=$accel，user_rotation=$userRotation，" +
+                "fixed-to-user-rotation=" + (if (fixed.isEmpty()) "（未记录）" else fixed)
         )
         restoreSystemAnimations(
-            AnimationGuard(parts[0], parts[1], accel, userRotation, lockedRotation = null),
+            AnimationGuard(
+                parts[0],
+                parts[1],
+                accel,
+                userRotation,
+                lockedRotation = null,
+                fixedToUserRotation = fixed
+            ),
             "上次异常退出后的补偿"
         )
     }
@@ -1262,10 +1368,13 @@ class CoreService : Service() {
         windowScale: String,
         transitionScale: String,
         accelerometerRotation: String,
-        userRotation: String
+        userRotation: String,
+        fixedToUserRotation: String
     ) {
         try {
-            animBackupFile.writeText("$windowScale|$transitionScale|$accelerometerRotation|$userRotation")
+            animBackupFile.writeText(
+                "$windowScale|$transitionScale|$accelerometerRotation|$userRotation|$fixedToUserRotation"
+            )
         } catch (e: Exception) {
             Log.w(TAG, "写动画备份失败（崩溃时就无法自动还原）：${e.message}")
         }
@@ -1551,6 +1660,13 @@ class CoreService : Service() {
         /** 本次转场的重力方向快照；null = 没拿到（不锁方向）。 */
         @Volatile
         var gravity: GravityRotation? = null
+
+        /**
+         * 没有重力样本时「冻结」用的方向（0–3，来自转场开始那一帧的 `Display.rotation`）。
+         * null = 有重力样本（走 GRAVITY）或当时读不到。
+         */
+        @Volatile
+        var freezeRotation: Int? = null
 
         /** 动作完成那一刻「遮罩已显示多少毫秒」；null = 还没完成。用于「动作完成但目标没来」的宽限判定。 */
         @Volatile

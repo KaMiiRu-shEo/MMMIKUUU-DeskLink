@@ -133,17 +133,18 @@ object ModeTransitionGate {
     const val ACK_TIMEOUT_MS: Long = 1200L
 
     /**
-     * 只有用户主动切「桌面 / 桌搭 / 面板」的事件、以及**电脑关机**，才铺遮罩。
+     * 只有用户主动切「桌面 / 桌搭 / 面板」的事件才铺遮罩。
      *
      * 刻意**不包含** `WsDown` 这类自动冻结：断链冻结是电脑端/网络触发的，
      * 用户没有在切模式，铺一层全屏遮罩只会让人以为误触（台账 V13-2）。
      * 也不包含 `PowerOn` / `WakeSuccess`：它们虽然可能间接改模式，
      * 但属于自动链路，铺遮罩反而会盖住「正在唤醒电脑」的过渡页。
      *
-     * 2026-11-24（任务 90JD1）**新增 `PowerOff`**：使用者反馈「电脑关机时同样断开，
-     * 而且落到了桌面」。关机这条路径的动作序列是「冻结 → 回主面板 → 熄屏」，
-     * 全程 1.5–3 秒且会切前台；不铺遮罩就一定会看到桌面/时钟裸切。
-     * 这是对 90I「开闸事件表只 3 条」的第二次有意扩展，理由与验收见 90JD1 报告 §三。
+     * 2026-11-24（任务 90JD1 返工）：**`PowerOff` 也不在这里**。
+     * 使用者要求「关机回主面板的对应操作改为直接复用桌面模式、桌搭模式对应的返回主面板操作」，
+     * 所以关机不再自己铺一张遮罩，而是直接投递 [ModeEvent.ReturnToConsole] ——
+     * 遮罩、冻结、落点全部由那条事件自己的动作完成（见 [handlePowerOff]）。
+     * 这样既没有两套实现，也不会出现「PowerOff 一张遮罩 + ReturnToConsole 又一张」打架。
      */
     private val TRIGGER_EVENTS: Set<ModeEvent> = setOf(
         ModeEvent.EnterDesktop,
@@ -152,21 +153,22 @@ object ModeTransitionGate {
         // 2026-11-24 使用者要求：悬浮面板的「模式切换」（桌面 / 桌搭来回切）也要有遮罩，
         // 否则在桌面上切桌搭时会直接看到 launcher → 时钟 的裸切换。
         // 这是对 90I「开闸事件表只 3 条」的有意扩展，已在 90JD 报告 §十五 登记。
-        ModeEvent.ToggleManualFreeze,
-        // 2026-11-24 任务 90JD1：电脑关机（1074）也要盖住，落点必须是主面板。
-        ModeEvent.PowerOff
+        ModeEvent.ToggleManualFreeze
     )
 
     /** 这个事件要不要先铺遮罩。 */
     fun shouldTransition(event: ModeEvent): Boolean = event in TRIGGER_EVENTS
 
-    /** 这个事件对应的前台目标；不触发转场的事件返回 null。 */
+    /**
+     * 这个事件对应的前台目标；不触发转场的事件返回 null。
+     *
+     * 注意 [ModeEvent.PowerOff] 返回 null：它本身不铺遮罩（见 [TRIGGER_EVENTS] 的说明），
+     * 关机要的那张遮罩来自它投递的 [ModeEvent.ReturnToConsole]（目标 = [ModeTransitionTarget.CONSOLE]）。
+     */
     fun targetOf(event: ModeEvent): ModeTransitionTarget? = when (event) {
         ModeEvent.EnterDesktop -> ModeTransitionTarget.LAUNCHER
         ModeEvent.EnterDesk -> ModeTransitionTarget.DESK_FOREGROUND
         ModeEvent.ReturnToConsole -> ModeTransitionTarget.CONSOLE
-        // 关机复用「回到主面板」那条动作（enterConsole + showPanel），所以等主面板
-        ModeEvent.PowerOff -> ModeTransitionTarget.CONSOLE
         // 悬浮面板的切换要看「当前冻不冻」才知道往哪边切，见 [targetFor]
         else -> null
     }
@@ -707,19 +709,25 @@ class ModeController(
      * 说明：冻结失败也继续走「面板 + 熄屏」—— 用户能看见的最后反馈不能因为一个包失败就没了，
      * 失败原因会逐包写进 [ModeState.steps] 与日志。
      *
-     * ### 2026-11-24（任务 90JD1）修「关机落到桌面」
+     * ### 2026-11-24（任务 90JD1 返工）改「直接复用返回主面板操作」
      *
-     * 旧实现：`showPanel()` 抛异常 / 返回 FAILED 时只写一条 warning，然后照样熄屏 ——
-     * 屏幕黑掉前停在系统桌面，用户下次亮屏看到的就是桌面，而不是主面板。
+     * 使用者原话：「关机回主面板的对应操作改为直接复用桌面模式、桌搭模式对应的返回主面板操作」。
+     * 所以这里**不再自己拼一套**（以前是 `enterConsole()` + `showPanel()` 直接调），而是与
+     * 悬浮面板点「回到主面板」**完全一致**的两步：
      *
-     * 现在的口径（任务要求 4）：落点**必须是** [UiMode.PANEL]，拉面板失败按顺序兜底
-     * 1. **重试一次**（`PanelLauncher` 内部是「startActivity → 全屏 Intent 通知」，
-     *    重试一次等于把两条路各再走一遍）；
-     * 2. 重试仍失败 → 这一步的「全屏 Intent 通知」已经在 1 里走过；若返回的是
-     *    [PanelMethod.FULL_SCREEN_NOTIFICATION]，说明「通知已发出、屏要点一下才铺开」，
-     *    按「已唤起」处理并写清走的哪条路；
-     * 3. 两条都不通 → **不熄屏**，保留当前界面 + 中文日志 + Debug 事件，
-     *    让用户亲眼看到「面板没起来」，而不是黑屏后一头雾水。
+     * ```text
+     * dispatch(ModeEvent.ReturnToConsole)   // 遮罩（标题「正在回到主面板」）+ 冻结 + 落点 PANEL
+     * actions.showPanel()                   // 紧接着拉起主面板（服务侧多一层重试/通知兜底）
+     * ```
+     *
+     * 好处：只有一套「回主面板」实现，观感、日志、落点与手动返回**逐字一致**；
+     * 关机也不会再出现「PowerOff 自己一张遮罩 + ReturnToConsole 又一张」的打架
+     * （所以 [ModeTransitionGate.TRIGGER_EVENTS] 里已经把 `PowerOff` 拿掉了）。
+     *
+     * 代价（如实登记）：`extras`（验收用的追加包名）不会传给那条事件 —— 关机路径本来就没人用它。
+     *
+     * 落点仍然是 [UiMode.PANEL]（由 `ReturnToConsole` 的 `enterConsole()` 写入），
+     * 并且**等它真的落到 PANEL 之后才熄屏**（见 [scheduleSleepAfterConsoleSettled]）。
      */
     private suspend fun handlePowerOff(extras: List<String>) {
         val settings = settingsProvider()
@@ -734,16 +742,16 @@ class ModeController(
 
         Log.i(
             TAG,
-            "PowerOff：电脑已关机（1074）→ 开始收摊（过渡动画留给任务 13）；" +
-                "关机的落点**直接复用「回到主面板」那条动作**（enterConsole + 拉起主面板）"
+            "PowerOff：电脑已关机（1074）→ **复用「回到主面板」操作**" +
+                "（与悬浮面板点「回到主面板」是同一条事件 ReturnToConsole + 同样的拉起方式）" +
+                (if (extras.isEmpty()) "" else "；注意：追加验收包 $extras 不会传给那条事件")
         )
 
-        // 2026-11-24 使用者拍板：「关机的对应操作改为直接复用桌面模式、桌搭模式对应的返回主面板操作」。
-        // 所以这里不再自己写「冻结 + setUiMode + showPanel」那套，而是原样调用 [enterConsole]
-        // —— 与悬浮面板点「回到主面板」时走的是同一个函数，行为/日志/步骤完全一致。
-        enterConsole(extras)
+        // ① 与桌面 / 桌搭模式的「回到主面板」完全一致：投递同一条事件。
+        //    遮罩、冻结、setUiMode(PANEL) 全在 ReturnToConsole 自己的动作里，这里不再重复实现。
+        dispatch(ModeEvent.ReturnToConsole)
 
-        // ── 第 1 步：拉起主面板（失败就重试一次） ─────────────────────────────
+        // ② 与悬浮面板一致：紧接着拉起主面板；服务侧多一层「重试一次 → 全屏通知」兜底。
         var attempt = 1
         var panel = tryShowPanelOnce(attempt)
         if (panel == null || panel.method == PanelMethod.FAILED) {
@@ -761,25 +769,22 @@ class ModeController(
             PanelMethod.ACTIVITY -> {
                 Log.i(
                     TAG,
-                    "PowerOff：第 $attempt 次已把主面板拉到前台（方式=ACTIVITY），" +
-                        "等 ${SHUTDOWN_PANEL_SETTLE_MS}ms 让首帧画出来再熄屏"
+                    "PowerOff：第 $attempt 次已把主面板拉到前台（方式=ACTIVITY）→ 等状态机落到 PANEL 再熄屏"
                 )
-                delay(SHUTDOWN_PANEL_SETTLE_MS)
-                sleepOrLog()
+                scheduleSleepAfterConsoleSettled()
             }
 
             PanelMethod.FULL_SCREEN_NOTIFICATION -> {
-                // 走到这里说明「后台启动 Activity」被系统拦了，面板靠全屏 Intent 通知唤起
-                // （任务要求 4 的兜底第 2 步：用全屏 Intent 通知唤起）。
+                // 任务要求 4 的兜底第 2 步：用全屏 Intent 通知唤起面板。
                 Log.w(
                     TAG,
                     "PowerOff：第 $attempt 次主界面被拦，已改发**全屏 Intent 通知**唤起面板（${panel.detail ?: "原因未知"}）；" +
-                        "落点仍是主面板，随后熄屏"
+                        "落点仍是主面板"
                 )
                 DebugBus.emit {
                     DebugEvent.Error(TAG, "关机弹面板降级为全屏通知：${panel.detail ?: "原因未知"}")
                 }
-                sleepOrLog()
+                scheduleSleepAfterConsoleSettled()
             }
 
             PanelMethod.FAILED, null -> {
@@ -791,17 +796,74 @@ class ModeController(
                         "保留当前界面让用户看到发生了什么；模式仍是 ${_state.value.uiMode.displayName}"
                 )
                 DebugBus.emit { DebugEvent.Error(TAG, "关机回主面板彻底失败，已取消熄屏：$detail") }
-                _state.update {
-                    it.copy(
-                        message = "电脑关机了，但主面板没能拉起来（$detail）；已取消熄屏，请手动打开 DeskLink"
-                    )
-                }
-                Log.i(TAG, "PowerOff 结束：模式=${_state.value.uiMode.displayName}（未熄屏）")
-                return
+                announcePowerOffPanelFailure(detail)
             }
         }
+        Log.i(
+            TAG,
+            "PowerOff 收尾：已投递 ReturnToConsole 并拉起主面板（方式=${panel?.method ?: "失败"}）；" +
+                "熄屏由独立协程在模式落到 PANEL 后执行"
+        )
+    }
 
-        Log.i(TAG, "PowerOff 结束：模式=${_state.value.uiMode.displayName}（落点=主面板）")
+    /**
+     * 把「面板没拉起来、已取消熄屏」这条原因写回状态栏（给界面显示）。
+     *
+     * 为什么要延后写：`handlePowerOff` 里投递的 `ReturnToConsole` 会在本方法返回后才执行，
+     * 它的 `enterConsole()` 会用「已冻结 N 个应用」覆盖 `message` —— 立刻写会被立刻冲掉。
+     * 所以等模式落到 PANEL（或最多 [POWER_OFF_WAIT_PANEL_MS]）之后再写一次，
+     * 保证用户最终看到的是「为什么屏没灭」。
+     */
+    private fun announcePowerOffPanelFailure(detail: String) {
+        scope.launch {
+            var waited = 0L
+            while (waited < POWER_OFF_WAIT_PANEL_MS && _state.value.uiMode != UiMode.PANEL) {
+                delay(POWER_OFF_PANEL_POLL_MS)
+                waited += POWER_OFF_PANEL_POLL_MS
+            }
+            // 再让一拍，确保那条事件的 message 已经写完
+            delay(POWER_OFF_PANEL_POLL_MS)
+            _state.update {
+                it.copy(
+                    message = "电脑关机了，但主面板没能拉起来（$detail）；已取消熄屏，请手动打开 DeskLink"
+                )
+            }
+            Log.e(TAG, "PowerOff：已把「未熄屏」的原因写回状态栏（等了 ${waited}ms）：$detail")
+        }
+    }
+
+    /**
+     * 等状态机**真的**落到 [UiMode.PANEL] 之后再熄屏（最多等 [POWER_OFF_WAIT_PANEL_MS]）。
+     * 为什么放到独立协程里而不是在 [handlePowerOff] 里 `delay`：
+     * `handlePowerOff` 持有 [actionMutex]，而 `ReturnToConsole` 的动作要拿**同一把锁** ——
+     * 在这里等就是「自己等自己」，会死锁。独立协程不占锁，事件能正常跑完。
+     *
+     * 这一步也是「关机落点必须是 PANEL」的最后一道保证：只有看到模式变成面板（或超时），
+     * 才发熄屏命令；最差情况超时后照样熄屏，并把当时的模式写进日志。
+     */
+    private fun scheduleSleepAfterConsoleSettled() {
+        scope.launch {
+            var waited = 0L
+            while (waited < POWER_OFF_WAIT_PANEL_MS && _state.value.uiMode != UiMode.PANEL) {
+                delay(POWER_OFF_PANEL_POLL_MS)
+                waited += POWER_OFF_PANEL_POLL_MS
+            }
+            val mode = _state.value.uiMode
+            if (mode == UiMode.PANEL) {
+                Log.i(TAG, "PowerOff：状态机已落到 PANEL（等了 ${waited}ms）→ ${SHUTDOWN_PANEL_SETTLE_MS}ms 后熄屏")
+            } else {
+                Log.w(
+                    TAG,
+                    "PowerOff：等了 ${POWER_OFF_WAIT_PANEL_MS}ms 模式仍是 ${mode.displayName}（没落到 PANEL）→ " +
+                        "仍然熄屏，现场见上面的探测日志"
+                )
+            }
+            delay(SHUTDOWN_PANEL_SETTLE_MS)
+            if (!actions.sleepScreen()) {
+                Log.e(TAG, "PowerOff：熄屏命令（keyevent 223）没有执行成功，屏幕可能还亮着")
+            }
+            Log.i(TAG, "PowerOff 结束：模式=${_state.value.uiMode.displayName}（落点=主面板）")
+        }
     }
 
     /**
@@ -823,13 +885,6 @@ class ModeController(
         outcome == null -> "抛异常"
         outcome.method == PanelMethod.FAILED -> "FAILED：${outcome.detail ?: "原因未知"}"
         else -> "${outcome.method}：${outcome.detail ?: "无附加说明"}"
-    }
-
-    /** 熄屏；命令失败也要留痕（不改变落点，只是屏幕可能还亮着）。 */
-    private suspend fun sleepOrLog() {
-        if (!actions.sleepScreen()) {
-            Log.e(TAG, "PowerOff：熄屏命令（keyevent 223）没有执行成功，屏幕可能还亮着")
-        }
     }
 
     // ------------------------------------------------------------------
@@ -1347,6 +1402,12 @@ class ModeController(
 
         /** 关机时第 1 次拉面板失败后、重试前停一下（毫秒）；给系统一点时间放开后台启动限制。 */
         private const val POWER_OFF_PANEL_RETRY_DELAY_MS: Long = 400L
+
+        /** 关机时等「状态机落到 PANEL」的上限（毫秒）；超时也熄屏，但把当时的模式写进日志。 */
+        private const val POWER_OFF_WAIT_PANEL_MS: Long = 6_000L
+
+        /** 等 PANEL 的轮询间隔（毫秒）。 */
+        private const val POWER_OFF_PANEL_POLL_MS: Long = 100L
 
         /** 日志 tag：`adb logcat -s ModeController`。 */
         const val TAG: String = "ModeController"
