@@ -1197,6 +1197,12 @@ class CoreService : Service() {
         detail: String?,
         immediate: Boolean
     ) {
+        // 等待「最短可见时间」的这段时间里，可能已经有一次新的转场把会话顶替掉；
+        // 那种情况下绝不能去收新遮罩。
+        if (transitionSession !== session) {
+            Log.i(TAG, "推迟收起期间会话已被新的转场顶替，本次不再移除遮罩（${end.label}）")
+            return
+        }
         val elapsed = SystemClock.elapsedRealtime() - session.shownAtElapsed
         val suffix = if (detail.isNullOrBlank()) "" else "；$detail"
         Log.i(
