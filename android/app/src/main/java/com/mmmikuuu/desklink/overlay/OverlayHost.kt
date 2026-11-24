@@ -109,10 +109,28 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * 从它取 WINDOW_SERVICE 会触发 StrictMode 的 IncorrectContextUseViolation；
      * 窗口上下文（TYPE_APPLICATION_OVERLAY）既绑定到默认显示器，又是合规的视觉上下文。
      */
-    private val windowEnvironment: WindowEnvironment? by lazy { buildWindowEnvironment() }
+    /**
+     * 窗口环境**不能只建一次**。
+     *
+     * 真机（2026-11-24）实测：窗口上下文会把创建那一刻的显示尺寸**冻结**住 —— 手机已经转成横屏
+     * （`dumpsys window displays` = ROTATION_90、3200×1440），而遮罩窗口的父容器还是
+     * `frame=[0,0][1440,3200]`（竖屏），于是遮罩只盖住一块竖屏，旁边露出桌面。
+     * 所以方向一变就把这里清空，下一次取用时按当前显示重建；已挂的窗口由
+     * [rebuildWindowsForNewConfiguration] 重挂一次。
+     */
+    @Volatile
+    private var windowEnvironment: WindowEnvironment? = null
+
+    /** 取（必要时按当前显示重建）窗口环境。 */
+    private fun environment(): WindowEnvironment? {
+        windowEnvironment?.let { return it }
+        val built = buildWindowEnvironment()
+        windowEnvironment = built
+        return built
+    }
 
     /** 加窗口 / 更新窗口 / 移除窗口用的 WindowManager（与视图用的是同一个窗口上下文）。 */
-    private val windowManager: WindowManager? get() = windowEnvironment?.windowManager
+    private val windowManager: WindowManager? get() = environment()?.windowManager
 
     /**
      * 建 ComposeView 用的**视觉上下文**（任务 90G）。
@@ -122,7 +140,7 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
      * IncorrectContextUseViolation（「ViewConfiguration needs a proper configuration」）。
      * 所以 ComposeView 也必须用窗口上下文创建；拿不到窗口上下文时才退回应用上下文。
      */
-    private val viewContext: Context get() = windowEnvironment?.viewContext ?: appContext
+    private val viewContext: Context get() = environment()?.viewContext ?: appContext
 
     /** 默认显示器；拿不到就退回旧 API（仅用于日志与显式 display 尽力而为）。 */
     private val defaultDisplay: Display? by lazy {
@@ -597,6 +615,9 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
         if (portrait == portraitNow) return
         portraitNow = portrait
         Log.i(TAG, "屏幕方向变化：portrait=$portrait，通知 ${entries.size} 个悬浮窗")
+        // 2026-11-24 真机实测：窗口上下文把显示尺寸冻结在创建那一刻，
+        // 不重建的话横屏下的遮罩仍然是竖屏大小（旁边露出桌面）。这里先重建环境、再重挂窗口。
+        rebuildWindowsForNewConfiguration()
         entries.values.forEach { entry ->
             // 普通 View（任务 90JB 的热区）自己监听 ComponentCallbacks，这里跳过
             val content = entry.content ?: return@forEach
@@ -607,6 +628,49 @@ class OverlayHost private constructor(context: Context) : ComponentCallbacks {
             }
             DebugBus.emit { DebugEvent.OverlayEvent(entry.id, "方向变化 portrait=$portrait") }
         }
+    }
+
+    /**
+     * 方向变化后：按当前显示重建窗口环境，并把已挂的窗口**用同一个 View 重挂一次**。
+     *
+     * 只重建环境、不重挂是不够的 —— 已 addView 的窗口仍挂在旧 WindowManager 上，
+     * 布局父容器还是旧方向的尺寸。重挂用的是原 View，不重建 Compose 内容，
+     * 所以最多只有一帧的重排，没有「内容消失再出现」的观感。
+     */
+    private fun rebuildWindowsForNewConfiguration() {
+        val snapshot = entries.values.toList()
+        if (snapshot.isEmpty()) {
+            // 没有窗口也要把环境清掉，下一次 show 才会用新方向
+            windowEnvironment = null
+            return
+        }
+        val oldWm = windowManager
+        oldWm?.let { wm ->
+            snapshot.forEach { entry ->
+                try {
+                    wm.removeViewImmediate(entry.view)
+                } catch (e: Exception) {
+                    Log.w(TAG, "方向变化重挂：移除 [${entry.id}] 失败（继续）", e)
+                }
+            }
+        }
+        windowEnvironment = null
+        val newWm = windowManager
+        if (newWm == null) {
+            Log.e(TAG, "方向变化重挂失败：拿不到新的窗口环境，${snapshot.size} 个窗口已移除")
+            entries.clear()
+            return
+        }
+        var ok = 0
+        snapshot.forEach { entry ->
+            try {
+                newWm.addView(entry.view, buildLayoutParams(entry.params))
+                ok += 1
+            } catch (e: Exception) {
+                Log.e(TAG, "方向变化重挂 [${entry.id}] 失败", e)
+            }
+        }
+        Log.i(TAG, "方向变化后已按新窗口环境重挂：${ok}/${snapshot.size} 个窗口（portrait=$portraitNow）")
     }
 
     override fun onLowMemory() {
