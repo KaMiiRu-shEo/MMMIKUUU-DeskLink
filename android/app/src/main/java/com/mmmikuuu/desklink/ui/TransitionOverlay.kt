@@ -1318,6 +1318,15 @@ object ModeTransitionWaitLogic {
     const val ACTION_DONE_GRACE_MS: Long = 1_500L
 
     /**
+     * 遮罩至少显示多久才允许收起（毫秒）。
+     *
+     * 2026-11-24 真机反馈：从桌面切回主面板时，悬浮面板自己会先拉起 MainActivity，
+     * 遮罩的 addView 被排到后面；等它上屏时动作已经做完，原来会「一闪而过」。
+     * 450ms 足够人眼确认「遮罩出现过」，又不会让正常路径明显变慢。
+     */
+    const val MIN_VISIBLE_MS: Long = 450L
+
+    /**
      * 判定一次探测的结果，**判定顺序本身就是口径**，单测逐条锁死：
      *
      * 1. 目标已确认（[targetSeen]：段一=到前台 / 段二=首帧）**且**动作已完成
@@ -1454,6 +1463,7 @@ object ModeTransitionOverlay {
             title = title,
             backgroundUri = imageUri,
             scrimPercent = settings.appearance.scrimPercent,
+            reduceMotion = settings.appearance.reduceMotion,
             onFirstFrame = onFirstFrame,
             onOrientationReapply = { reapply(app) }
         )
@@ -1491,13 +1501,13 @@ object ModeTransitionOverlay {
      */
     private fun reapply(app: Context) {
         if (Looper.myLooper() != Looper.getMainLooper()) return
-        val current = content ?: return
-        if (dismissing) return
+        if (content == null || dismissing) return
         try {
-            OverlayHost.get(app).show(ID, current, windowParams())
-            Log.i(TAG, "遮罩已按新方向重建窗口（MATCH_PARENT，覆盖整屏）")
+            // 原地更新窗口参数：窗口不摘除 → 转屏瞬间不会出现「没有遮罩」的空档
+            val ok = OverlayHost.get(app).updateWindowParams(ID, windowParams())
+            Log.i(TAG, "遮罩已按新方向原地重排（结果=$ok，MATCH_PARENT，覆盖整屏）")
         } catch (e: Exception) {
-            Log.e(TAG, "遮罩按新方向重建失败（保留原窗口）", e)
+            Log.e(TAG, "遮罩按新方向重排失败（保留原窗口）", e)
         }
     }
 
@@ -1633,8 +1643,10 @@ private class ModeTransitionWindow(
     private val backgroundUri: String?,
     /** 蒙层强度（%），有图时实际不会低于 35%。 */
     private val scrimPercent: Int,
+    /** 「减少动效」：true 时标题下方的加载点不再跳动（静态三点）。 */
+    private val reduceMotion: Boolean,
     private val onFirstFrame: () -> Unit,
-    /** 转屏后按新方向重建窗口（由 [ModeTransitionOverlay] 提供，内容类不直接碰宿主）。 */
+    /** 转屏后按新方向重排窗口（由 [ModeTransitionOverlay] 提供，内容类不直接碰宿主）。 */
     private val onOrientationReapply: () -> Unit
 ) : OverlayContent {
 
@@ -1682,7 +1694,8 @@ private class ModeTransitionWindow(
                 target = target,
                 title = title,
                 background = backgroundImage,
-                scrimPercent = scrimPercent
+                scrimPercent = scrimPercent,
+                reduceMotion = reduceMotion
             )
         }
         installFirstFrameListener(composeView)
@@ -1757,8 +1770,9 @@ private class ModeTransitionWindow(
 
     override fun onOrientationChanged(portrait: Boolean) {
         // 2026-11-24 真机反馈：转屏后遮罩会停在旧方向（竖屏遮罩压在横屏画面上，两边露出桌面）。
-        // 光靠 MATCH_PARENT 不够 —— 这里按新方向把窗口**重建一次**。
-        Log.i(TAG, "模式转场遮罩遇到转屏（portrait=$portrait）→ 按新方向重建窗口，避免竖屏残影")
+        // 注意**不能**重建窗口 —— 重建会有一帧空窗，用户看到的就是「遮罩断开」。
+        // 这里改用原地 relayout（宿主 updateWindowParams），窗口不摘除、不留空档。
+        Log.i(TAG, "模式转场遮罩遇到转屏（portrait=$portrait）→ 原地重排窗口（不重建、不断开）")
         onOrientationReapply()
     }
 

@@ -529,7 +529,14 @@ class CoreService : Service() {
             controller.notifyTransitionReady(transition.id, true)
         }
         session.animGuardJob = serviceScope.launch {
-            session.animGuard = disableSystemAnimations()
+            try {
+                session.animGuard = disableSystemAnimations()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 2026-11-24：这条协程是后加的，任何异常都不许把前台服务带走
+                Log.e(TAG, "关系统动画时出现未预期异常（继续放行动作）", e)
+            }
             animGuardDone.set(true)
             withContext(Dispatchers.Main.immediate) { ackIfReady() }
         }
@@ -905,8 +912,7 @@ class CoreService : Service() {
      */
     private class AnimationGuard(
         val windowScale: String,
-        val transitionScale: String,
-        val policyControl: String
+        val transitionScale: String
     )
 
     /** 备份文件名（放缓存目录，不改 DataStore、不升 schema）。 */
@@ -932,8 +938,7 @@ class CoreService : Service() {
             RootShell.execBatch(
                 listOf(
                     "settings get global window_animation_scale",
-                    "settings get global transition_animation_scale",
-                    "settings get global policy_control"
+                    "settings get global transition_animation_scale"
                 )
             )
         } catch (e: CancellationException) {
@@ -944,16 +949,12 @@ class CoreService : Service() {
         }
         val windowScale = normalizeAnimValue(reads.getOrNull(0)?.stdout)
         val transitionScale = normalizeAnimValue(reads.getOrNull(1)?.stdout)
-        val policyControl = normalizePolicyValue(reads.getOrNull(2)?.stdout)
-        writeAnimationBackup(windowScale, transitionScale, policyControl)
+        writeAnimationBackup(windowScale, transitionScale)
         val applied = try {
             RootShell.execBatch(
                 listOf(
                     "settings put global window_animation_scale 0",
-                    "settings put global transition_animation_scale 0",
-                    // 2026-11-24 使用者要求：遮罩显示时把状态栏也收起来。
-                    // 悬浮窗盖不住状态栏（那是系统窗口），只能用 immersive 策略。
-                    "settings put global policy_control immersive.status=*"
+                    "settings put global transition_animation_scale 0"
                 )
             ).all { it.success }
         } catch (e: CancellationException) {
@@ -963,23 +964,21 @@ class CoreService : Service() {
             false
         }
         if (!applied) {
-            Log.w(TAG, "系统动画/状态栏守卫没全部生效；切换动画或状态栏可能仍会露在遮罩上")
+            Log.w(TAG, "系统窗口动画没关成功；这次的切换动画可能仍会从遮罩上掠过")
         } else {
             Log.i(
                 TAG,
-                "已临时关闭系统窗口动画并收起状态栏（原值 window=$windowScale，transition=$transitionScale，" +
-                    "policy_control=$policyControl），收遮罩后立刻还原"
+                "已临时关闭系统窗口动画（原值 window=$windowScale，transition=$transitionScale），收遮罩后立刻还原"
             )
         }
-        return AnimationGuard(windowScale, transitionScale, policyControl)
+        return AnimationGuard(windowScale, transitionScale)
     }
 
     /** 把原值还回去（成功后会删掉备份文件）。 */
     private suspend fun restoreSystemAnimations(guard: AnimationGuard, reason: String) {
         val commands = listOf(
             "window_animation_scale" to guard.windowScale,
-            "transition_animation_scale" to guard.transitionScale,
-            "policy_control" to guard.policyControl
+            "transition_animation_scale" to guard.transitionScale
         ).map { (key, value) ->
             if (value == "null") "settings delete global $key" else "settings put global $key $value"
         }
@@ -988,8 +987,7 @@ class CoreService : Service() {
             if (results.all { it.success }) {
                 Log.i(
                     TAG,
-                    "系统动画与状态栏已还原（$reason）：window=${guard.windowScale}，" +
-                        "transition=${guard.transitionScale}，policy_control=${guard.policyControl}"
+                    "系统窗口动画已还原（$reason）：window=${guard.windowScale}，transition=${guard.transitionScale}"
                 )
                 deleteAnimationBackup()
             } else {
@@ -1015,19 +1013,16 @@ class CoreService : Service() {
             deleteAnimationBackup()
             return
         }
-        if (parts.size < 2 || parts.size > 3) {
+        if (parts.size < 2) {
             Log.w(TAG, "动画备份格式不对，删除：$parts")
             deleteAnimationBackup()
             return
         }
-        // 旧版备份只有两段（没有 policy_control），按 null 处理
-        val policy = if (parts.size == 3) parts[2] else "null"
         Log.w(
             TAG,
-            "发现上次转场留下的备份（进程可能被杀过），先还原：window=${parts[0]}，" +
-                "transition=${parts[1]}，policy_control=$policy"
+            "发现上次转场留下的备份（进程可能被杀过），先还原：window=${parts[0]}，transition=${parts[1]}"
         )
-        restoreSystemAnimations(AnimationGuard(parts[0], parts[1], policy), "上次异常退出后的补偿")
+        restoreSystemAnimations(AnimationGuard(parts[0], parts[1]), "上次异常退出后的补偿")
     }
 
     /** `settings get` 的原始输出 → 可安全拼进命令的值（默认 null = 删除该键）。 */
@@ -1036,23 +1031,15 @@ class CoreService : Service() {
         return if (animValueRegex.matches(value)) value else "null"
     }
 
-    private fun writeAnimationBackup(windowScale: String, transitionScale: String, policyControl: String) {
+    private fun writeAnimationBackup(windowScale: String, transitionScale: String) {
         try {
-            animBackupFile.writeText("$windowScale|$transitionScale|$policyControl")
+            animBackupFile.writeText("$windowScale|$transitionScale")
         } catch (e: Exception) {
             Log.w(TAG, "写动画备份失败（崩溃时就无法自动还原）：${e.message}")
         }
     }
 
-    /**
-     * `policy_control` 的合法值：`null`，或形如 `immersive.status=*` / `immersive.full=apps` 的表达式
-     * （多段用冒号分隔）。只允许这些字符，避免把任意文本拼进 shell。
-     */
-    private fun normalizePolicyValue(raw: String?): String {
-        val value = raw?.trim().orEmpty()
-        if (value.isEmpty() || value == "null") return "null"
-        return if (POLICY_VALUE_REGEX.matches(value)) value else "null"
-    }
+
 
     private fun deleteAnimationBackup() {
         try {
@@ -1182,6 +1169,34 @@ class CoreService : Service() {
         session.poller?.cancel()
         session.watchdog?.cancel()
 
+        val elapsed = SystemClock.elapsedRealtime() - session.shownAtElapsed
+        // 2026-11-24 真机反馈：从桌面切回主面板时，悬浮面板自己会先 startActivity，
+        // 遮罩的 addView 被排在后面，等它真的上屏时动作早就做完了 —— 用户只看到「一闪」。
+        // 所以正常收起前先保证「至少显示 MIN_VISIBLE_MS」，让遮罩真的能被看见。
+        val minVisible = ModeTransitionWaitLogic.MIN_VISIBLE_MS
+        if (!immediate && elapsed < minVisible) {
+            val waitMs = minVisible - elapsed
+            Log.i(
+                TAG,
+                "转场遮罩出现得晚（已显示 ${elapsed}ms < 最短 ${minVisible}ms），" +
+                    "再显示 ${waitMs}ms 后收起（${end.label}）"
+            )
+            serviceScope.launch {
+                delay(waitMs)
+                performDismiss(session, end, detail, immediate = false)
+            }
+            return
+        }
+        performDismiss(session, end, detail, immediate)
+    }
+
+    /** 真正执行收起（[dismissModeTransition] 已经抢到闩、取消了轮询/看门狗）。 */
+    private fun performDismiss(
+        session: TransitionSession,
+        end: ModeTransitionEnd,
+        detail: String?,
+        immediate: Boolean
+    ) {
         val elapsed = SystemClock.elapsedRealtime() - session.shownAtElapsed
         val suffix = if (detail.isNullOrBlank()) "" else "；$detail"
         Log.i(
@@ -1480,8 +1495,7 @@ class CoreService : Service() {
         /** 等「系统窗口动画关闭 + 状态栏收起」的最长时间（毫秒）：root 卡住也不能把状态机拖死。 */
         private const val ANIM_GUARD_TIMEOUT_MS: Long = 2_500L
 
-        /** `policy_control` 只允许这些字符（immersive.status=*:immersive.navigation=* 之类）。 */
-        private val POLICY_VALUE_REGEX = Regex("""[A-Za-z0-9_.*:=,-]+""")
+
 
         /**
          * 进桌搭模式后等多久再重排小条（毫秒）。

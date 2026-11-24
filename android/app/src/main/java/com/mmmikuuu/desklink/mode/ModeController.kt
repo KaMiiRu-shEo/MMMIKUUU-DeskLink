@@ -712,6 +712,19 @@ class ModeController(
 
         // 表：冻结 → 面板 → 熄屏。先切模式，再熄屏（熄屏后人就看不见了）
         setUiMode(UiMode.PANEL, "电脑关机（power.off）→ 冻结 ${steps.size} 个应用 → 面板 → 熄屏")
+        // 2026-11-24 使用者反馈：电脑关机后落在系统桌面，而不是主面板。
+        // 冻结完先把主面板拉到前台，再熄屏 —— 这样用户再点亮手机时看到的是主面板。
+        val panel = try {
+            actions.showPanel()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "PowerOff：拉起主面板失败（继续熄屏）：${e.message}")
+            null
+        }
+        if (panel != null) {
+            Log.i(TAG, "PowerOff：已把主面板拉到前台（方式=${panel.method}），随后熄屏")
+        }
         if (!actions.sleepScreen()) {
             Log.e(TAG, "PowerOff：熄屏命令（keyevent 223）没有执行成功，屏幕可能还亮着")
         }

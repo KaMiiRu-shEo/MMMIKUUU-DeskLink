@@ -1,14 +1,26 @@
 package com.mmmikuuu.desklink.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -21,6 +33,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.mode.ModeTransitionTarget
 import com.mmmikuuu.desklink.ui.theme.DisplayTextStyle
@@ -165,6 +178,7 @@ internal object ModeTransitionStyle {
  * @param background 已经**降采样解码好**的背景图；null = 没有图 / 读图失败，只铺令牌底色
  * @param scrimPercent 设置里的蒙层强度（%），有图时实际不会低于 35%
  * @param modifier 只有测试 / 预览需要改尺寸时才传；正常运行不用管
+ * @param reduceMotion 设置里的「减少动效」：true 时标题下的加载点不再跳动（静态三点）
  */
 @Composable
 internal fun ModeTransitionContent(
@@ -172,7 +186,8 @@ internal fun ModeTransitionContent(
     title: String,
     background: ImageBitmap?,
     scrimPercent: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    reduceMotion: Boolean = false
 ) {
     // 标题：调用方给的就用；空串才回退到「按目标模式查资源」，两种来源不会打架
     val resolvedTitle = if (title.isBlank()) {
@@ -236,7 +251,55 @@ internal fun ModeTransitionContent(
                     )
                 )
             )
+            // 标题下方的「加载中」小动画（2026-11-24 使用者要求）：
+            // 三点依次呼吸，告诉用户「还在动、没卡死」；减少动效时三点静态。
+            ModeTransitionLoadingDots(reduceMotion = reduceMotion)
             Spacer(Modifier.weight(0.62f))
         }
     }
 }
+
+/**
+ * 标题下方的三个小圆点（加载指示）。
+ *
+ * 刻意不引入第三方库、也不做转圈：三点透明度依次呼吸（700ms 一轮、错开 180ms），
+ * 和「过渡页」的气质一致；[reduceMotion] 为 true 时固定为 0.6 透明度，不再动画。
+ */
+@Composable
+private fun ModeTransitionLoadingDots(reduceMotion: Boolean) {
+    val alphas: List<Float> = if (reduceMotion) {
+        listOf(0.6f, 0.6f, 0.6f)
+    } else {
+        val transition = rememberInfiniteTransition()
+        (0 until 3).map { index ->
+            transition.animateFloat(
+                initialValue = 0.2f,
+                targetValue = 0.95f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 700, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                    initialStartOffset = StartOffset(index * 180)
+                )
+            ).value
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Tokens.Space.lg),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        alphas.forEach { alpha ->
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = Tokens.Space.xs)
+                    .size(LOADING_DOT_SIZE_DP.dp)
+                    .background(Tokens.Dark.ink.copy(alpha = alpha), CircleShape)
+            )
+        }
+    }
+}
+
+/** 加载点直径（dp）：8dp 在 3200px 宽的真机上是 28px，远看也清楚。 */
+private const val LOADING_DOT_SIZE_DP = 8
