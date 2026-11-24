@@ -1324,7 +1324,7 @@ object ModeTransitionWaitLogic {
      * 遮罩的 addView 被排到后面；等它上屏时动作已经做完，原来会「一闪而过」。
      * 450ms 足够人眼确认「遮罩出现过」，又不会让正常路径明显变慢。
      */
-    const val MIN_VISIBLE_MS: Long = 450L
+    const val MIN_VISIBLE_MS: Long = 600L
 
     /**
      * 判定一次探测的结果，**判定顺序本身就是口径**，单测逐条锁死：
