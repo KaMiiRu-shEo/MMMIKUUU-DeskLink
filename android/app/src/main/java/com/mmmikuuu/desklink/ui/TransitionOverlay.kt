@@ -1101,6 +1101,33 @@ object ModeTransitionTiming {
         }
     }
 
+    /**
+     * 从 `dumpsys window displays` 里读**当前显示方向**（任务 90JD 第七轮）。
+     *
+     * 返回 0/1/2/3 = `Surface.ROTATION_0/90/180/270`，直接喂给 `settings put system user_rotation`；
+     * 解析不到返回 null（调用方就不锁方向，绝不瞎猜一个值把屏幕转歪）。
+     *
+     * 真机（HyperOS）实测输出形如：`mDisplayRotation=ROTATION_90`，也可能写作 `mRotation=ROTATION_90`。
+     */
+    fun parseDisplayRotation(dump: String): Int? {
+        if (dump.isBlank()) return null
+        for (raw in dump.lines()) {
+            val line = raw.trim()
+            if (!line.contains("mDisplayRotation=ROTATION_") && !line.contains("mRotation=ROTATION_")) {
+                continue
+            }
+            val value = when {
+                line.contains("ROTATION_90") -> 1
+                line.contains("ROTATION_180") -> 2
+                line.contains("ROTATION_270") -> 3
+                line.contains("ROTATION_0") -> 0
+                else -> null
+            }
+            if (value != null) return value
+        }
+        return null
+    }
+
     /** 包名白名单：只允许拼进 shell 的合法包名（防命令注入）。 */
     private val PACKAGE_NAME_REGEX = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+""")
 

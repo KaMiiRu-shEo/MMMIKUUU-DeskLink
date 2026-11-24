@@ -700,20 +700,18 @@ class ModeController(
             return
         }
 
-        Log.i(TAG, "PowerOff：电脑已关机（1074）→ 开始收摊（过渡动画留给任务 13，本任务不播放）")
-        val pkgs = deskPackages(settings, extras)
+        Log.i(
+            TAG,
+            "PowerOff：电脑已关机（1074）→ 开始收摊（过渡动画留给任务 13）；" +
+                "关机的落点**直接复用「回到主面板」那条动作**（enterConsole + 拉起主面板）"
+        )
 
-        // 表：关机动画 → 冻结。动画缺席不影响冻结与熄屏，这里直接进冻结
-        arbiter.setAuto(true)
-        val outcome = arbiter.apply(pkgs)
-        val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
-        _state.update { it.copy(steps = steps, message = outcome.message) }
-        logFailures("关机自动冻结", steps)
+        // 2026-11-24 使用者拍板：「关机的对应操作改为直接复用桌面模式、桌搭模式对应的返回主面板操作」。
+        // 所以这里不再自己写「冻结 + setUiMode + showPanel」那套，而是原样调用 [enterConsole]
+        // —— 与悬浮面板点「回到主面板」时走的是同一个函数，行为/日志/步骤完全一致。
+        enterConsole(extras)
 
-        // 表：冻结 → 面板 → 熄屏。先切模式，再熄屏（熄屏后人就看不见了）
-        setUiMode(UiMode.PANEL, "电脑关机（power.off）→ 冻结 ${steps.size} 个应用 → 面板 → 熄屏")
-        // 2026-11-24 使用者反馈：电脑关机后落在系统桌面，而不是主面板。
-        // 冻结完先把主面板拉到前台，再熄屏 —— 这样用户再点亮手机时看到的是主面板。
+        // 与悬浮面板那条路径一样：动作做完后由调用方拉起主面板。
         val panel = try {
             actions.showPanel()
         } catch (e: CancellationException) {
@@ -724,9 +722,6 @@ class ModeController(
         }
         if (panel != null) {
             Log.i(TAG, "PowerOff：已把主面板拉到前台（方式=${panel.method}），等 ${SHUTDOWN_PANEL_SETTLE_MS}ms 再熄屏")
-            // 2026-11-24 使用者反馈：关机后点亮屏幕看到的是系统桌面。
-            // 拉起主面板后立刻熄屏，Activity 还没真正起来就被系统丢回上一个任务；
-            // 这里给一点时间让它完成 onResume，再熄屏。
             if (panel.method == PanelMethod.ACTIVITY) {
                 delay(SHUTDOWN_PANEL_SETTLE_MS)
             }

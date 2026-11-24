@@ -913,8 +913,10 @@ class CoreService : Service() {
     private class AnimationGuard(
         val windowScale: String,
         val transitionScale: String,
-        /** 原 `ignore_orientation_request`：转场期间置 1，让显示方向跟**手机**而不是跟前台应用。 */
-        val ignoreOrientation: String
+        /** 原 `accelerometer_rotation`；遮罩期间置 0 = 关掉自动旋转。 */
+        val accelerometerRotation: String,
+        /** 原 `user_rotation`；遮罩期间锁到「切换那一刻的显示方向」。 */
+        val userRotation: String
     )
 
     /** 备份文件名（放缓存目录，不改 DataStore、不升 schema）。 */
@@ -941,7 +943,9 @@ class CoreService : Service() {
                 listOf(
                     "settings get global window_animation_scale",
                     "settings get global transition_animation_scale",
-                    "settings get global ignore_orientation_request"
+                    "settings get system accelerometer_rotation",
+                    "settings get system user_rotation",
+                    "dumpsys window displays | grep -m1 -E 'mDisplayRotation=|mRotation='"
                 )
             )
         } catch (e: CancellationException) {
@@ -952,18 +956,23 @@ class CoreService : Service() {
         }
         val windowScale = normalizeAnimValue(reads.getOrNull(0)?.stdout)
         val transitionScale = normalizeAnimValue(reads.getOrNull(1)?.stdout)
-        val ignoreOrientation = normalizeAnimValue(reads.getOrNull(2)?.stdout)
-        writeAnimationBackup(windowScale, transitionScale, ignoreOrientation)
+        val accelerometerRotation = normalizeAnimValue(reads.getOrNull(2)?.stdout)
+        val userRotation = normalizeAnimValue(reads.getOrNull(3)?.stdout)
+        // 2026-11-24 使用者拍板 B：**只在遮罩显示的这几秒锁方向**，收遮罩后解锁、让系统自己转。
+        // 为什么要锁：HyperOS 不认 ignore_orientation_request（真机实测），只能靠「关自动旋转 + 钉住 user_rotation」。
+        val currentRotation = ModeTransitionTiming.parseDisplayRotation(reads.getOrNull(4)?.stdout.orEmpty())
+        writeAnimationBackup(windowScale, transitionScale, accelerometerRotation, userRotation)
         val applied = try {
             RootShell.execBatch(
-                listOf(
-                    "settings put global window_animation_scale 0",
-                    "settings put global transition_animation_scale 0",
-                    // 2026-11-24 使用者要求：遮罩按「手机朝向」而不是「前台应用方向」决定横竖屏。
-                    // 置 1 = 忽略应用请求的方向，显示方向跟随传感器 → 切桌面/切时钟时屏幕不再被拽着转，
-                    // 遮罩也就不会出现「断开 + 横变竖」。
-                    "settings put global ignore_orientation_request 1"
-                )
+                buildList {
+                    add("settings put global window_animation_scale 0")
+                    add("settings put global transition_animation_scale 0")
+                    // 遮罩显示期间锁住方向；currentRotation 解析不到就不锁（宁可让屏幕转，也不瞎转屏幕）
+                    if (currentRotation != null) {
+                        add("settings put system accelerometer_rotation 0")
+                        add("settings put system user_rotation $currentRotation")
+                    }
+                }
             ).all { it.success }
         } catch (e: CancellationException) {
             throw e
@@ -976,21 +985,30 @@ class CoreService : Service() {
         } else {
             Log.i(
                 TAG,
-                "转场守卫已生效：关系统动画（原 window=$windowScale，transition=$transitionScale）" +
-                    "，忽略应用方向请求（原 ignore_orientation_request=$ignoreOrientation），遮罩按手机朝向铺满"
+                "转场守卫已生效：关系统动画（原 window=$windowScale，transition=$transitionScale），" +
+                    "锁方向到 user_rotation=${currentRotation ?: "（解析不到，未锁）"}" +
+                    "（原 accelerometer_rotation=$accelerometerRotation，user_rotation=$userRotation）"
             )
         }
-        return AnimationGuard(windowScale, transitionScale, ignoreOrientation)
+        return AnimationGuard(windowScale, transitionScale, accelerometerRotation, userRotation)
     }
 
     /** 把原值还回去（成功后会删掉备份文件）。 */
     private suspend fun restoreSystemAnimations(guard: AnimationGuard, reason: String) {
         val commands = listOf(
-            "window_animation_scale" to guard.windowScale,
-            "transition_animation_scale" to guard.transitionScale,
-            "ignore_orientation_request" to guard.ignoreOrientation
-        ).map { (key, value) ->
-            if (value == "null") "settings delete global $key" else "settings put global $key $value"
+            "global" to ("window_animation_scale" to guard.windowScale),
+            "global" to ("transition_animation_scale" to guard.transitionScale),
+            "system" to ("accelerometer_rotation" to guard.accelerometerRotation),
+            "system" to ("user_rotation" to guard.userRotation)
+        ).mapNotNull { (namespace, pair) ->
+            val (key, value) = pair
+            when {
+                value != "null" -> "settings put $namespace $key $value"
+                // 只在 global 命名空间用 delete（动画缩放本来就可能没设过）；
+                // system 的两个键如果原值是 null（没设过），**什么都别做** —— 删掉会改变设备的实际行为。
+                namespace == "global" -> "settings delete $namespace $key"
+                else -> null
+            }
         }
         try {
             val results = RootShell.execBatch(commands)
@@ -998,7 +1016,7 @@ class CoreService : Service() {
                 Log.i(
                     TAG,
                     "转场守卫已还原（$reason）：window=${guard.windowScale}，transition=${guard.transitionScale}，" +
-                        "ignore_orientation_request=${guard.ignoreOrientation}"
+                        "accelerometer_rotation=${guard.accelerometerRotation}，user_rotation=${guard.userRotation}"
                 )
                 deleteAnimationBackup()
             } else {
@@ -1029,13 +1047,17 @@ class CoreService : Service() {
             deleteAnimationBackup()
             return
         }
-        val orientation = if (parts.size >= 3) parts[2] else "null"
+        val accel = if (parts.size >= 3) parts[2] else "null"
+        val userRotation = if (parts.size >= 4) parts[3] else "null"
         Log.w(
             TAG,
             "发现上次转场留下的备份（进程可能被杀过），先还原：window=${parts[0]}，" +
-                "transition=${parts[1]}，ignore_orientation_request=$orientation"
+                "transition=${parts[1]}，accelerometer_rotation=$accel，user_rotation=$userRotation"
         )
-        restoreSystemAnimations(AnimationGuard(parts[0], parts[1], orientation), "上次异常退出后的补偿")
+        restoreSystemAnimations(
+            AnimationGuard(parts[0], parts[1], accel, userRotation),
+            "上次异常退出后的补偿"
+        )
     }
 
     /** `settings get` 的原始输出 → 可安全拼进命令的值（默认 null = 删除该键）。 */
@@ -1044,9 +1066,14 @@ class CoreService : Service() {
         return if (animValueRegex.matches(value)) value else "null"
     }
 
-    private fun writeAnimationBackup(windowScale: String, transitionScale: String, ignoreOrientation: String) {
+    private fun writeAnimationBackup(
+        windowScale: String,
+        transitionScale: String,
+        accelerometerRotation: String,
+        userRotation: String
+    ) {
         try {
-            animBackupFile.writeText("$windowScale|$transitionScale|$ignoreOrientation")
+            animBackupFile.writeText("$windowScale|$transitionScale|$accelerometerRotation|$userRotation")
         } catch (e: Exception) {
             Log.w(TAG, "写动画备份失败（崩溃时就无法自动还原）：${e.message}")
         }
