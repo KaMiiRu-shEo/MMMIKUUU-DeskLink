@@ -723,7 +723,15 @@ class ModeController(
             null
         }
         if (panel != null) {
-            Log.i(TAG, "PowerOff：已把主面板拉到前台（方式=${panel.method}），随后熄屏")
+            Log.i(TAG, "PowerOff：已把主面板拉到前台（方式=${panel.method}），等 ${SHUTDOWN_PANEL_SETTLE_MS}ms 再熄屏")
+            // 2026-11-24 使用者反馈：关机后点亮屏幕看到的是系统桌面。
+            // 拉起主面板后立刻熄屏，Activity 还没真正起来就被系统丢回上一个任务；
+            // 这里给一点时间让它完成 onResume，再熄屏。
+            if (panel.method == PanelMethod.ACTIVITY) {
+                delay(SHUTDOWN_PANEL_SETTLE_MS)
+            }
+        } else {
+            Log.w(TAG, "PowerOff：主面板没能拉到前台（见上一条日志），熄屏后可能停在系统桌面")
         }
         if (!actions.sleepScreen()) {
             Log.e(TAG, "PowerOff：熄屏命令（keyevent 223）没有执行成功，屏幕可能还亮着")
@@ -1240,6 +1248,9 @@ class ModeController(
     )
 
     companion object {
+        /** 关机时拉起主面板后、熄屏前留给 Activity 起来的时间（毫秒）。 */
+        private const val SHUTDOWN_PANEL_SETTLE_MS: Long = 800L
+
         /** 日志 tag：`adb logcat -s ModeController`。 */
         const val TAG: String = "ModeController"
 
