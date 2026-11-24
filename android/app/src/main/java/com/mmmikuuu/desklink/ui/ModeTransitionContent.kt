@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -301,5 +303,79 @@ private fun ModeTransitionLoadingDots(reduceMotion: Boolean) {
     }
 }
 
-/** 加载点直径（dp）：8dp 在 3200px 宽的真机上是 28px，远看也清楚。 */
+    /** 加载点直径（dp）：8dp 在 3200px 宽的真机上是 28px，远看也清楚。 */
 private const val LOADING_DOT_SIZE_DP = 8
+
+// ----------------------------------------------------------------------
+// 方向补偿（任务 90JD1 方案 B）
+// ----------------------------------------------------------------------
+
+/**
+ * 「目标方向」与「当前显示方向」差几个 90°（0–3，顺时针为正）。
+ *
+ * @param targetRotation 本次转场要摆成的方向（重力方向；或没重力时冻结点下去那一刻的方向）
+ * @param displayRotation 此刻屏幕实际的旋转值（`Display.rotation`）
+ * @return 0/1/2/3 个四分之一圈
+ */
+internal fun compensationQuarterTurns(targetRotation: Int, displayRotation: Int): Int =
+    (((targetRotation - displayRotation) % 4) + 4) % 4
+
+/**
+ * 遮罩内容要**补偿旋转**多少度（正数 = 顺时针，Compose `graphicsLayer.rotationZ` 的口径）。
+ *
+ * 为什么要补偿（任务 90JD1 方案 B）：遮罩是 `TYPE_APPLICATION_OVERLAY` 全屏窗口，它没有
+ * 「自己的方向」—— 屏幕被前台应用（launcher 竖屏 / 时钟横屏）掰过去，遮罩就跟着转，
+ * 用户看到的就是「遮罩翻了一下」。锁 `user_rotation` 挡不住「应用强制方向」（真机已证），
+ * 所以这里改成：**屏幕你随便转，我把内容反着转回来**，用户眼里遮罩始终是同一个姿态。
+ *
+ * 推导（按 `OrientationEventListener` 的官方角度约定，一步不跳）：
+ * 1. 官方口径：`orientation=90°` 表示「设备左侧朝上」= 设备顺时针转了 90°，它对应
+ *    `Surface.ROTATION_270`；反过来 `ROTATION_90`(1) = 设备**逆时针**转 90°；
+ * 2. 遮罩画在「显示坐标系」里，所以它在 `displayRotation` 的持握姿态下看起来是正的；
+ * 3. 你实际是怎么拿的 = `targetRotation`。从 `display` 转到 `target` 等于把手机转了
+ *    `(target − display) × 90°`（逆时针为正），屏幕上的画面**跟着手机同向转**，
+ *    于是内容在你眼里偏了 `(target − display) × 90°`；
+ * 4. 要补回来就反着转：`rotationZ = (target − display) × 90°`（`rotationZ` 正数 = 顺时针）。
+ *
+ * 例：横着拿（target=3）、屏幕被掰回竖屏（display=0）→ 补 **−90°**（逆时针），
+ * 你在手里看到的仍然是正的；反过来（target=0、display=1）→ 也补 −90°。相等时补 0°。
+ */
+internal fun compensationDegrees(targetRotation: Int, displayRotation: Int): Float =
+    when (compensationQuarterTurns(targetRotation, displayRotation)) {
+        1 -> 90f
+        2 -> 180f
+        3 -> -90f
+        else -> 0f
+    }
+
+/**
+ * 按「目标方向」把 [content] 摆正：内容先按目标方向的尺寸排版，再整体反向旋转。
+ *
+ * 尺寸为什么要交换：屏幕横过来了（宽 > 高），而目标方向是竖的，内容必须按「竖屏的宽高」
+ * 排版（否则标题会被压扁），再把这块竖屏画布转 90° 贴到横屏上。
+ *
+ * 触摸不用管：遮罩本来就是整屏吞触摸的，没有交互。
+ */
+@Composable
+internal fun ModeTransitionOriented(
+    targetRotation: Int,
+    displayRotation: Int,
+    content: @Composable () -> Unit
+) {
+    val quarter = compensationQuarterTurns(targetRotation, displayRotation)
+    val degrees = compensationDegrees(targetRotation, displayRotation)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val oddQuarter = quarter % 2 == 1
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(
+                    width = if (oddQuarter) maxHeight else maxWidth,
+                    height = if (oddQuarter) maxWidth else maxHeight
+                )
+                .graphicsLayer { rotationZ = degrees }
+        ) {
+            content()
+        }
+    }
+}

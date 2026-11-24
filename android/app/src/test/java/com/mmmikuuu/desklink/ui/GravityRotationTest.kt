@@ -188,4 +188,46 @@ class GravityRotationTest {
         assertTrue(ModeTransitionWaitLogic.confirmTarget(frameDrawn = null, foregroundHits = 2))
         assertTrue(ModeTransitionWaitLogic.confirmTarget(frameDrawn = null, foregroundHits = 5))
     }
+
+    // ------------------------------------------------------------------
+    // 附：遮罩内容的「反向旋转补偿」（方案 B）
+    // ------------------------------------------------------------------
+
+    /**
+     * 屏幕被前台应用掰走时，遮罩内容要补多少度（任务 90JD1 方案 B）。
+     *
+     * 口径：`rotationZ = (目标方向 − 屏幕方向) × 90°`，正数 = 顺时针（Compose 的约定）。
+     * 依据：官方 `OrientationEventListener` 说 `orientation=90°` 是「设备左侧朝上」（顺时针 90°），
+     * 它对应 `ROTATION_270`；也就是说 ROTATION_90 = 设备逆时针转 90°。
+     * 于是「从显示姿态转到持握姿态」= 把手机转 `(目标−显示) × 90°`，画面同向跟着转，反着补回来即可。
+     */
+    @Test
+    fun compensationDegreesCancelsForegroundRotation() {
+        // 方向一致：不补
+        for (r in 0..3) {
+            assertEquals("目标=屏幕=$r 时不该补角度", 0f, compensationDegrees(r, r))
+        }
+        // 横着拿（3）、屏幕被掰回竖屏（0）→ 逆时针 90°
+        assertEquals(-90f, compensationDegrees(3, 0))
+        // 竖着拿（0）、屏幕被掰成横屏（1）→ 也是逆时针 90°
+        assertEquals(-90f, compensationDegrees(0, 1))
+        // 倒着拿（2）→ 180°
+        assertEquals(180f, compensationDegrees(2, 0))
+        assertEquals(180f, compensationDegrees(1, 3))
+        // 绕一圈：目标 0、屏幕 3 → 顺时针 90°
+        assertEquals(90f, compensationDegrees(0, 3))
+    }
+
+    /** 差几个四分之一圈（0–3），与 [compensationDegrees] 必须一一对应。 */
+    @Test
+    fun compensationQuarterTurnsMatchDegrees() {
+        assertEquals(0, compensationQuarterTurns(0, 0))
+        assertEquals(3, compensationQuarterTurns(3, 0))
+        assertEquals(3, compensationQuarterTurns(0, 1))
+        assertEquals(2, compensationQuarterTurns(2, 0))
+        assertEquals(1, compensationQuarterTurns(0, 3))
+        // 四个组合的奇偶决定「要不要交换宽高」
+        assertEquals(1, compensationQuarterTurns(3, 0) % 2)
+        assertEquals(0, compensationQuarterTurns(2, 0) % 2)
+    }
 }

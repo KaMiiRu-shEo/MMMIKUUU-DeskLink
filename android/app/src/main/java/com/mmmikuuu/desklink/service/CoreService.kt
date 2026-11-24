@@ -619,7 +619,12 @@ class CoreService : Service() {
 
         val shown = try {
             // 任务 90IA：目标模式显式传进去（标题按它选），遮罩内部不再反查状态机
-            ModeTransitionOverlay.show(this, transition.target) {
+            // 方向：优先重力；没有重力样本就用「点下去那一刻的方向」；都读不到就退回当前显示方向
+            val targetRotation = gravity?.surfaceRotation
+                ?: freezeRotation
+                ?: currentDisplayRotation()
+                ?: 0
+            ModeTransitionOverlay.show(this, transition.target, targetRotation) {
                 // 首帧已绘制，再等动画关完才回执；状态机收到后才执行 startActivity / goHome
                 frameDrawn.set(true)
                 ackIfReady()
@@ -1109,9 +1114,13 @@ class CoreService : Service() {
      * 遮罩出现时做三件事（**一个 su 会话**做完，真机约 0.4–1.3 秒）：
      * 1. `window_animation_scale` / `transition_animation_scale` 置 0 —— 系统的「关闭/打开应用」
      *    与转屏动画画在 WindowManager 的转场层，层级比 `TYPE_APPLICATION_OVERLAY` 高；
-     * 2. `accelerometer_rotation=0` + `user_rotation=<方向>` + **`wm fixed-to-user-rotation enabled`**
-     *    —— 转场期间把显示方向钉死，不让前台应用（launcher 竖屏 / 时钟横屏）把它拽走；
-     * 3. 把五件原值回传，收遮罩时**逐条还原**（顺序：先解钉，再还 `user_rotation`）。
+     * 2. `accelerometer_rotation=0` + `user_rotation=<方向>` —— 方案 A 的登记动作；
+     * 3. 把五件原值回传，收遮罩时**逐条还原**。
+     *
+     * ### 2026-11-24 21:55 撤掉 `wm fixed-to-user-rotation`
+     * 加它确实能不让屏幕翻，但代价是**整块屏幕被钉死**：竖屏应用（系统桌面）被压成中间一条，
+     * 使用者反馈「非常难看」。已撤掉。方向问题改由**遮罩内容反向旋转**解决
+     * （见 `ModeTransitionOriented`），屏幕该转就转、应用该是什么方向就是什么方向。
      *
      * ### 方向的来源（口径，两段）
      * - **有重力样本** → 用**重力方向**（`GRAVITY`）：这是本卡的主路径，设备怎么拿就怎么摆；
@@ -1172,11 +1181,10 @@ class CoreService : Service() {
             // 读不到方向就只关动画，不碰 user_rotation / accelerometer_rotation
             guardLines += "echo \"DSL_GUARD=\$W|\$T|\$A|\$U|\$F|\$SRC|\""
         } else {
-            // ⚠️ 顺序绝不能反（2026-11-24 21:44 真机实测）：
-            // 这台 ROM 上「先写 user_rotation、再开 fixed-to-user-rotation」**不生效** ——
-            // 值写进去的时候还没钉住，被系统忽略了；之后打开开关也不会拿旧值重算，
-            // 屏幕就停在应用要的方向上（正是「还是没变化」）。必须**先开钉、再写值**。
-            guardLines += "wm fixed-to-user-rotation enabled"
+            // ⚠️ 2026-11-24 21:55 使用者反馈「遮罩会让竖屏桌面强制显示在横屏里，非常难看」：
+            // **不再动 `wm fixed-to-user-rotation`**（那会把整块屏幕钉住 → 竖屏应用被压成中间一条）。
+            // 现在只保留方案 A 的两个 setting（本机实测对显示方向无影响，纯登记），
+            // 真正的「方向不乱」交给遮罩内容的**反向旋转补偿**（方案 B，见 ModeTransitionOriented）。
             guardLines += "settings put system accelerometer_rotation 0"
             guardLines += "settings put system user_rotation \$N"
             guardLines += "echo \"DSL_GUARD=\$W|\$T|\$A|\$U|\$F|\$SRC|\$N\""
@@ -1229,8 +1237,8 @@ class CoreService : Service() {
         Log.i(
             TAG,
             "转场守卫已生效（单会话）：关系统动画（原 window=$windowScale，transition=$transitionScale）；" +
-                directionText + " + 固定显示方向 wm fixed-to-user-rotation=enabled（原=" +
-                (if (fixedToUserRotation.isEmpty()) "读不到" else fixedToUserRotation) + "），" +
+                directionText + "（显示方向不做钉住，遮罩内容按屏幕方向反向补偿；" +
+                "fixed-to-user-rotation 原=" + (if (fixedToUserRotation.isEmpty()) "读不到" else fixedToUserRotation) + " 未动），" +
                 "原 accelerometer_rotation=$accelerometerRotation，原 user_rotation=$userRotation"
         )
         return AnimationGuard(

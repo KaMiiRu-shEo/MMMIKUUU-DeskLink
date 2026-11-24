@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
@@ -18,6 +19,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.OrientationEventListener
 import android.view.Surface
@@ -1790,6 +1792,7 @@ object ModeTransitionOverlay {
     fun show(
         context: Context,
         target: ModeTransitionTarget,
+        targetRotation: Int,
         onFirstFrame: () -> Unit
     ): Boolean {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -1811,7 +1814,9 @@ object ModeTransitionOverlay {
             "模式转场遮罩参数：目标=$resolvedTarget，标题=「$title」，" +
                 "背景图=" + (if (imageUri != null) "有（异步解码 + 降采样）" else "无（令牌底色）") +
                 "，蒙层设置=" + settings.appearance.scrimPercent + "%（有图时下限 " +
-                ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT + "%）"
+                ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT + "%），" +
+                "目标方向=${targetRotation}（${GravityRotationRules.degreesOf(targetRotation)}°，" +
+                "内容会按屏幕方向反向补偿）"
         )
 
         val newContent = ModeTransitionWindow(
@@ -1820,6 +1825,7 @@ object ModeTransitionOverlay {
             backgroundUri = imageUri,
             scrimPercent = settings.appearance.scrimPercent,
             reduceMotion = settings.appearance.reduceMotion,
+            targetRotation = targetRotation,
             onFirstFrame = onFirstFrame,
             onOrientationReapply = { reapply(app) }
         )
@@ -2001,6 +2007,13 @@ private class ModeTransitionWindow(
     private val scrimPercent: Int,
     /** 「减少动效」：true 时标题下方的加载点不再跳动（静态三点）。 */
     private val reduceMotion: Boolean,
+    /**
+     * 本次转场要摆成的方向（0–3）：重力方向；没有重力样本时是「点下去那一刻的方向」。
+     *
+     * 遮罩内容会按 `targetRotation` 与**当前显示方向**的差值反向旋转（方案 B），
+     * 所以哪怕屏幕在中途被前台应用掰过去，用户眼里遮罩也不动。
+     */
+    private val targetRotation: Int,
     private val onFirstFrame: () -> Unit,
     /** 转屏后按新方向重排窗口（由 [ModeTransitionOverlay] 提供，内容类不直接碰宿主）。 */
     private val onOrientationReapply: () -> Unit
@@ -2014,6 +2027,20 @@ private class ModeTransitionWindow(
 
     /** Compose 读它决定画不画背景图；只在主线程写（onCreate / 解码回来 / onDestroy）。 */
     private var backgroundImage by mutableStateOf<ImageBitmap?>(null)
+
+    /**
+     * 当前显示方向（`Display.rotation`，0–3）；Compose 读它算补偿角度。
+     *
+     * 用 [DisplayManager.DisplayListener] 盯着：屏幕每转一次就更新，内容立刻反向补回来，
+     * 所以「遮罩翻一下」在用户眼里不会发生（只有窗口重挂的一帧，见报告）。
+     */
+    private var displayRotation by mutableStateOf(0)
+
+    /** 拿默认显示器；null = 还没建好 / 拿不到（这时不做补偿，等于 0°）。 */
+    private var displayManager: DisplayManager? = null
+
+    /** 显示变化的监听器；onDestroy 必须注销，否则会漏。 */
+    private var displayListener: DisplayManager.DisplayListener? = null
 
     /** 已经显示在画面上的图；onDestroy 必须回收（硬要求：不许把整张原图丢给 GC）。 */
     @Volatile
@@ -2042,22 +2069,86 @@ private class ModeTransitionWindow(
     override fun onCreate(ctx: Context): ComposeView {
         val composeView = ComposeView(ctx)
         view = composeView
-        // 关键：窗口一挂上就先用 View 自己的背景铺一层不透明令牌底色。
+        // 关键：窗口一挂上就先用 View 自己的背景色铺一层不透明令牌底色。
         // 不能只等 Compose 首帧 —— 那之前窗口是透明的，正好会漏出要盖住的那一下硬切。
         composeView.setBackgroundColor(ModeTransitionStyle.baseBackgroundArgb())
+        // 先对齐一次当前显示方向，再开始监听（之后每次转屏都会更新）
+        syncDisplayRotation(ctx)
+        startDisplayListener(ctx)
+        Log.i(
+            TAG,
+            "模式转场遮罩方向补偿：目标=${targetRotation}，屏幕=${displayRotation}，" +
+                "补偿=" + compensationDegrees(targetRotation, displayRotation) + "°"
+        )
         composeView.setContent {
-            ModeTransitionContent(
-                target = target,
-                title = title,
-                background = backgroundImage,
-                scrimPercent = scrimPercent,
-                reduceMotion = reduceMotion
-            )
+            ModeTransitionOriented(
+                targetRotation = targetRotation,
+                displayRotation = displayRotation
+            ) {
+                ModeTransitionContent(
+                    target = target,
+                    title = title,
+                    background = backgroundImage,
+                    scrimPercent = scrimPercent,
+                    reduceMotion = reduceMotion
+                )
+            }
         }
         installFirstFrameListener(composeView)
         // 背景图最后才开始解：标题与底色已经准备好，解码永远不挡首帧
         startBackgroundLoad(ctx)
         return composeView
+    }
+
+    /** 读一次当前显示方向（失败就保持上一次的值，绝不抛）。 */
+    private fun syncDisplayRotation(ctx: Context) {
+        try {
+            val manager = displayManager
+                ?: ctx.getSystemService(DisplayManager::class.java)?.also { displayManager = it }
+            val rotation = manager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            if (rotation != null && rotation != displayRotation) {
+                Log.i(
+                    TAG,
+                    "模式转场遮罩感知到屏幕方向变化：${displayRotation} → ${rotation}，" +
+                        "内容补偿=" + compensationDegrees(targetRotation, rotation) + "°"
+                )
+                displayRotation = rotation
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "读取显示方向失败（本次不做补偿）：${e.message}")
+        }
+    }
+
+    /** 盯着显示变化：屏幕一被掰，内容立刻反向补回来。 */
+    private fun startDisplayListener(ctx: Context) {
+        if (displayListener != null) return
+        val manager = displayManager
+            ?: ctx.getSystemService(DisplayManager::class.java)?.also { displayManager = it }
+            ?: return
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) syncDisplayRotation(ctx)
+            }
+        }
+        try {
+            manager.registerDisplayListener(listener, mainHandler)
+            displayListener = listener
+        } catch (e: Exception) {
+            Log.w(TAG, "注册显示监听失败（转屏时不做补偿）：${e.message}")
+        }
+    }
+
+    /** 注销显示监听（onDestroy 必须调，否则每次转场都会漏一个监听器）。 */
+    private fun stopDisplayListener() {
+        val listener = displayListener ?: return
+        displayListener = null
+        try {
+            displayManager?.unregisterDisplayListener(listener)
+        } catch (e: Exception) {
+            Log.w(TAG, "注销显示监听失败（不影响功能）：${e.message}")
+        }
     }
 
     /**
@@ -2134,6 +2225,7 @@ private class ModeTransitionWindow(
 
     override fun onDestroy() {
         active = false
+        stopDisplayListener()
         mainHandler.removeCallbacksAndMessages(null)
         val listener = preDrawListener
         if (listener != null) {
