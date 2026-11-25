@@ -51,6 +51,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,6 +84,7 @@ import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.NavMode
 import com.mmmikuuu.desklink.core.NavModeController
+import com.mmmikuuu.desklink.debug.OrientationAnchorProbe
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.AppearanceConfig
 import com.mmmikuuu.desklink.data.RingLog
@@ -510,6 +512,11 @@ class SettingsActivity : ComponentActivity() {
                 ReservedSection()
                 if (unlocked) {
                     DebugSection(form)
+                }
+                // 任务 90JD2：实验入口。只有 debug 包才会显示（release 空壳的 isAvailable() 恒为 false），
+                // 并且和 Debug 分组共用「连点版本号 7 次」这道门，普通使用者的设置页看不到它。
+                if (unlocked && OrientationAnchorProbe.isAvailable()) {
+                    OrientationProbeSection()
                 }
                 // 用户拍板（2026-11-15）：外观放在所有设置分组之后、保存状态/版本号之前
                 AppearanceSection(form = form, onPickImage = { slot -> pickImage(slot) })
@@ -1480,6 +1487,85 @@ class SettingsActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 分组：90JD2 方向锚点实验（只验证，不实现）
+    // ------------------------------------------------------------------
+
+    /**
+     * 任务 90JD2：0×0 方向锚点窗口实验入口。
+     *
+     * 三条约束写死在这里，避免以后有人「顺手」把它变成正式功能：
+     * 1. **只在 debug 包出现**：调用点前面有 `OrientationAnchorProbe.isAvailable()`，
+     *    release 变体里那是空壳对象，恒返回 false；
+     * 2. **一次性**：点一下跑一轮（约 46 秒），跑完自动摘掉全部实验窗口，没有常驻开关；
+     * 3. **不碰系统设置**：只加两个悬浮窗（0×0 锚点 + 顶部横幅），结束 removeView 即复原。
+     *
+     * 结果不显示在界面上（界面只显示一句「看 logcat」），因为要的是**原始记录**：
+     * 用 `adb logcat -s OrientationAnchorProbe` 抓全量，贴进报告，不做二次加工。
+     */
+    @Composable
+    private fun OrientationProbeSection() {
+        val t = LocalTokens.current
+        val context = LocalContext.current
+        // 按钮状态以探针自己的真实状态为准，每 500ms 轮询一次。
+        // 为什么不用「点一下置 true」这种本地状态：一轮跑完、或者页面因转屏被重建之后，
+        // 本地状态不会自己复位，按钮就会一直停在禁用态（真机踩到过，点不动）。
+        var running by remember { mutableStateOf(OrientationAnchorProbe.isRunning()) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                running = OrientationAnchorProbe.isRunning()
+                delay(500L)
+            }
+        }
+
+        // 这里**故意不写**「离开页面就 stop()」。
+        // 原因（真机踩过）：实验本身会让屏幕转向，而 SettingsActivity 没有声明 configChanges，
+        // 转屏会把 Activity 销毁重建 —— 一旦 onDispose 里去 stop()，实验就会在第一次转屏时被自己取消，
+        // 永远测不出「转过去之后还稳不稳」。探针自己带 46 秒上限，到点必摘窗口，不会长期残留。
+
+        ListSectionCard(
+            title = stringResource(R.string.settings_probe_group_title),
+            subtitle = stringResource(R.string.settings_probe_group_badge)
+        ) {
+            ListNote(text = stringResource(R.string.settings_probe_hint))
+            ListRowDivider()
+            Text(
+                text = stringResource(R.string.settings_probe_title),
+                modifier = Modifier.padding(top = Tokens.Space.md),
+                style = ListRowTitleStyle,
+                color = t.ink
+            )
+            Text(
+                text = if (running) {
+                    stringResource(R.string.settings_probe_running)
+                } else {
+                    stringResource(R.string.settings_probe_subtitle)
+                },
+                style = ListBodyStyle,
+                color = t.inkSecondary
+            )
+            ListTextButton(
+                text = stringResource(R.string.settings_probe_action),
+                enabled = !running,
+                onClick = {
+                    // 悬浮窗要求调用方在前台：这里就是设置页（前台 Activity），符合 OverlayHost 的约定
+                    if (OrientationAnchorProbe.start(context)) {
+                        // 立刻同步一次，避免这会儿还显示可点
+                        running = true
+                    } else {
+                        Toast.makeText(
+                            context,
+                            R.string.settings_probe_busy,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                modifier = Modifier.align(Alignment.End)
+            )
+            ListNote(text = stringResource(R.string.settings_probe_logcat))
         }
     }
 

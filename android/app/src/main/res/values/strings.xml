@@ -532,4 +532,17 @@
     <string name="settings_nav_mode_read_after_switch_failed">已执行切换，但没能重新读到系统值；退出本页再进来可刷新。</string>
     <!-- 一行小字提醒：不做任何自动恢复（硬性要求 1） -->
     <string name="settings_nav_mode_reminder">切到三键后不会自动切回，需要的话在这里切回手势。</string>
+    <!-- ============ 任务 90JD2：0×0 方向锚点窗口实验（只验证，不实现） ============ -->
+    <!-- 分组标题与角标：只在 debug 包 + 连点版本号 7 次解锁后出现 -->
+    <string name="settings_probe_group_title">方向锚点实验</string>
+    <string name="settings_probe_group_badge">仅 debug 包 · 一次性实验</string>
+    <!-- 分组说明：先讲清楚它做什么、不会动什么 -->
+    <string name="settings_probe_hint">用一个 0×0、不可见、不可触摸的悬浮窗承载屏幕方向请求，依次试「横屏 / 锁定 / 竖屏」，只记录屏幕到底转不转。不会修改任何系统设置。</string>
+    <string name="settings_probe_title">开始一轮实验（约 46 秒）</string>
+    <string name="settings_probe_subtitle">点一下开始；顶部会出现红色横幅，实验结束自动消失</string>
+    <string name="settings_probe_running">实验进行中：请看手机屏幕上的红色横幅，并按提示操作</string>
+    <string name="settings_probe_action">开始</string>
+    <string name="settings_probe_busy">上一轮实验还没结束，稍等一下再点</string>
+    <!-- 结果不在界面上显示：要的是原始日志 -->
+    <string name="settings_probe_logcat">结果看日志：adb logcat -s OrientationAnchorProbe</string>
 </resources>
