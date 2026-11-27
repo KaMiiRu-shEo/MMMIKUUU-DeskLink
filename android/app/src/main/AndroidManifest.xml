@@ -71,10 +71,10 @@
         <!--
             任务 90JL：桌搭模式的**内部时钟页**（时间 + 日期 + 连接状态）。
 
-            - screenOrientation="landscape"：桌搭就是横过来摆着看的，方向写死在清单里，
-              不靠代码请求、也不动系统的方向设置（铁律 17：桌面永远竖屏，只让这一个页横屏）；
-              tools:ignore="DiscouragedApi" 是**有意的**：lint 默认劝人别锁方向（怕被 letterbox），
-              但这个页面天生就是横屏时钟，锁死正是本卡要求，不是疏忽；
+            - screenOrientation="fullSensor"：**跟随重力、横竖屏都支持**（使用者 2026-11-27 拍板）。
+              2026-11-27 之前这里是写死的 landscape；改成跟随重力后，布局由 ClockScreen 按
+              「宽 > 高」自动切换成两套（横屏左右并排 / 竖屏上下叠），不再出现竖屏大片空白。
+              注意它只作用于本页面，**不动系统的方向设置**（铁律 17：桌面永远竖屏）；
             - exported=false：只能由本应用（状态机）拉起，外部应用无法唤出时钟页；
             - launchMode="singleTop"：配合 startActivity 时的 CLEAR_TOP / SINGLE_TOP，
               连点切换也只会有一个时钟页，不会叠出第二个；
@@ -90,7 +90,7 @@
             android:exported="false"
             android:label="@string/clock_screen_label"
             android:launchMode="singleTop"
-            android:screenOrientation="landscape"
+            android:screenOrientation="fullSensor"
             android:taskAffinity=""
             android:excludeFromRecents="true"
             tools:ignore="DiscouragedApi"

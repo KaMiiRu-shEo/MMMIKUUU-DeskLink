@@ -141,4 +141,53 @@ class ClockLogicTest {
         assertFalse(ClockLogic.shouldStayVisible(null))
         assertFalse(ClockLogic.shouldStayVisible(""))
     }
+
+    // ------------------------------------------------------------------
+    // 下一秒（2026-11-27 改版：时钟页显示秒，刷新节奏从每分钟改成每秒）
+    // ------------------------------------------------------------------
+
+    /** 整秒那一刻：还差 1000ms 到下一秒。 */
+    @Test
+    fun millisUntilNextSecond_atZero_isFullSecond() {
+        assertEquals(1_000L, ClockLogic.millisUntilNextSecond(0))
+    }
+
+    /** 900ms：只差 100ms —— 这是「秒跳不晚」的关键。 */
+    @Test
+    fun millisUntilNextSecond_justBefore_isShort() {
+        assertEquals(100L, ClockLogic.millisUntilNextSecond(900))
+    }
+
+    /** 999ms：只差 1ms。 */
+    @Test
+    fun millisUntilNextSecond_atLastMillis_isOne() {
+        assertEquals(1L, ClockLogic.millisUntilNextSecond(999))
+    }
+
+    /** 非法毫秒位按 0 处理，返回值仍是正数（绝不返回 0 / 负数把自己卡死）。 */
+    @Test
+    fun millisUntilNextSecond_invalidMillis_stillPositive() {
+        assertEquals(1_000L, ClockLogic.millisUntilNextSecond(-1))
+        assertEquals(1_000L, ClockLogic.millisUntilNextSecond(5000))
+    }
+
+    // ------------------------------------------------------------------
+    // 两位补零（翻页卡与秒都用它）
+    // ------------------------------------------------------------------
+
+    /** 0–9 补成两位，10 以上原样。 */
+    @Test
+    fun pad2_padsSingleDigit() {
+        assertEquals("00", ClockLogic.pad2(0))
+        assertEquals("05", ClockLogic.pad2(5))
+        assertEquals("09", ClockLogic.pad2(9))
+        assertEquals("10", ClockLogic.pad2(10))
+        assertEquals("59", ClockLogic.pad2(59))
+    }
+
+    /** 负数按 0 处理（时间不可能是负数，出现就说明取值错了）。 */
+    @Test
+    fun pad2_negative_becomesZero() {
+        assertEquals("00", ClockLogic.pad2(-3))
+    }
 }

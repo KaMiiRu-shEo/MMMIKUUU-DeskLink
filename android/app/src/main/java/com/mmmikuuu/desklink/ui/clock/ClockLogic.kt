@@ -28,9 +28,25 @@ internal object ClockLogic {
     }
 
     /** 两位补零；负数按 0 处理（时间不可能是负数，出现就说明取值错了）。 */
-    private fun pad2(value: Int): String {
+    fun pad2(value: Int): String {
         val v = if (value < 0) 0 else value
         return if (v < 10) "0" + v else v.toString()
+    }
+
+    /**
+     * 距离「下一个整秒」还有多少毫秒。
+     *
+     * 这一版时钟页要显示秒，所以刷新节奏从「每分钟」改成「每秒」。
+     * 醒来时刻对齐到整秒（1000 减当前毫秒），秒跳就不会比真实时间晚，
+     * 和电脑上的钟对拍也不会差半拍。
+     *
+     * @param millis 当前毫秒位（0–999）
+     * @return 1–1000 之间的毫秒数；取值非法时退回 200ms（宁可多醒一次，也不能卡住）
+     */
+    fun millisUntilNextSecond(millis: Int): Long {
+        val ms = if (millis in 0..999) millis else 0
+        val remain = 1_000L - ms
+        return if (remain in 1..1_000L) remain else 200L
     }
 
     /**

@@ -8,10 +8,15 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockScreen
@@ -28,8 +33,9 @@ import java.lang.ref.WeakReference
  * 也不用再依赖那个第三方应用是否还装在手机上。
  *
  * 五条硬约束（改动前先看）：
- * 1. **横屏 + 全屏 + 常亮**：方向在 Manifest 里写死 landscape；常亮用
- *    FLAG_KEEP_SCREEN_ON（写在 onResume，别只写 XML）；系统栏用沉浸式隐藏；
+ * 1. **全屏 + 常亮 + 横竖屏都支持**：方向不再写死 landscape，改为跟随重力
+ *    （Manifest 里 screenOrientation="fullSensor"），布局由 [ClockScreen] 按
+ *    「宽 > 高」自动切换；常亮用 FLAG_KEEP_SCREEN_ON；系统栏用沉浸式隐藏；
  * 2. **只从 PcStateProvider 读状态**：本页**不做任何网络请求**，也不连 WS；
  * 3. **非桌搭模式一律不出现**：进页面时先看一次模式，进来的过程中模式
  *    一旦不是 DESK 就立刻 finish（见 observeMode）；
@@ -71,13 +77,21 @@ class ClockActivity : ComponentActivity() {
             // 主题口径与主面板一致：外层包 DeskLinkTheme，颜色只从 LocalTokens 取。
             // 这里用 DEFAULT_THEME_MODE（深色）而不是跟随配置：时钟页的语义是
             // 「深夜桌搭」，浅色底 + 冷白字在夜里反而刺眼（DESIGN.md §一选型理由 2）。
+            //
+            // 2026-11-27：读一次 appearance.reduceMotion 传给 ClockScreen ——
+            // 翻页动画与防烧屏漂移都由它控制（开关打开时一律瞬时到位）。
+            val store = remember { SettingsStore.get(applicationContext) }
+            LaunchedEffect(store) {
+                if (!store.hasLoadedFromDisk) store.load()
+            }
+            val settings by store.settings.collectAsState()
             DeskLinkTheme(mode = DEFAULT_THEME_MODE) {
-                ClockScreen()
+                ClockScreen(reduceMotion = settings.appearance.reduceMotion)
             }
         }
 
         showing = WeakReference(this)
-        Log.i(TAG, "内部时钟页已打开（横屏全屏常亮；前台不再启动第三方翻页时钟）")
+        Log.i(TAG, "内部时钟页已打开（全屏常亮、跟随重力；前台不再启动第三方翻页时钟）")
     }
 
     /** 订阅状态机的模式；一旦不是 DESK 就 finish（非桌搭模式下不许出现）。 */
