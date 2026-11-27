@@ -364,7 +364,7 @@ private const val DIGIT_WIDTH_RATIO: Float = 0.92f
  * 行框得放到 87 / 0.62 ≈ 1.40 卡高 —— 行框比卡片高没关系，空白会被卡片裁掉，
  * 字形本身正好落在卡内，而且纵向被拉长，正是翻页钟那种瘦高形。
  */
-private const val DIGIT_HEIGHT_RATIO: Float = 1.52f
+private const val DIGIT_HEIGHT_RATIO: Float = 1.46f
 
 /** 秒线的高度：一根 2dp 的细线，不是装饰。 */
 private val SecondsLineHeight: Dp = 2.dp
