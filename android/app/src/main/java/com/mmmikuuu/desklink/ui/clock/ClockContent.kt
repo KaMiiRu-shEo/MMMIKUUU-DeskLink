@@ -1,6 +1,7 @@
 package com.mmmikuuu.desklink.ui.clock
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -35,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -234,94 +239,158 @@ private fun FlipCard(
     dimAlpha: Float
 ) {
     val t = LocalTokens.current
-    var shown by remember { mutableIntStateOf(value) }
-    val rotation = remember { Animatable(0f) }
+    var current by remember { mutableIntStateOf(value) }
+    var previous by remember { mutableIntStateOf(value) }
+    // 翻页进度 0..1。0 = 旧数字完整朝上，1 = 新数字完整落下。
+    val progress = remember { Animatable(1f) }
 
     LaunchedEffect(value) {
-        if (value == shown) return@LaunchedEffect
-        shown = value
-        if (reduceMotion) return@LaunchedEffect
-        rotation.snapTo(0f)
-        rotation.animateTo(targetValue = -90f, animationSpec = tween(durationMillis = FLIP_MS))
-        rotation.snapTo(0f)
+        if (value == current) return@LaunchedEffect
+        previous = current
+        current = value
+        if (reduceMotion) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        progress.snapTo(0f)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = FLIP_MS, easing = FastOutSlowInEasing)
+        )
+    }
+
+    val p = progress.value
+    val shape = RoundedCornerShape(Tokens.Radius.lg)
+
+    // 动画口径：**整张卡面绕中缝翻转**，而不是「上半页翻、下半页不动」。
+    //
+    // 为什么放弃真正的两页折叠：数字在这个尺寸下几乎顶满卡片，上半页转起来时
+    // 旧的上半会和新数字的上半叠在一块，看起来是两串数字糊在一起（真机截图已验证）。
+    // 改成整面翻转之后画面里任何时刻只有一张卡面，不会有叠影。
+    //
+    // 0 → 0.5：旧卡面绕中缝向上折走（rotationX 0 → -90）
+    // 0.5 → 1：新卡面从后方落下（rotationX 90 → 0）
+    val folding = p < 0.5f
+    val shownValue = if (folding) previous else current
+    val angle = if (folding) {
+        -90f * (p / 0.5f)
+    } else {
+        90f * (1f - (p - 0.5f) / 0.5f)
     }
 
     Box(
         modifier = Modifier
             .size(width = cardW, height = cardH)
-            .clip(RoundedCornerShape(Tokens.Radius.lg))
-            .background(t.surface)
+            .clip(shape)
+            .background(t.page)
     ) {
-        // 数字本体
-        //
-        // ### 为什么用「先排版再缩放」而不是「按系数算字号」
-        // 之前是按字体经验系数从卡片尺寸反推字号，结果踩了两个坑：
-        // 1. 不同字体族的字形在行框里高低不同，算出来的数字要么偏小、要么溢出；
-        // 2. 字号一旦大于卡高，字形就会从卡片上下沿被圆角裁掉（真机截图里能看到「2 的底被切平」）。
-        //
-        // 现在改成：先用一个固定参考字号（100sp）把文字真正排版出来，拿到它的实测宽高，
-        // 再用 graphicsLayer 分别按 X / Y 缩放到目标框。好处：
-        // - 与字体族、字号、系统字号缩放统统无关，量出来多少就是多少；
-        // - 可以**纵向单独拉长**（使用者要的「数字稍微上下拉长一些」），
-        //   横向仍按原比例，数字就会变成翻页钟那种瘦高形；
-        // - 永远不会溢出卡片，因为缩放目标就是卡片内部的框。
-        var textSize by remember { mutableStateOf(IntSize.Zero) }
-        val targetW = with(LocalDensity.current) { cardW.toPx() * DIGIT_WIDTH_RATIO }
-        val targetH = with(LocalDensity.current) { cardH.toPx() * DIGIT_HEIGHT_RATIO }
-
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = ClockLogic.pad2(value),
-                modifier = Modifier.graphicsLayer {
-                    // 文字还没排版出来时（textSize 为 0）先不动，避免除零
-                    if (textSize.width > 0 && textSize.height > 0) {
-                        scaleX = targetW / textSize.width
-                        scaleY = targetH / textSize.height
-                    }
-                },
-                color = t.ink.copy(alpha = dimAlpha),
-                fontSize = REFERENCE_FONT_SIZE,
-                lineHeight = REFERENCE_FONT_SIZE,
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                ),
-                // 字体：**不用等宽族**。等宽字体笔画细、字腔大、两位数字之间空得开，
-                // 放大到占满卡片后看着发飘（使用者原话「字体不太好看」）。
-                // 改成系统无衬线 + Bold：笔画厚、字面窄，才是翻页钟那种实心感。
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.02).em,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                onTextLayout = { textSize = it.size }
-            )
-        }
-        // 中缝：翻页卡的结构件
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(SeamHeight)
-                .align(Alignment.Center)
-                .background(t.page)
-        )
+                .fillMaxSize()
+                .graphicsLayer {
+                    rotationX = angle
+                    // 绕卡片正中（也就是中缝）转，看起来才像一张卡对折
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    cameraDistance = 20f * density
+                }
+                .background(t.surface)
+        ) {
+            DigitFace(value = shownValue, cardW = cardW, cardH = cardH, dimAlpha = dimAlpha)
 
-        // 上盖片（动画期间才画）
-        if (rotation.value < 0f) {
+            // 中缝：翻页卡的结构件，跟着卡面一起转
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(cardH / 2)
-                    .graphicsLayer {
-                        rotationX = rotation.value
-                        transformOrigin = TransformOrigin(0.5f, 1f)
-                        cameraDistance = 12f * density
-                    }
-                    .background(t.surface)
+                    .height(SeamHeight)
+                    .align(Alignment.Center)
+                    .background(t.page)
             )
         }
     }
 }
 
+/**
+ * 画一整块数字（卡片尺寸）。要「半个」时由父容器裁掉另一半 —— 父容器只设高度为半卡、
+ * 并用 TopCenter / BottomCenter 对齐，露出来的自然就是上半或下半。
+ *
+ * 为什么不把数字拆成两段文字去排版：那样两次排版的基线可能差半个像素，
+ * 上下两半拼起来会看到一条错位的缝。这里是同一份字形画两遍、只裁不同的半边，
+ * 对齐永远精确。
+ */
+@Composable
+private fun DigitFace(
+    value: Int,
+    cardW: Dp,
+    cardH: Dp,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = Modifier
+            .size(width = cardW, height = cardH)
+            .then(modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        DigitText(value = value, cardW = cardW, cardH = cardH, dimAlpha = dimAlpha)
+    }
+}
+
+/**
+ * 只画卡片的上半边或下半边。
+ *
+ * 用**绘制裁剪**（clipRect）而不是「把容器高度设成半卡再让子内容溢出」：
+ * 后者会被 Compose 的布局约束把子内容压成半高（试过 requiredSize 也没用，
+ * 真机截图上就是「每一半里各画了一个完整的小数字」，上下拼不上）。
+ * 绘制裁剪不改布局，永远不会被压。
+ */
+private fun Modifier.clipHalf(top: Boolean): Modifier = drawWithContent {
+    val half = size.height / 2f
+    clipRect(
+        top = if (top) 0f else half,
+        bottom = if (top) half else size.height
+    ) {
+        this@drawWithContent.drawContent()
+    }
+}
+
+/**
+ * 数字本体：先用固定参考字号排一次，拿到实测宽高，再按 X / Y 分别缩放到目标框。
+ *
+ * 为什么不用「按字号系数反推」：不同字体族字形在行框里高低不同，算出来要么偏小、
+ * 要么溢出被圆角裁掉。先排版再缩放与字体、字号、系统字号缩放全都无关。
+ */
+@Composable
+private fun DigitText(value: Int, cardW: Dp, cardH: Dp, dimAlpha: Float) {
+    val t = LocalTokens.current
+    var textSize by remember { mutableStateOf(IntSize.Zero) }
+    val targetW = with(LocalDensity.current) { cardW.toPx() * DIGIT_WIDTH_RATIO }
+    val targetH = with(LocalDensity.current) { cardH.toPx() * DIGIT_HEIGHT_RATIO }
+
+    Text(
+        text = ClockLogic.pad2(value),
+        modifier = Modifier.graphicsLayer {
+            if (textSize.width > 0 && textSize.height > 0) {
+                scaleX = targetW / textSize.width
+                scaleY = targetH / textSize.height
+            }
+        },
+        color = t.ink.copy(alpha = dimAlpha),
+        fontSize = REFERENCE_FONT_SIZE,
+        lineHeight = REFERENCE_FONT_SIZE,
+        style = TextStyle(
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        ),
+        // 字体：系统无衬线 **Black**（比 Bold 更厚）。翻页钟的数字是实心的块面，
+        // Bold 在这个尺寸下笔画还是偏细，看着发飘。
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Black,
+        // 字距收紧：两位数字要贴成一个整体，而不是两个孤立字符
+        letterSpacing = (-0.05).em,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        onTextLayout = { textSize = it.size }
+    )
+}
 
 /**
  * 翻页卡的宽高比（高 / 宽）。
@@ -339,7 +408,7 @@ private const val CARD_ASPECT: Float = 0.909f
 private val SeamHeight: Dp = 2.dp
 
 /** 翻页动画时长（毫秒）：上盖片从 0 度转到 -90 度用这么久。 */
-private const val FLIP_MS: Int = 520
+private const val FLIP_MS: Int = 480
 
 /**
  * 数字排版用的参考字号。
@@ -364,10 +433,10 @@ private const val DIGIT_WIDTH_RATIO: Float = 0.92f
  * 行框得放到 87 / 0.62 ≈ 1.40 卡高 —— 行框比卡片高没关系，空白会被卡片裁掉，
  * 字形本身正好落在卡内，而且纵向被拉长，正是翻页钟那种瘦高形。
  */
-private const val DIGIT_HEIGHT_RATIO: Float = 1.46f
+private const val DIGIT_HEIGHT_RATIO: Float = 1.42f
 
 /** 秒线的高度：一根 2dp 的细线，不是装饰。 */
-private val SecondsLineHeight: Dp = 2.dp
+private val SecondsLineHeight: Dp = 3.dp
 
 /**
  * 秒线：从**顶端中点**向左右两侧对称延伸，长度随秒数增长（0 秒 → 几乎无，60 秒 → 全长）。
@@ -397,13 +466,13 @@ private fun SecondsLine(second: Int, dimAlpha: Float) {
             modifier = Modifier
                 .fillMaxWidth(fraction)
                 .height(SecondsLineHeight)
-                .background(t.inkTertiary.copy(alpha = dimAlpha * 0.55f))
+                .background(t.inkSecondary.copy(alpha = dimAlpha * 0.72f))
         )
     }
 }
 
 /** 秒线满一分钟时的总长度占屏宽的比例。 */
-private const val MAX_LINE_FRACTION: Float = 0.52f
+private const val MAX_LINE_FRACTION: Float = 1.0f
 /**
  * 日期行：月日 + 星期，顶端居中。
  *
@@ -414,14 +483,21 @@ private const val MAX_LINE_FRACTION: Float = 0.52f
 private fun DateLine(clock: ClockTick, dimAlpha: Float, modifier: Modifier = Modifier) {
     val t = LocalTokens.current
     Text(
-        text = stringResource(R.string.clock_date_month_day, clock.month, clock.dayOfMonth) +
-            "  " + stringResource(weekdayResOf(ClockLogic.weekdayIndex(clock.dayOfWeek))),
+        // 使用者要求「日期的字数可以多一些」：补上年份，整行变成
+        // 「2026 年 11 月 28 日 星期六」，一眼能看全日期。
+        text = stringResource(
+            R.string.clock_date_full,
+            clock.year,
+            clock.month,
+            clock.dayOfMonth
+        ) + "  " + stringResource(weekdayResOf(ClockLogic.weekdayIndex(clock.dayOfWeek))),
         modifier = modifier.fillMaxWidth(),
         color = t.inkTertiary.copy(alpha = dimAlpha),
         // 日期缩小到 bodyLarge 一档：原来用 display（28sp）压在两张卡上方太抢，
         // 使用者的原话是「日期也缩小并往上贴一些」。日期是辅助信息，不该和时钟争。
         fontSize = Tokens.Font.bodyLarge,
-        letterSpacing = 1.sp,
+        // 字距收紧（使用者要求「字间距调小」）：日期是一句短语，字要连成气
+        letterSpacing = (-0.2).sp,
         textAlign = TextAlign.Center,
         maxLines = 1
     )
@@ -518,6 +594,7 @@ private const val NIGHT_ALPHA: Float = 0.62f
 
 /** 时钟需要的时间字段。 */
 internal data class ClockTick(
+    val year: Int,
     val hour: Int,
     val minute: Int,
     val second: Int,
@@ -541,6 +618,7 @@ private fun rememberSecondTick(): ClockTick {
         while (true) {
             val now = LocalDateTime.now()
             value = ClockTick(
+                year = now.year,
                 hour = now.hour,
                 minute = now.minute,
                 second = now.second,
@@ -558,6 +636,7 @@ private fun rememberSecondTick(): ClockTick {
 private fun readClockTick(): ClockTick {
     val now = LocalDateTime.now()
     return ClockTick(
+        year = now.year,
         hour = now.hour,
         minute = now.minute,
         second = now.second,

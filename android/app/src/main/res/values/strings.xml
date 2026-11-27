@@ -547,7 +547,8 @@
     <string name="settings_probe_logcat">结果看日志：adb logcat -s OrientationAnchorProbe</string>
     <!-- ============ 任务 90JL：桌搭内部时钟页 ============ -->
     <!-- 日期行：月 + 日（中文习惯「11 月 27 日」），后面再拼一个星期的字符串 -->
-    <string name="clock_date_month_day">%1$d 月 %2$d 日</string>
+    <!-- 时钟页顶部的完整日期（年月日 + 星期）：使用者要求「日期的字数可以多一些」 -->
+    <string name="clock_date_full">%1$d 年 %2$d 月 %3$d 日</string>
     <!-- 星期一到星期日：下标口径 0 = 周一 … 6 = 周日（见 ui/clock/ClockLogic.kt） -->
     <string name="clock_weekday_mon">星期一</string>
     <string name="clock_weekday_tue">星期二</string>
