@@ -1,314 +1,165 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>DeskLink 桌搭时钟页 · 样片 v4（照真机翻页钟比例）</title>
-<style>
-  :root{
-    --page:#000001; --card:#212122; --ink:#DEDEE0; --ink2:#AFB9C9; --ink3:#8D99AC;
-    --accent:#22D3EE; --success:#4ADE80; --line:#2A3241; --seam:#0A0A0B;
-    --mono:"Cascadia Mono",Consolas,"SF Mono",monospace;
-    --sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
-  }
-  *{box-sizing:border-box;margin:0;padding:0}
-  html,body{background:#07070A;color:#F2F6FA;font-family:var(--sans);height:100%;overflow:hidden}
-  body{display:flex;flex-direction:column}
-
-  .topbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 14px;
-          border-bottom:1px solid #1b1f2a;background:#0d0f16;font-size:12.5px;flex-wrap:wrap}
-  .topbar b{font-weight:600;color:#fff}
-  .topbar .hint{color:#6f7c90}
-  .group{display:flex;gap:4px;margin-left:10px}
-  .group:first-of-type{margin-left:auto}
-  .group button{font:inherit;font-size:12px;color:#9fabbd;background:#141824;border:1px solid #232a3a;
-                padding:4px 9px;border-radius:4px;cursor:pointer;font-family:var(--sans)}
-  .group button:hover{border-color:#3a465c;color:#cdd6e3}
-  .group button[aria-selected="true"]{background:#16202b;border-color:var(--accent);color:var(--accent)}
-  .group button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-
-  .wrap{flex:1 1 auto;position:relative;overflow:hidden;background:#07070A}
-  .stage{position:absolute;left:0;top:0;transform-origin:top left;background:var(--page);overflow:hidden;
-         transition:filter .4s ease}
-  .stage.land{width:3200px;height:1440px}
-  .stage.port{width:1440px;height:3200px}
-  .stage.night{filter:brightness(.62)}
-  .screen{position:absolute;inset:0;display:none}
-  .screen.on{display:block}
-
-  /* 翻页卡：完全照真机比例（卡 y 320..1119 = 800 高） */
-  .flip{position:absolute;background:var(--card);border-radius:56px;overflow:hidden;
-        display:flex;align-items:center;justify-content:center}
-  .flip .num{font-family:var(--mono);font-weight:500;color:var(--ink);
-             letter-spacing:-.02em;line-height:1;user-select:none}
-  .flip .seam{position:absolute;left:0;right:0;top:50%;height:5px;margin-top:-3px;
-              background:var(--seam);z-index:3}
-  .flip .lid{position:absolute;left:0;right:0;top:0;height:50%;background:var(--card);
-             border-radius:56px 56px 0 0;transform-origin:50% 100%;z-index:4;opacity:0}
-  @keyframes lidFlip{
-    0%{opacity:1;transform:rotateX(0deg)}
-    55%{opacity:1;transform:rotateX(-89deg)}
-    56%{opacity:0;transform:rotateX(-89deg)}
-    100%{opacity:0;transform:rotateX(-89deg)}
-  }
-  .flip.flipping .lid{animation:lidFlip .52s cubic-bezier(.45,.05,.55,.95) both}
-  body.noanim .flip .lid{animation:none !important;opacity:0 !important}
-
-  /* 日期：顶端居中，字高约为数字的 1/6（真机 120px） */
-  .dateline{position:absolute;left:0;right:0;text-align:center;color:var(--ink2);
-            letter-spacing:.02em;font-weight:400}
-  .sec-inline{font-family:var(--mono);color:var(--ink3);margin-left:22px;font-size:.82em}
-
-  /* 桌宠：站在两卡之间的缝上，不专门留空 */
-  .pet{position:absolute;display:none;align-items:flex-end;justify-content:center;
-       font-size:22px;letter-spacing:.14em;color:#3d4759;pointer-events:none}
-  body.showpet .pet{display:flex}
-  .pet img{height:100%;object-fit:contain}
-
-  /* 性能栏：轻量贴边，可隐藏 */
-  .rail{position:absolute;top:50%;transform:translateY(-50%);width:290px;
-        display:flex;flex-direction:column;gap:26px}
-  body.noperf .rail{display:none}
-  .metric .row{display:flex;justify-content:space-between;align-items:baseline;font-size:26px}
-  .metric .k{color:var(--ink3);letter-spacing:.06em}
-  .metric .v{font-family:var(--mono);color:var(--ink);font-size:30px}
-  .metric .v.na{color:#4a5568}
-  .metric .v.ok{color:var(--success)}
-  .meter{height:4px;background:#171A25;border-radius:2px;margin-top:9px;overflow:hidden}
-  .meter i{display:block;height:100%;background:var(--line)}
-
-  .badge{position:absolute;right:30px;top:24px;font-family:var(--mono);font-size:20px;
-         color:#333c4d;letter-spacing:.2em}
-  .ghost{position:absolute;border:1px dashed rgba(34,211,238,.3);border-radius:56px;display:none}
-  body.showdrift .ghost{display:block}
-
-  .spec{flex:0 0 auto;border-top:1px solid #1b1f2a;background:#0d0f16;padding:8px 14px;
-        font-size:12px;color:#9fabbd;display:flex;gap:20px;flex-wrap:wrap;align-items:baseline}
-  .spec strong{color:#fff;font-weight:600}
-  .spec dl{display:flex;gap:5px}
-  .spec dt{color:#5f6b7d}
-  .spec dd{color:#cdd6e3;max-width:1100px}
-</style>
-</head>
-<body>
-
-<div class="topbar">
-  <b>DeskLink 时钟页 · v4</b>
-  <span class="hint">照真机翻页钟比例（卡 880×800 · 日期 120px 高 · 桌宠站缝上）</span>
-  <div class="group" id="oris">
-    <button data-o="land" aria-selected="true">横屏</button>
-    <button data-o="port" aria-selected="false">竖屏</button>
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>DeskLink 时钟页 · v7 秒融合进卡面</title><style>
+:root{--page:#000001;--card:#212122;--cardhi:#282829;--ink:#DEDEE0;--ink2:#AFB9C9;--ink3:#8D99AC;
+--accent:#22D3EE;--success:#4ADE80;--seam:#0A0A0B;
+--mono:"Cascadia Mono",Consolas,monospace;
+--sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#07070A;color:#F2F6FA;font-family:var(--sans);height:100%;overflow:hidden}
+body{display:flex;flex-direction:column}
+.topbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 14px;
+border-bottom:1px solid #1b1f2a;background:#0d0f16;font-size:12.5px;flex-wrap:wrap}
+.topbar b{color:#fff}.topbar .hint{color:#6f7c90}
+.group{display:flex;gap:4px;margin-left:10px}.group:first-of-type{margin-left:auto}
+.group button{font:inherit;font-size:12px;color:#9fabbd;background:#141824;border:1px solid #232a3a;
+padding:4px 9px;border-radius:4px;cursor:pointer;font-family:var(--sans)}
+.group button[aria-selected="true"]{background:#16202b;border-color:var(--accent);color:var(--accent)}
+.wrap{flex:1 1 auto;position:relative;overflow:hidden;background:#07070A}
+.stage{position:absolute;left:0;top:0;transform-origin:top left;background:var(--page);overflow:hidden}
+.stage.land{width:3200px;height:1440px}.stage.port{width:1440px;height:3200px}
+.screen{position:absolute;inset:0;display:none;flex-direction:column}.screen.on{display:flex}
+.dateline{flex:0 0 auto;text-align:center;color:var(--ink2);letter-spacing:.02em}
+.cardrow{flex:1 1 auto;display:flex;justify-content:center;align-items:center;gap:44px}
+.flip{position:relative;background:var(--card);border-radius:56px;overflow:hidden;
+display:flex;align-items:center;justify-content:center}
+.flip .num{font-family:var(--mono);font-weight:500;color:var(--ink);line-height:1;text-align:center}
+.flip .seam{position:absolute;left:0;right:0;top:50%;height:5px;margin-top:-3px;background:var(--seam);z-index:3}
+.fuse{position:absolute;left:0;right:0;bottom:0;height:96px;z-index:4;
+display:flex;align-items:center;justify-content:flex-end;padding:0 44px;
+background:linear-gradient(to top,rgba(0,0,0,.22),rgba(0,0,0,0))}
+.fuse .sec{font-family:var(--mono);font-size:56px;color:var(--ink3);opacity:.55;letter-spacing:.04em}
+.fuse .tick{position:absolute;left:0;bottom:0;height:4px;background:var(--ink3);opacity:.34;
+transition:width .28s linear}
+.fuse .track{position:absolute;left:0;right:0;bottom:0;height:4px;background:#1a1a1b}
+.seamsec{position:absolute;left:0;right:0;top:50%;margin-top:-3px;height:5px;z-index:4;
+display:none;align-items:center;justify-content:center}
+.seamsec .bar{position:absolute;left:0;top:0;height:5px;background:var(--ink3);opacity:.5}
+.seamsec .n{position:relative;font-family:var(--mono);font-size:44px;color:#5b6577;
+background:var(--card);padding:0 20px;letter-spacing:.05em}
+.cornersec{position:absolute;right:40px;top:32px;z-index:4;font-family:var(--mono);
+font-size:52px;color:#4e5768;display:none;letter-spacing:.05em}
+.spec{flex:0 0 auto;border-top:1px solid #1b1f2a;background:#0d0f16;padding:8px 14px;
+font-size:12px;color:#9fabbd;display:flex;gap:20px;flex-wrap:wrap;align-items:baseline}
+.spec strong{color:#fff}.spec dl{display:flex;gap:5px}
+.spec dt{color:#5f6b7d}.spec dd{color:#cdd6e3;max-width:1100px}
+</style></head><body>
+<div class="topbar"><b>时钟页 · v7</b><span class="hint">秒长在卡面上（三选一）</span>
+<div class="group" id="oris"><button data-o="land" aria-selected="true">横屏</button>
+<button data-o="port" aria-selected="false">竖屏</button></div>
+<div class="group" id="secs"><button data-s="0" aria-selected="true">A 底边进度+幽灵数</button>
+<button data-s="1" aria-selected="false">B 长在中缝上</button>
+<button data-s="2" aria-selected="false">C 右上角凹印</button></div></div>
+<div class="wrap" id="wrap"><div class="stage land" id="stage">
+<div class="screen on" id="s-land" style="padding:46px 56px 40px">
+  <div class="dateline" style="font-size:104px;margin-bottom:34px">2026年11月27日 · 十月十九 · 周五</div>
+  <div class="cardrow" style="gap:44px">
+    <div class="flip" style="width:840px;height:800px">
+      <div class="num" id="fHn" style="font-size:588px">23</div><div class="seam"></div>
+    </div>
+    <div class="flip" style="width:840px;height:800px">
+      <div class="num" id="fMn" style="font-size:588px">06</div>
+      <div class="seam"></div>
+      <div class="fuse" id="fuseA">
+        <div class="track"></div><div class="tick" id="tickA" style="width:0%"></div>
+        <span class="sec" id="secA">35</span>
+      </div>
+      <div class="seamsec" id="fuseB"><div class="bar" id="barB" style="width:0%"></div>
+        <span class="n" id="secB">35</span></div>
+      <div class="cornersec" id="fuseC"><span id="secC">35</span></div>
+    </div>
   </div>
-  <div class="group" id="secs">
-    <button data-s="0" aria-selected="true">秒①日期后</button>
-    <button data-s="1" aria-selected="false">秒②钟下</button>
-    <button data-s="2" aria-selected="false">秒③右侧</button>
-    <button data-s="3" aria-selected="false">秒④替冒号</button>
-  </div>
-  <div class="group" id="extras">
-    <button data-x="drift" aria-selected="false">看漂移</button>
-    <button data-x="night" aria-selected="false">夜间降亮</button>
-    <button data-x="perf" aria-selected="true">性能栏</button>
-    <button data-x="pet" aria-selected="false">桌宠示意</button>
+  <div style="flex:0 0 auto;display:flex;justify-content:space-between;align-items:center;
+    margin-top:auto;padding-top:34px;font-size:32px;color:var(--ink3)">
+    <span style="font-family:var(--mono)">CPU — · GPU — · 内存 — · 温度 —</span>
+    <span style="font-family:var(--mono)"><PC_NAME></span>
+    <span style="color:#4ADE80">● 在线</span>
   </div>
 </div>
-
-<div class="wrap" id="wrap">
-  <div class="stage land" id="stage">
-
-  <!-- ============ 横屏：照真机 3200×1440 ============ -->
-  <div class="screen on" id="s-land">
-    <!-- 日期 y 110..229，居中 -->
-    <div class="dateline" style="top:88px;font-size:118px">
-      2026年11月27日 · 十月十九 · 周五<span class="sec-inline" id="secA">35</span>
+<div class="screen" id="s-port" style="padding:72px 56px 56px">
+  <div class="dateline" style="font-size:76px;line-height:1.45;margin-bottom:38px">2026年11月27日<br>十月十九 · 周五</div>
+  <div style="flex:0 0 auto;display:flex;flex-direction:column;gap:32px">
+    <div class="flip" style="width:100%;height:760px;border-radius:48px">
+      <div class="num" id="fHn2" style="font-size:700px">23</div><div class="seam"></div>
     </div>
-
-    <!-- 卡 1：x544..1423（宽 880）、y320..1119（高 800） -->
-    <div class="flip" id="fH" style="left:544px;top:320px;width:880px;height:800px">
-      <div class="num" id="fHn" style="font-size:760px">23</div>
-      <div class="lid"></div>
-      <div class="seam"></div>
-    </div>
-    <!-- 卡 2：x1684..2655（宽 972→取 880 对齐）、y320..1119 -->
-    <div class="flip" id="fM" style="left:1815px;top:320px;width:880px;height:800px">
-      <div class="num" id="fMn" style="font-size:760px">01</div>
-      <div class="lid"></div>
-      <div class="seam"></div>
-    </div>
-
-    <!-- 秒②：钟下 -->
-    <div id="secB" style="display:none;position:absolute;left:0;right:0;top:1156px;
-                          text-align:center;font-family:var(--mono);font-size:60px;color:var(--ink3)">35</div>
-    <!-- 秒③：右侧 -->
-    <div id="secC" style="display:none;position:absolute;left:2724px;top:420px;
-                          font-family:var(--mono);font-size:64px;color:var(--ink3);
-                          writing-mode:vertical-rl;letter-spacing:.12em">35</div>
-    <!-- 秒④：替冒号 -->
-    <div id="secD" style="display:none;position:absolute;left:1440px;top:590px;width:360px;
-                          text-align:center;font-family:var(--mono);font-size:190px;color:var(--ink3)">35</div>
-    <div class="dateline" id="colonMain" style="position:absolute;left:1440px;top:590px;width:360px;font-size:190px;
-                                                font-family:var(--mono);color:#6f7c90;line-height:1">:</div>
-
-    <!-- 桌宠：站在两卡之间（不额外留白，直接叠在卡上） -->
-    <div class="pet" style="left:1330px;top:150px;width:560px;height:1170px">
-      <div style="width:420px;height:1010px;border:1px dashed #2e3745;border-radius:20px;
-                  display:flex;align-items:center;justify-content:center;
-                  font-size:22px;letter-spacing:.16em;color:#3d4759;text-align:center;line-height:2">
-        桌宠<br>站这里
+    <div class="flip" style="width:100%;height:760px;border-radius:48px">
+      <div class="num" id="fMn2" style="font-size:700px">06</div><div class="seam"></div>
+      <div class="fuse" id="fuseA2">
+        <div class="track"></div><div class="tick" id="tickA2" style="width:0%"></div>
+        <span class="sec" id="secA2">35</span>
       </div>
+      <div class="seamsec" id="fuseB2"><div class="bar" id="barB2" style="width:0%"></div>
+        <span class="n" id="secB2">35</span></div>
+      <div class="cornersec" id="fuseC2"><span id="secC2">35</span></div>
     </div>
-
-    <!-- 左右性能：贴边、轻量 -->
-    <div class="rail" style="left:44px">
-      <div class="metric"><div class="row"><span class="k">CPU</span><span class="v na">—</span></div><div class="meter"><i style="width:0"></i></div></div>
-      <div class="metric"><div class="row"><span class="k">GPU</span><span class="v na">—</span></div><div class="meter"><i style="width:0"></i></div></div>
-      <div class="metric"><div class="row"><span class="k">内存</span><span class="v na">—</span></div><div class="meter"><i style="width:0"></i></div></div>
-      <div class="metric"><div class="row"><span class="k">温度</span><span class="v na">—</span></div><div class="meter"><i style="width:0"></i></div></div>
-    </div>
-    <div class="rail" style="right:44px">
-      <div class="metric"><div class="row"><span class="k">状态</span><span class="v ok">在线</span></div></div>
-      <div class="metric"><div class="row"><span class="k">电脑</span><span class="v" style="font-size:22px"><PC_NAME></span></div></div>
-      <div class="metric"><div class="row"><span class="k">延迟</span><span class="v na">—</span></div></div>
-    </div>
-
-    <div class="ghost" style="left:544px;top:320px;width:880px;height:800px"></div>
-    <div class="ghost" style="left:1815px;top:320px;width:880px;height:800px"></div>
-
-    <div class="badge">A · 横屏</div>
   </div>
-
-  <!-- ============ 竖屏 1440×3200 ============ -->
-  <div class="screen" id="s-port">
-    <div class="dateline" style="top:150px;font-size:74px;padding:0 40px;line-height:1.5">
-      2026年11月27日<br>十月十九 · 周五<span class="sec-inline" id="secA2">35</span>
-    </div>
-
-    <!-- 竖屏卡：宽 620、高 700，上下排列两个数字太大 → 保持左右两卡 -->
-    <div class="flip" id="fH2" style="left:96px;top:470px;width:600px;height:720px">
-      <div class="num" id="fHn2" style="font-size:520px">23</div>
-      <div class="lid"></div>
-      <div class="seam"></div>
-    </div>
-    <div class="flip" id="fM2" style="left:744px;top:470px;width:600px;height:720px">
-      <div class="num" id="fMn2" style="font-size:520px">01</div>
-      <div class="lid"></div>
-      <div class="seam"></div>
-    </div>
-
-    <div id="secB2" style="display:none;position:absolute;left:0;right:0;top:1230px;
-                           text-align:center;font-family:var(--mono);font-size:56px;color:var(--ink3)">35</div>
-
-    <div class="pet" style="left:470px;top:1290px;width:500px;height:1500px">
-      <div style="width:380px;height:1400px;border:1px dashed #2e3745;border-radius:20px;
-                  display:flex;align-items:center;justify-content:center;
-                  font-size:24px;letter-spacing:.16em;color:#3d4759;text-align:center;line-height:2">
-        桌宠<br>站这里
-      </div>
-    </div>
-
-    <div style="position:absolute;left:80px;right:80px;bottom:80px;
-                display:flex;justify-content:space-between;font-size:28px;color:var(--ink3);
-                border-top:1px solid #1a1f2a;padding-top:30px">
-      <span>CPU —</span><span>GPU —</span><span>内存 —</span><span style="color:var(--success)">● 在线</span>
-    </div>
-
-    <div class="badge">A · 竖屏</div>
+  <div style="flex:1 1 auto;display:grid;grid-template-columns:1fr 1fr;
+    grid-template-rows:1fr 1fr;gap:34px;padding-top:44px;min-height:0">
+    <div style="background:#101218;border-radius:34px;padding:36px 40px;display:flex;
+      flex-direction:column;justify-content:space-between">
+      <div style="font-size:30px;color:var(--ink3)">CPU</div>
+      <div style="font-family:var(--mono);font-size:88px;color:var(--ink);line-height:1">—</div>
+      <div style="height:8px;background:#171A25;border-radius:4px"></div></div>
+    <div style="background:#101218;border-radius:34px;padding:36px 40px;display:flex;
+      flex-direction:column;justify-content:space-between">
+      <div style="font-size:30px;color:var(--ink3)">GPU</div>
+      <div style="font-family:var(--mono);font-size:88px;color:var(--ink);line-height:1">—</div>
+      <div style="height:8px;background:#171A25;border-radius:4px"></div></div>
+    <div style="background:#101218;border-radius:34px;padding:36px 40px;display:flex;
+      flex-direction:column;justify-content:space-between">
+      <div style="font-size:30px;color:var(--ink3)">内存</div>
+      <div style="font-family:var(--mono);font-size:88px;color:var(--ink);line-height:1">—</div>
+      <div style="height:8px;background:#171A25;border-radius:4px"></div></div>
+    <div style="background:#101218;border-radius:34px;padding:36px 40px;display:flex;
+      flex-direction:column;justify-content:space-between">
+      <div style="font-size:30px;color:var(--ink3)">温度</div>
+      <div style="font-family:var(--mono);font-size:88px;color:var(--ink);line-height:1">—</div>
+      <div style="height:8px;background:#171A25;border-radius:4px"></div></div>
   </div>
-
+  <div style="flex:0 0 auto;display:flex;justify-content:space-between;align-items:center;
+    margin-top:36px;padding-top:32px;border-top:1px solid #1a1f2a;font-size:34px;color:var(--ink3)">
+    <span style="font-family:var(--mono)"><PC_NAME></span><span style="color:#4ADE80">● 在线</span>
   </div>
 </div>
-
-<div class="spec" id="spec"></div>
-
-<script>
+</div></div><div class="spec" id="spec"></div><script>
 (function(){
-  var stage=document.getElementById('stage'), wrap=document.getElementById('wrap'), spec=document.getElementById('spec');
-  var cur={o:'land',s:0,drift:false,night:false,perf:true,pet:false};
-
-  var LBL=['① 日期后面','② 钟下面','③ 钟右侧','④ 替冒号'];
-  var NOTE=[
-    '和日期同一行、小一号；最安静，但离数字远。',
-    '离分钟最近；缺点是整组重心会被往下压。',
-    '不占上下空间，像一条细读数；竖排数字读起来慢。',
-    '用秒顶替冒号，面积几乎不增；冒号没了，钟味淡一点。'
-  ];
-
-  function applySec(){
-    var g=function(id,on,disp){var e=document.getElementById(id); if(e) e.style.display=on?(disp||'inline'):'none';};
-    g('secA',cur.s===0); g('secB',cur.s===1,'block'); g('secC',cur.s===2,'block'); g('secD',cur.s===3,'block');
-    var c=document.getElementById('colonMain');
-    c.style.opacity = cur.s===3 ? '0' : '1';
-    g('secA2',cur.s===0); g('secB2',cur.s===1,'block');
-  }
-
-  function applyStage(){
-    stage.className='stage '+cur.o+(cur.night?' night':'');
-    document.body.classList.toggle('showdrift',cur.drift);
-    document.body.classList.toggle('noperf',!cur.perf);
-    document.body.classList.toggle('showpet',cur.pet);
-    document.querySelectorAll('.screen').forEach(function(e){e.classList.toggle('on',e.id==='s-'+cur.o);});
-    document.querySelectorAll('#oris button').forEach(function(b){b.setAttribute('aria-selected',String(b.dataset.o===cur.o));});
-    document.querySelectorAll('#secs button').forEach(function(b){b.setAttribute('aria-selected',String(Number(b.dataset.s)===cur.s));});
-    document.querySelectorAll('#extras button').forEach(function(b){
-      var k=b.dataset.x, on=(k==='drift'&&cur.drift)||(k==='night'&&cur.night)||(k==='perf'&&cur.perf)||(k==='pet'&&cur.pet);
-      b.setAttribute('aria-selected',String(on));
-    });
-    applySec(); renderSpec(); fit();
-  }
-
-  function renderSpec(){
-    spec.innerHTML=
-      '<strong>比例（量自真机翻页钟）</strong>'+
-      '<dl><dt>卡</dt><dd>880×800，左右各一；卡面 #212122、圆角 56px、中缝 5px</dd></dl>'+
-      '<dl><dt>日期</dt><dd>顶部居中，字高 118px（约数字的 1/6）</dd></dl>'+
-      '<dl><dt>桌宠</dt><dd>站在两卡之间的缝上、直接叠在卡片前，<b>不额外留白</b>（用户原话：只是个人需求，不用专门留这么多空间）</dd></dl>'+
-      '<dl><dt>秒</dt><dd>'+LBL[cur.s]+'：'+NOTE[cur.s]+'</dd></dl>'+
-      '<dl><dt>防烧屏</dt><dd>整组每 4 分钟漂移 ±12px（整数像素）；22:00–07:00 降到 62% 亮度；不用纯白（#DEDEE0）；桌宠位不参与漂移</dd></dl>';
-  }
-
-  function fit(){
-    var pad=12, sw=wrap.clientWidth-pad*2, sh=wrap.clientHeight-pad*2;
-    var w=cur.o==='land'?3200:1440, h=cur.o==='land'?1440:3200;
-    var s=Math.min(sw/w,sh/h);
-    stage.style.transform='translate('+pad+'px,'+pad+'px) scale('+s+')';
-  }
-
-  document.querySelectorAll('#oris button').forEach(function(b){b.addEventListener('click',function(){cur.o=b.dataset.o;applyStage();});});
-  document.querySelectorAll('#secs button').forEach(function(b){b.addEventListener('click',function(){cur.s=Number(b.dataset.s);applyStage();});});
-  document.querySelectorAll('#extras button').forEach(function(b){b.addEventListener('click',function(){
-    var k=b.dataset.x;
-    if(k==='drift') cur.drift=!cur.drift;
-    if(k==='night') cur.night=!cur.night;
-    if(k==='perf')  cur.perf=!cur.perf;
-    if(k==='pet')   cur.pet=!cur.pet;
-    applyStage();
-  });});
-
-  function p2(n){return n<10?'0'+n:''+n;}
-  function flip(el,val){
-    if(el.textContent===val)return;
-    el.textContent=val;
-    var card=el.parentNode;
-    card.classList.remove('flipping'); void card.offsetWidth;
-    card.classList.add('flipping');
-    setTimeout(function(){card.classList.remove('flipping');},620);
-  }
-  function tick(){
-    var d=new Date(), hh=p2(d.getHours()), mm=p2(d.getMinutes()), ss=p2(d.getSeconds());
-    flip(document.getElementById('fHn'),hh); flip(document.getElementById('fMn'),mm);
-    flip(document.getElementById('fHn2'),hh); flip(document.getElementById('fMn2'),mm);
-    ['secA','secA2','secB','secB2','secC','secD'].forEach(function(id){
-      var e=document.getElementById(id); if(e)e.textContent=ss;
-    });
-  }
-
-  if(location.search.indexOf('noanim')>=0)document.body.classList.add('noanim');
-  var h=(location.hash||'').replace('#','');
-  if(/^(land|port)$/.test(h))cur.o=h;
-  var m=location.search.match(/s=([0-3])/); if(m)cur.s=Number(m[1]);
-
-  window.addEventListener('resize',fit);
-  applyStage(); tick(); setInterval(tick,1000);
+var stage=document.getElementById("stage"),wrap=document.getElementById("wrap"),spec=document.getElementById("spec");
+var cur={o:"land",s:0};
+var NAMES=["A 底边进度 + 幽灵秒数","B 秒长在中缝上","C 右上角凹印"];
+var NOTES=[
+"分卡的底边长出一条 4px 的细进度（走满一格 = 一分钟），右下角压一个很淡的秒数。秒成为卡片的「边缘」，和卡是同一个物体。",
+"分卡中缝本身就是一条线，秒直接坐在那条线上、用卡面底色切开。最像真的翻页钟：折缝上印着秒。",
+"分卡右上角一个低对比的凹印数字，像卡片模具上刻的编号。最安静，几乎不参与视线。"];
+function apply(){
+  stage.className="stage "+cur.o;
+  document.querySelectorAll(".screen").forEach(function(e){e.classList.toggle("on",e.id==="s-"+cur.o);});
+  document.querySelectorAll("#oris button").forEach(function(b){b.setAttribute("aria-selected",String(b.dataset.o===cur.o));});
+  document.querySelectorAll("#secs button").forEach(function(b){b.setAttribute("aria-selected",String(Number(b.dataset.s)===cur.s));});
+  var ids=[["fuseA","fuseA2"],["fuseB","fuseB2"],["fuseC","fuseC2"]];
+  ids.forEach(function(pair,idx){
+    pair.forEach(function(id){var e=document.getElementById(id);if(e)e.style.display=(idx===cur.s)?(idx===0?"flex":"flex"):"none";});
+  });
+  spec.innerHTML="<strong>秒 = "+NAMES[cur.s]+"</strong>"+
+    "<dl><dt>做法</dt><dd>"+NOTES[cur.s]+"</dd></dl>"+
+    "<dl><dt>为什么这样更平衡</dt><dd>秒不再是一个独立物件，而是分卡表面的一部分：A 用底边、B 用中缝、C 用角。三者都只改「分卡」一张，左卡保持干净，两侧重量不再被第三种元素打破。</dd></dl>"+
+    "<dl><dt>布局</dt><dd>横屏：日期 / 两卡（840x800）/ 底部信息一条。竖屏：日期 / 两卡竖叠（各 760 高）/ 2x2 信息区 flex 吃满 / 状态行 —— 不再留大空白。</dd></dl>";
+  fit();
+}
+function fit(){var p=12,sw=wrap.clientWidth-p*2,sh=wrap.clientHeight-p*2;
+  var w=cur.o==="land"?3200:1440,h=cur.o==="land"?1440:3200;
+  var s=Math.min(sw/w,sh/h);stage.style.transform="translate("+p+"px,"+p+"px) scale("+s+")";}
+document.querySelectorAll("#oris button").forEach(function(b){b.addEventListener("click",function(){cur.o=b.dataset.o;apply();});});
+document.querySelectorAll("#secs button").forEach(function(b){b.addEventListener("click",function(){cur.s=Number(b.dataset.s);apply();});});
+function p2(n){return n<10?"0"+n:""+n;}
+function setTxt(id,v){var e=document.getElementById(id);if(e)e.textContent=v;}
+function tick(){
+  var d=new Date(),hh=p2(d.getHours()),mm=p2(d.getMinutes()),ss=p2(d.getSeconds());
+  var s=Number(ss), pct=(s/60*100).toFixed(2)+"%";
+  setTxt("fHn",hh);setTxt("fMn",mm);setTxt("fHn2",hh);setTxt("fMn2",mm);
+  ["secA","secB","secC","secA2","secB2","secC2"].forEach(function(id){setTxt(id,ss);});
+  ["tickA","tickA2","barB","barB2"].forEach(function(id){var e=document.getElementById(id);if(e)e.style.width=pct;});
+}
+var h=(location.hash||"").replace("#","");if(/^(land|port)$/.test(h))cur.o=h;
+var m=location.search.match(/s=([012])/);if(m)cur.s=Number(m[1]);
+window.addEventListener("resize",fit);apply();tick();setInterval(tick,1000);
 })();
-</script>
-</body>
-</html>
+</script></body></html>
