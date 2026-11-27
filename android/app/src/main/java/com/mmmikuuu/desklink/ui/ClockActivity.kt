@@ -1,0 +1,169 @@
+package com.mmmikuuu.desklink.ui
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.util.Log
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import com.mmmikuuu.desklink.mode.ModeController
+import com.mmmikuuu.desklink.ui.clock.ClockLogic
+import com.mmmikuuu.desklink.ui.clock.ClockScreen
+import com.mmmikuuu.desklink.ui.theme.DEFAULT_THEME_MODE
+import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+
+/**
+ * 桌搭模式的**内部时钟页**（任务 90JL）。
+ *
+ * 为什么要它：以前桌搭模式要 `am start` 第三方翻页时钟 cn.youxiao.flitik，
+ * 每次切换都跳一次别人的 App。现在前台由我们自己画：少一次应用跳转，
+ * 也不用再依赖那个第三方应用是否还装在手机上。
+ *
+ * 五条硬约束（改动前先看）：
+ * 1. **横屏 + 全屏 + 常亮**：方向在 Manifest 里写死 landscape；常亮用
+ *    FLAG_KEEP_SCREEN_ON（写在 onResume，别只写 XML）；系统栏用沉浸式隐藏；
+ * 2. **只从 PcStateProvider 读状态**：本页**不做任何网络请求**，也不连 WS；
+ * 3. **非桌搭模式一律不出现**：进页面时先看一次模式，进来的过程中模式
+ *    一旦不是 DESK 就立刻 finish（见 observeMode）；
+ * 4. **风格只走设计系统**：外层包 [DeskLinkTheme]，颜色只取 LocalTokens；
+ * 5. **不留后台实例**：桌面模式 / 回主面板时由状态机调 [finishIfShowing] 收掉；
+ *    本类只持有自己的弱引用，绝不把自己泄漏出去。
+ */
+class ClockActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // ① 先确认「现在真的该显示时钟」。
+        //    为什么要在这里挡：本页只能由状态机在进桌搭时拉起，但系统（最近任务、
+        //    进程重建、别的应用乱发 Intent）也可能把它重建出来。
+        //    模式不是 DESK 就立刻关掉，绝不让它出现在桌面模式或主面板上（硬性要求 8）。
+        val mode = ModeController.get(this).uiMode
+        if (!ClockLogic.shouldStayVisible(mode.displayName)) {
+            Log.w(TAG, "时钟页被拉起时模式是 ${mode.displayName}（不是桌搭），立刻关闭")
+            finish()
+            return
+        }
+
+        // ② 常亮：桌搭是「摆在那儿看」的模式，屏幕自己熄掉就失去意义。
+        //    放在 onCreate 而不是 onResume：onResume 每次回到前台都会调，
+        //    虽然重复 addFlags 无害，但 onPause 清掉之后再回来会有一帧没有 flag。
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        // ③ 沉浸式：边到边 + 隐藏系统栏（时钟页是纯展示，不需要状态栏与导航条）。
+        //    enableEdgeToEdge 必须早于 setContent（铁律 19）。
+        enableEdgeToEdge()
+        hideSystemBars()
+
+        // ④ 只读模式：模式一变（进桌面 / 回主面板 / 断链自动冻结）就自己退场，
+        //    这是「时钟页不许留在后台」的第二道保险（第一道是状态机主动 finish）。
+        observeMode()
+
+        setContent {
+            // 主题口径与主面板一致：外层包 DeskLinkTheme，颜色只从 LocalTokens 取。
+            // 这里用 DEFAULT_THEME_MODE（深色）而不是跟随配置：时钟页的语义是
+            // 「深夜桌搭」，浅色底 + 冷白字在夜里反而刺眼（DESIGN.md §一选型理由 2）。
+            DeskLinkTheme(mode = DEFAULT_THEME_MODE) {
+                ClockScreen()
+            }
+        }
+
+        showing = WeakReference(this)
+        Log.i(TAG, "内部时钟页已打开（横屏全屏常亮；前台不再启动第三方翻页时钟）")
+    }
+
+    /** 订阅状态机的模式；一旦不是 DESK 就 finish（非桌搭模式下不许出现）。 */
+    private fun observeMode() {
+        val controller = ModeController.get(this)
+        lifecycleScope.launch {
+            controller.state.collect { state ->
+                if (!ClockLogic.shouldStayVisible(state.uiMode.displayName)) {
+                    Log.i(TAG, "模式变为 ${state.uiMode.displayName}（不是桌搭）→ 时钟页自动关闭")
+                    finish()
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (showing?.get() === this) showing = null
+        Log.i(TAG, "内部时钟页已关闭")
+        super.onDestroy()
+    }
+
+    /**
+     * 隐藏状态栏与导航条（沉浸式）。
+     *
+     * 用 WindowInsetsControllerCompat 的 BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE：
+     * 用户从边缘划一下仍能临时唤出系统栏（不然在某些 ROM 上会「划不出来」）。
+     * 系统栏图标明暗跟着深色底走：深色底 → 浅色图标。
+     */
+    private fun hideSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    companion object {
+        /** 日志 tag：`adb logcat -s ClockActivity`。 */
+        const val TAG: String = "ClockActivity"
+
+        /**
+         * 当前正在显示的时钟页（弱引用）。
+         *
+         * 为什么用弱引用而不是强引用：状态机是进程级单例，强引用会把一个已经销毁的
+         * Activity 留在内存里，既泄漏又会让 [finishIfShowing] 调到僵尸对象。
+         */
+        @Volatile
+        private var showing: WeakReference<ClockActivity>? = null
+
+        /** 拉起时钟页（只能由状态机在「进桌搭」时调用）。 */
+        fun start(context: Context) {
+            val app = context.applicationContext
+            val intent = Intent(app, ClockActivity::class.java)
+                // NEW_TASK：从 Service 侧启动 Activity 必须有它，否则直接抛异常
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // CLEAR_TOP + SINGLE_TOP：已经有一个在跑就复用它，绝不开第二个时钟页
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            try {
+                app.startActivity(intent)
+                Log.i(TAG, "已拉起内部时钟页（前台由我们自己画，不再启动第三方翻页时钟）")
+            } catch (e: Exception) {
+                // 后台启动 Activity 被系统拦掉时**不抛异常**，真被拦是「没出现」；
+                // 这里接的是 ActivityNotFoundException 这类硬失败，必须留痕。
+                Log.e(TAG, "拉起内部时钟页失败：${e.message}", e)
+            }
+        }
+
+        /**
+         * 关掉正在显示的时钟页（离开桌搭时由状态机调用）。
+         *
+         * 没有实例时什么都不做（不是错误：从桌面模式直接切主面板时本来就没开过）。
+         */
+        fun finishIfShowing() {
+            val activity = showing?.get()
+            if (activity == null) {
+                Log.i(TAG, "离开桌搭：当前没有时钟页在显示，无需收尾")
+                return
+            }
+            activity.runOnUiThread {
+                if (!activity.isFinishing) {
+                    Log.i(TAG, "离开桌搭：关闭内部时钟页，避免它留在后台被再次拉起")
+                    activity.finishAndRemoveTask()
+                }
+            }
+        }
+    }
+}

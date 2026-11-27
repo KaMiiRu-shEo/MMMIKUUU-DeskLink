@@ -69,6 +69,34 @@
         </activity>
 
         <!--
+            任务 90JL：桌搭模式的**内部时钟页**（时间 + 日期 + 连接状态）。
+
+            - screenOrientation="landscape"：桌搭就是横过来摆着看的，方向写死在清单里，
+              不靠代码请求、也不动系统的方向设置（铁律 17：桌面永远竖屏，只让这一个页横屏）；
+              tools:ignore="DiscouragedApi" 是**有意的**：lint 默认劝人别锁方向（怕被 letterbox），
+              但这个页面天生就是横屏时钟，锁死正是本卡要求，不是疏忽；
+            - exported=false：只能由本应用（状态机）拉起，外部应用无法唤出时钟页；
+            - launchMode="singleTop"：配合 startActivity 时的 CLEAR_TOP / SINGLE_TOP，
+              连点切换也只会有一个时钟页，不会叠出第二个；
+            - taskAffinity="" + excludeFromRecents="true"：**必须是独立任务**。
+              真机实测（2026-11-27，任务 90JL）：时钟页如果留在主面板那个任务里，
+              主面板进模式后调 finishAndRemoveTask() 会把整个任务连根拔掉，
+              时钟页刚画出来 0.6 秒就被一起收掉（logcat：打开 21:29:58.796 → 关闭 21:29:59.465）。
+              独立任务之后两者互不牵连；同时它不占最近任务，用户不会看到孤零零的时钟；
+            - configChanges：横竖屏、尺寸变化时不重建（避免重建那一瞬黑一下）。
+        -->
+        <activity
+            android:name=".ui.ClockActivity"
+            android:exported="false"
+            android:label="@string/clock_screen_label"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            tools:ignore="DiscouragedApi"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
+
+        <!--
             任务 12：设置页。所有可调项集中在这里，改完立即生效并落盘。
             exported=false：只能从本应用内部进入（主面板 / 悬浮面板）。
         -->

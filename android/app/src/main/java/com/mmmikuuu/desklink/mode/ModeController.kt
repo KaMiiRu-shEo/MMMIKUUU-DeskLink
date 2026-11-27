@@ -557,6 +557,9 @@ class ModeController(
                 currentAction?.cancelAndJoin()
                 currentAction = null
 
+                // 任务 90JL：应急解冻的落点是主面板，时钟页必须一起收掉（否则钟还在走）。
+                actions.hideClock()
+
                 val settings = settingsProvider()
                 // 任务 90JK：默认硬保护名单每次现算（基础两项 + 当前默认桌面），不写死桌面包名
                 val defaults = protectedDefaults()
@@ -984,6 +987,10 @@ class ModeController(
             return
         }
 
+        // 任务 90JL：断链也要把时钟页收掉 —— 落点是 PANEL，时钟页不能留在屏幕上。
+        actions.hideClock()
+        Log.i(TAG, "WsDown：已收掉内部时钟页（落点是主面板，时钟页不该继续显示）")
+
         val settings = settingsProvider()
         val outcome = arbiter.apply(deskPackages(settings, emptyList()))
         val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
@@ -1112,6 +1119,15 @@ class ModeController(
      * **已在运行的后台应用仍然只解冻、不 `am start`**（台账第 50 条），避免 Live2D
      * 弹出软件界面而不是保留桌面悬浮形态；这一条没有改。
      *
+     * **2026-11-27（任务 90JL）桌搭前台换人**：这里不再 `packages.launch(foregroundApp)`
+     * 去拉起第三方翻页时钟 `cn.youxiao.flitik`，改成 `actions.showClock()` 拉起**本应用自己的**
+     * `ui/ClockActivity`（横屏全屏常亮：时间 + 日期 + 连接状态）。收益是每次进桌搭少一次
+     * 「跳到别人 App」的切换，也不再依赖那个第三方应用是否还装着。
+     *
+     * `deskSetup.foregroundApp` 字段**原样保留**（不删、不升 schema）：它仍然是用户偏好记录、
+     * 仍然参与解冻名单，只是**不再用于启动**。日志里会明确写「已改由内部时钟页承担」。
+     * Live2D（后台应用）照旧启动 —— 「完全不启动第三方应用」做不到，本卡只消掉翻页时钟那一次。
+     *
      * 2026-11-23（任务 90JD + 真机反馈）：遮罩**从用户点「桌搭模式」那一刻就已经铺好**
      * （dispatch 时发信号、首帧回执后才允许进到这里），所以解冻 / 1 秒等待 / 启动的全过程
      * 屏幕上都是遮罩，看不到「回到桌面」「切进时钟」的裸切换。
@@ -1171,17 +1187,22 @@ class ModeController(
             )
         }
 
-        // 步骤 4：先启动前台（时钟），再启动没在运行的后台，最后再把前台置顶一次。
-        // 2026-11-19 按使用者反馈改：原顺序是「后台 → 前台」，后台的 am start 一旦超时/卡住，
-        // 前台就永远轮不到，表现成「只启动了后台、没启动前台」。前台先起，保证主画面一定出现；
-        // 后台随后启动；最后再拉一次前台，避免后台应用启动后抢走焦点（实测 FloatingViewerActivity 会）。
+        // 步骤 4：先起**内部时钟页**，再启动没在运行的后台，最后再把时钟页拉回最上层。
+        // 2026-11-19 的顺序原因仍然成立（后台的 am start 一旦超时/卡住，前台就永远轮不到），
+        // 只是 2026-11-27（任务 90JL）把「前台」从第三方翻页时钟换成了自己的 ClockActivity：
+        // 这里**不再调用 packages.launch(foreground)**，前台包名只作为用户偏好记录保留。
         var launchFailures = 0
-        if (foreground != null) {
-            val launched = packages.launch(foreground)
-            if (!launched.success) launchFailures += 1
-            steps += launchToStep(launched)
+        if (!actions.showClock()) {
+            launchFailures += 1
+            Log.e(TAG, "enterDesk：内部时钟页没有起来（后台照常启动，屏幕上可能停在桌面）")
+            DebugBus.emit { DebugEvent.Error(TAG, "enterDesk：内部时钟页启动失败") }
         } else {
-            Log.w(TAG, "enterDesk：配置里没有前台应用，只解冻 / 启动后台")
+            Log.i(
+                TAG,
+                "enterDesk：已拉起内部时钟页承担桌搭前台（已改由内部时钟页承担；" +
+                    "deskSetup.foregroundApp=$foreground 仍保留在配置里但不再用于启动，" +
+                    "本次没有 am start 任何第三方翻页时钟）"
+            )
         }
         needLaunch.forEach { pkg ->
             val launched = packages.launch(pkg)
@@ -1189,30 +1210,27 @@ class ModeController(
             steps += launchToStep(launched)
         }
 
-        // 前台再置顶一次：后台应用（尤其 Live2D 的 FloatingViewerActivity）启动后可能抢走焦点，
-        // 只按「先前台、后后台」会变成「后台盖住前台」。最后再把前台拉回最上层；
-        // 失败不重复计入 launchFailures（第一次已经成功拉起，这里只是置顶）。
-        if (foreground != null) {
-            val again = packages.launch(foreground)
-            if (again.success) {
-                steps += ModeStep(
-                    pkg = foreground,
-                    kind = ModeStepKind.LAUNCH,
-                    success = true,
-                    detail = "前台已再次置顶"
-                )
-            } else {
-                Log.w(TAG, "前台再次置顶失败：${again.reason}")
-            }
+        // 再置顶一次：后台应用（尤其 Live2D 的 FloatingViewerActivity）启动后可能抢走焦点，
+        // 只按「先前台、后后台」会变成「后台盖住前台」。这里再拉起一次时钟页 ——
+        // ClockActivity 是 singleTop + CLEAR_TOP，所以只是把它拉到最上层，不会开出第二个。
+        if (!actions.showClock()) {
+            Log.w(TAG, "enterDesk：内部时钟页再次置顶失败（后台应用可能盖住了它）")
+        } else if (foreground != null) {
+            steps += ModeStep(
+                pkg = foreground,
+                kind = ModeStepKind.SKIP_LAUNCH,
+                success = true,
+                detail = "已改由内部时钟页承担前台，本次不再启动该应用"
+            )
         }
 
         val message = when {
             all.isEmpty() -> "配置里没有桌搭应用，只切到了桌搭模式"
             launchFailures > 0 -> "桌搭模式完成，但有 $launchFailures 个应用启动失败（见逐包结果）"
             foreground == null ->
-                "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；未配置前台应用"
+                "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台是内部时钟页（配置里没有前台应用偏好）"
 
-            else -> "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台已置顶"
+            else -> "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台是内部时钟页"
         }
         _state.update { it.copy(steps = steps.toList(), message = message) }
     }
@@ -1224,6 +1242,14 @@ class ModeController(
      * - 结果：[UiMode.DESKTOP]。
      */
     private suspend fun enterDesktop(extras: List<String>, reason: String) {
+        // 第 0 步（任务 90JL）：先把内部时钟页收掉。
+        // 为什么放在最前面：时钟页是我们自己的 Activity，不先 finish 的话它会一直占着
+        // 「最近任务 + 前台」两个位置，冻结桌搭应用时也不会消失（它不在桌搭应用清单里）。
+        // 顺序上也不许挪到冻结之后：冻结要跑 su（0.5–2 秒），这期间时钟页还亮着，
+        // 用户看到的就是「点了桌面模式，钟还在走」。
+        actions.hideClock()
+        Log.i(TAG, "桌面模式：已收掉内部时钟页（避免它留在后台被再次拉起）")
+
         // 第一步：先回系统桌面，再在后台冻结。
         // 顺序反了（先冻结、后 Home）真机上会出现「旧应用还留在屏幕上、冻结命令跑了一两秒才回桌面」，
         // 看起来像点了没反应（2026-11-14 用户反馈）。HOME 只是一条 input 命令，几十毫秒就能生效。
@@ -1251,6 +1277,11 @@ class ModeController(
      * 冻结失败也照样切回 PANEL：控制台必须能打开，失败原因会显示在结果区 / 日志页。
      */
     private suspend fun enterConsole(extras: List<String>) {
+        // 任务 90JL：回主面板同样先收掉时钟页（它此刻可能还画在屏幕上）。
+        // 放在冻结之前，理由与 enterDesktop 相同：冻结要跑 su，时钟页不能在这期间还亮着。
+        actions.hideClock()
+        Log.i(TAG, "回到主面板：已收掉内部时钟页（避免它留在后台被再次拉起）")
+
         val settings = settingsProvider()
         arbiter.setManual(true)
         val outcome = arbiter.apply(deskPackages(settings, extras))

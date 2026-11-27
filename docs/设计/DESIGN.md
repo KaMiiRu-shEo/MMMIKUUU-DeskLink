@@ -144,8 +144,15 @@ C（街机终端）的等宽字体在中文小字号下笔画会糊，悬停在�
 | 正文加强 | Font.bodyLarge | 16sp | ×1.6 | 系统字体 | 按钮文字、主要说明 |
 | 标题 | Font.title | 20sp | ×1.3 | **霞鹜文楷子集** | 卡片标题、状态名 |
 | 展示 | Font.display | 28sp | ×1.3 | **霞鹜文楷子集** | 页面主标题（后续版本的主面板标题） |
+| 时钟主时间 | Font.clockLarge | 72sp | ×1.3 | 系统字体（**等宽数字** `FontFamily.Monospace`） | 全屏时钟的 HH:mm —— **仅时钟页** |
+| 时钟日期 | Font.clockMedium | 40sp | ×1.3 | 系统字体（中文） | 全屏时钟的「11 月 27 日 星期四」—— **仅时钟页** |
 
 行高三个倍数（Tokens.Font）：lineHeightTight = 1.3、lineHeightNormal = 1.6、lineHeightRelaxed = 1.8。
+
+**任务 90JL 新增的两档（clockLarge / clockMedium）**：使用者 2026-11-27 拍板的全屏时钟页专用字号。
+现有 5 级最大只有 28sp，横屏全屏时钟要「躺在床上也看得清」，28sp 只占不到 1/10 屏高。
+约束两条：① 只加这两档，不许再随手加 15sp / 17sp 之类；② **只用于时钟页**
+（`ui/ClockActivity.kt` 与 `ui/clock/**`），主面板、设置页、悬浮面板一律不许引用。
 
 **字体列的硬规则（任务 19）**：只有 20sp / 28sp 两档用霞鹜文楷；12 / 14 / 16 三档
 （含"标题"语义但字号落在 16sp 及以下的栏目标题）**一律系统字体**——楷体在 12–16px 上
@@ -385,6 +392,7 @@ powershell -ExecutionPolicy Bypass -File scripts\subset-font.ps1
 | ui/MainActivity.kt | LocalTokens.current（跟随主题） | 主面板页面底、应急卡、横幅、结果列表 |
 | ui/CommonUi.kt | Tokens.Light（固定浅色） | 设置页 / 应用选择器 / 日志页共用小块；这三页仍由 MaterialTheme(lightColorScheme()) 包着 |
 | ui/panel/ControlContent.kt | Tokens.Dark / Tokens.Panel（固定深色） | 悬浮面板与主面板控制台卡片共用；不读 MaterialTheme、不读 LocalTokens |
+| ui/ClockActivity.kt + ui/clock/** | `DeskLinkTheme(mode = DEFAULT_THEME_MODE)` + LocalTokens.current | 桌搭内部时钟页（任务 90JL）：深色近黑底 + 冷白等宽大字，`Color(0x` **0 处** |
 
 任务 20 收口时要做的最后一件事：让设置页 / 应用选择器 / 日志页 / Debug 页也套上 DeskLinkTheme，
 然后把 CommonUi.kt 的固定浅色别名改成跟随 LocalTokens；那时 scripts/check-tokens.ps1 应输出 0 处残留。

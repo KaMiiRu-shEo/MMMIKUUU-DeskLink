@@ -74,6 +74,30 @@ interface ModeDeviceActions {
     suspend fun showPanel(): PanelOutcome
 
     /**
+     * 显示**内部时钟页**（任务 90JL）：桌搭模式的「前台」不再是第三方翻页时钟，
+     * 而是本应用自己的 `ui/ClockActivity`。
+     *
+     * 为什么放在这个接口里而不是让状态机直接 `startActivity`：
+     * `mode` 层不许依赖 `ui` 层（与 [showPanel] 同一条分层理由）。状态机只认接口，
+     * 真正碰 Intent 的代码留在 `service/AndroidModeActions`；JVM 单测里换成假实现，
+     * 就能断言「桌搭模式到底有没有去启动第三方应用」。
+     *
+     * 重复调用是安全的：实现方用 `FLAG_ACTIVITY_CLEAR_TOP | SINGLE_TOP`，
+     * 已经有一个在跑就把它拉到最上层，绝不开第二个时钟页。
+     *
+     * @return true 表示已发出启动请求；false 表示硬失败（实现方必须已写好中文日志）
+     */
+    suspend fun showClock(): Boolean = false
+
+    /**
+     * 收掉内部时钟页（离开桌搭时调用）。
+     *
+     * 默认空实现：不是每个实现都需要收尾（例如 JVM 单测里的假实现只记录调用）。
+     * 生产实现见 `service/AndroidModeActions`，真正收尾在 `ui/ClockActivity.finishIfShowing`。
+     */
+    suspend fun hideClock(): Unit = Unit
+
+    /**
      * 给用户一条「一次性中文引导」（例如全屏通知权限没开）。
      *
      * 只在需要用户动手的系统权限缺失时调用；实现方必须自己保证「一次性」。

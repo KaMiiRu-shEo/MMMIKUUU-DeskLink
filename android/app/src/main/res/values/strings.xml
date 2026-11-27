@@ -545,4 +545,22 @@
     <string name="settings_probe_busy">上一轮实验还没结束，稍等一下再点</string>
     <!-- 结果不在界面上显示：要的是原始日志 -->
     <string name="settings_probe_logcat">结果看日志：adb logcat -s OrientationAnchorProbe</string>
+    <!-- ============ 任务 90JL：桌搭内部时钟页 ============ -->
+    <!-- 日期行：月 + 日（中文习惯「11 月 27 日」），后面再拼一个星期的字符串 -->
+    <string name="clock_date_month_day">%1$d 月 %2$d 日</string>
+    <!-- 星期一到星期日：下标口径 0 = 周一 … 6 = 周日（见 ui/clock/ClockLogic.kt） -->
+    <string name="clock_weekday_mon">星期一</string>
+    <string name="clock_weekday_tue">星期二</string>
+    <string name="clock_weekday_wed">星期三</string>
+    <string name="clock_weekday_thu">星期四</string>
+    <string name="clock_weekday_fri">星期五</string>
+    <string name="clock_weekday_sat">星期六</string>
+    <string name="clock_weekday_sun">星期日</string>
+    <!-- 连接状态四种：在线（绿）/ 连接中（青）/ 离线（灰）/ 出错（红，需要用户动手） -->
+    <string name="clock_status_online">在线</string>
+    <string name="clock_status_connecting">连接中</string>
+    <string name="clock_status_offline">离线</string>
+    <string name="clock_status_error">连接出错</string>
+    <!-- 时钟页的无障碍标题：读屏进入本页时先说清「这是桌搭时钟」 -->
+    <string name="clock_screen_label">桌搭时钟</string>
 </resources>

@@ -163,6 +163,20 @@ class ModeControllerTest {
 
         var guideShown: Int = 0
 
+        /** 任务 90JL：内部时钟页当前是否「显示着」（假世界里的真相）。 */
+        var clockShown: Boolean = false
+
+        /** 任务 90JL：下一次 showClock() 是否要失败（验证失败也继续启动后台）。 */
+        var clockShowFails: Boolean = false
+
+        /**
+         * 任务 90JL：时钟页两条动作的调用记录。
+         *
+         * 单独记一份而不是混进 [calls]：断言「离开桌搭时必须有时钟页收尾」时，
+         * 要在暂停/冻结一堆调用里一眼看出收尾有没有发生。
+         */
+        val clockCalls = mutableListOf<String>()
+
         override suspend fun wakeScreen(): Boolean {
             calls += "wake"
             return screenOk
@@ -190,6 +204,20 @@ class ModeControllerTest {
         override suspend fun showFullScreenIntentGuide() {
             calls += "guide"
             guideShown += 1
+        }
+
+        /** 任务 90JL：显示内部时钟页（只记录，不碰任何 Android 界面）。 */
+        override suspend fun showClock(): Boolean {
+            clockCalls += "show"
+            if (clockShowFails) return false
+            clockShown = true
+            return true
+        }
+
+        /** 任务 90JL：收掉内部时钟页。 */
+        override suspend fun hideClock() {
+            clockCalls += "hide"
+            clockShown = false
         }
     }
 
@@ -555,17 +583,27 @@ class ModeControllerTest {
         advanceUntilIdle()
         assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
         h.packages.calls.clear()
+        // 任务 90JL：上面那次进桌面模式已经收过一次时钟页（hide），这里清掉再数
+        h.actions.clockCalls.clear()
 
         h.controller.dispatch(ModeEvent.PowerOn)
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         assertTrue("必须解冻", h.packages.suspended.isEmpty())
+        // 任务 90JL：前台不再 am start 第三方翻页时钟，改由内部时钟页承担。
+        // 所以这里只剩「启动后台 Live2D」一次 launch；时钟页看 clockCalls。
         assertEquals(
-            "2026-11-19 按使用者反馈：先前台、后后台，最后再把前台置顶",
-            listOf("launch:$CLOCK", "launch:$LIVE2D", "launch:$CLOCK"),
+            "前台改由内部时钟页承担后，桌搭动作里只该启动后台应用",
+            listOf("launch:$LIVE2D"),
             h.packages.calls.filter { it.startsWith("launch:") }
         )
+        assertEquals(
+            "时钟页要先起一次、后台起来后再置顶一次（两次都是 showClock）",
+            listOf("show", "show"),
+            h.actions.clockCalls
+        )
+        assertTrue("时钟页最终必须是显示状态", h.actions.clockShown)
         assertTrue("桌搭动作之后要亮屏", h.actions.calls.contains("wake"))
         assertFalse("autoFreeze 必须被 power.on 清掉", h.arbiter.autoFreeze.value)
     }
@@ -724,7 +762,8 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue(h.packages.calls.contains("launch:$CLOCK"))
+        assertTrue("内部时钟页必须被拉起", h.actions.clockCalls.contains("show"))
+        assertTrue("后台 Live2D 照常启动", h.packages.calls.contains("launch:$LIVE2D"))
     }
 
     /** 唤醒成功 + enterDeskAfterManualWake=false → DESKTOP（冻结，不启动）。 */
@@ -787,9 +826,14 @@ class ModeControllerTest {
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         assertEquals(
-            "后台进程还在运行 → 只解冻，不再 am start；前台启动 + 置顶各一次",
-            listOf("launch:$CLOCK", "launch:$CLOCK"),
+            "后台进程还在运行 → 只解冻，不再 am start；前台是内部时钟页，不起任何第三方应用",
+            emptyList<String>(),
             h.packages.calls.filter { it.startsWith("launch:") }
+        )
+        assertEquals(
+            "时钟页仍然要起一次 + 置顶一次",
+            listOf("show", "show"),
+            h.actions.clockCalls
         )
         val steps = h.controller.state.value.steps
         assertTrue(
@@ -1255,7 +1299,7 @@ class ModeControllerTest {
         h.controller.notifyTransitionReady(token.id, true)
         advanceUntilIdle()
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("确认之后才允许启动时钟", h.packages.calls.any { it == "launch:$CLOCK" })
+        assertTrue("确认之后才允许拉起内部时钟页", h.actions.clockCalls.contains("show"))
     }
 
     /**
@@ -1280,6 +1324,128 @@ class ModeControllerTest {
         advanceUntilIdle()
         assertEquals("第二次事件仍然被忽略，只有第一次的桌搭模式生效", UiMode.DESK, h.controller.state.value.uiMode)
         assertTrue("第二次的桌面模式一步都不许走", h.actions.calls.none { it == "home" })
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90JL：桌搭前台换成内部时钟页
+    // ------------------------------------------------------------------
+
+    /**
+     * ① 进桌搭**不再启动第三方翻页时钟**：配置里前台是 CLOCK，但一次 launch 都不许有。
+     *
+     * 这条是本卡的核心收益：以前 enterDesk 会 packages.launch(foreground) 去 am start
+     * cn.youxiao.flitik，每次切模式都跳一次别人的 App。现在前台由我们自己的 ClockActivity 画。
+     */
+    @Test
+    fun t90jl_enterDesk_neverLaunchesForegroundApp() = runTest {
+        val h = Harness(this)
+        h.packages.suspended += DESK_PACKAGES
+        h.packages.calls.clear()
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        assertTrue(
+            "前台包名必须一次都不许 launch（它已改由内部时钟页承担）",
+            h.packages.calls.none { it == "launch:" + CLOCK }
+        )
+        assertTrue("内部时钟页必须被拉起", h.actions.clockCalls.contains("show"))
+    }
+
+    /** ② 进桌搭的状态仍然是 DESK（换前台不该影响状态机语义）。 */
+    @Test
+    fun t90jl_enterDesk_stillEndsInDeskMode() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        assertEquals("换前台不影响落点", UiMode.DESK, h.controller.state.value.uiMode)
+        assertEquals("EnterDesk", h.controller.state.value.lastEvent)
+    }
+
+    /** ③ 离开桌搭（桌面模式）必须有时钟页收尾调用，且收尾发生在切模式之前。 */
+    @Test
+    fun t90jl_enterDesktop_finishesClockFirst() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+        h.actions.clockCalls.clear()
+
+        h.now += 500L
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+        advanceUntilIdle()
+
+        assertEquals("必须调一次时钟页收尾", listOf("hide"), h.actions.clockCalls)
+        assertFalse("收尾之后时钟页不该还显示着", h.actions.clockShown)
+        assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
+    }
+
+    /** ③ 回主面板（ReturnToConsole）同样要收掉时钟页。 */
+    @Test
+    fun t90jl_returnToConsole_finishesClock() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.actions.clockCalls.clear()
+
+        h.now += 500L
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+        advanceUntilIdle()
+
+        assertEquals("回主面板必须收掉时钟页", listOf("hide"), h.actions.clockCalls)
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /** ③ 断链自动冻结（DESK → PANEL）也要收掉时钟页，否则钟会一直亮着。 */
+    @Test
+    fun t90jl_wsDown_finishesClock() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.actions.clockCalls.clear()
+
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+
+        assertEquals("断链落点是主面板，时钟页必须一起收", listOf("hide"), h.actions.clockCalls)
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /** ③ 应急解冻是安全绳，落点 PANEL，时钟页也要收。 */
+    @Test
+    fun t90jl_emergencyUnsuspend_finishesClock() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.actions.clockCalls.clear()
+
+        h.controller.emergencyUnsuspend()
+        advanceUntilIdle()
+
+        assertEquals("应急解冻必须收掉时钟页", listOf("hide"), h.actions.clockCalls)
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /**
+     * 时钟页起不来时：故障要如实计进 launchFailures，但后台照常启动。
+     *
+     * 以前这条路径是「前台 am start 失败不阻塞后台」；换成 showClock 之后必须一样：
+     * Live2D 是桌搭的另一半，不能因为时钟页起不来就整个不启动。
+     */
+    @Test
+    fun t90jl_showClockFailure_stillLaunchesBackground() = runTest {
+        val h = Harness(this)
+        h.actions.clockShowFails = true
+        h.packages.calls.clear()
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("时钟页失败不许挡住后台启动", h.packages.calls.contains("launch:" + LIVE2D))
+        val message = h.controller.state.value.message.orEmpty()
+        assertTrue("失败要在结论里如实写出来", message.contains("启动失败"))
     }
 
     companion object {

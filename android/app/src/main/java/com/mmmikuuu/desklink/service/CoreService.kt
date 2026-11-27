@@ -681,16 +681,18 @@ class CoreService : Service() {
             ModeTransitionTarget.LAUNCHER -> resolveLauncherPackage()
 
             ModeTransitionTarget.DESK_FOREGROUND -> {
+                // 2026-11-27（任务 90JL）：桌搭前台已经不是第三方翻页时钟，而是**我们自己的
+                // ClockActivity**。所以「等谁到前台」必须改成等本应用的包名 —— 仍按配置里的
+                // foregroundApp 等，会一直等不到（那个包这一次根本不会被启动），
+                // 遮罩只能靠「动作完成 + 1.5 秒宽限」收，观感就是「遮罩多挂了一下又断开」。
                 val setup = settings.deskSetup
                 val foreground = setup.foregroundApp?.trim()?.takeIf { it.isNotEmpty() }
-                val background = setup.backgroundApps.firstOrNull { it.isNotBlank() }?.trim()
-                val resolved = foreground ?: background ?: packageName
                 Log.i(
                     TAG,
-                    "转场目标：桌搭前台=$resolved（配置前台=${foreground ?: "无"}，" +
-                        "后台候选=${background ?: "无"}）"
+                    "转场目标：桌搭前台=$packageName（内部时钟页；" +
+                        "配置里的前台偏好=${foreground ?: "无"} 本次不启动，仅作记录）"
                 )
-                resolved
+                packageName
             }
         }
     }
@@ -900,7 +902,19 @@ class CoreService : Service() {
                 val windowMs = SystemClock.elapsedRealtime() - windowStarted
                 // 2026-11-23 真机反馈：mResumedActivity 会比屏幕早一步变成目标应用，
                 // 所以「确认」必须同时满足「画完首帧」+「此刻最上层应用窗口就是它」。
-                val confirmed = window.targetDrawn && window.topApp == target
+                //
+                // 2026-11-27（任务 90JL）：目标可能就是**本应用自己**（内部时钟页）。这时不能用
+                // 「最上层应用 == 目标」判定 —— parseTopAppPackage 按设计会跳过自己的包名
+                // （遮罩 / 热区 / 面板都是我们的窗口，跳过它们才找得到底下真正的前台应用），
+                // 于是 topApp 恒不等于 target。对自家目标只认「窗口 HAS_DRAWN」。
+                val ownTarget = target == packageName
+                val confirmed = window.targetDrawn && (ownTarget || window.topApp == target)
+                if (ownTarget) {
+                    Log.i(
+                        TAG,
+                        "转场目标是自己（内部时钟页）：只按窗口 HAS_DRAWN 判定，跳过「最上层应用」这一条"
+                    )
+                }
                 if (confirmed && session.firstFrameSeen.compareAndSet(false, true)) {
                     session.targetSeen.set(true)
                     Log.i(
