@@ -9,8 +9,9 @@ import com.mmmikuuu.desklink.core.PackageResult
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
 import com.mmmikuuu.desklink.data.AppSettings
-import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
+import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED_FALLBACK
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.data.currentProtectedPackages
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
 import com.mmmikuuu.desklink.net.PcState
@@ -239,6 +240,8 @@ object ModeTransitionGate {
  * @param wakeState 开机链路的状态流（由 [start] 桥接成 [ModeEvent.WakeSuccess] / [ModeEvent.WakeFailed]）
  * @param startWake 真正发起唤醒（生产环境就是 `WakeController.instance.wake`）
  * @param clock 时间源（单测里换成可控时钟，用来验证 120 秒冷却）
+ * @param protectedDefaults 默认硬保护名单的来源（任务 90JK：基础两项 + **当前默认桌面**）。
+ *   生产环境每次现解析，换桌面后「全部解冻（应急）」的名单自动跟着变；单测可以不传。
  */
 class ModeController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -249,7 +252,8 @@ class ModeController(
     private val pcStateProvider: () -> PcState,
     private val wakeState: StateFlow<WakeState>,
     private val startWake: (AppSettings) -> Unit,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val protectedDefaults: suspend () -> List<String> = { DEFAULT_PROTECTED_FALLBACK }
 ) {
 
     private val _state = MutableStateFlow(ModeState(updatedAt = clock()))
@@ -554,7 +558,10 @@ class ModeController(
                 currentAction = null
 
                 val settings = settingsProvider()
-                val all = (deskPackages(settings, extraPackages) + DEFAULT_PROTECTED + settings.protectedPackages)
+                // 任务 90JK：默认硬保护名单每次现算（基础两项 + 当前默认桌面），不写死桌面包名
+                val defaults = protectedDefaults()
+                Log.i(TAG, "应急解冻使用的默认保护名单：$defaults")
+                val all = (deskPackages(settings, extraPackages) + defaults + settings.protectedPackages)
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
@@ -1462,7 +1469,9 @@ class ModeController(
                 actions = AndroidModeActions(appContext),
                 pcStateProvider = { PcStateProvider.state.value },
                 wakeState = WakeController.instance.state,
-                startWake = { settings -> WakeController.instance.wake(settings) }
+                startWake = { settings -> WakeController.instance.wake(settings) },
+                // 每次调用现解析「当前默认桌面」，换桌面后不用改任何配置
+                protectedDefaults = { currentProtectedPackages(appContext) }
             )
         }
     }

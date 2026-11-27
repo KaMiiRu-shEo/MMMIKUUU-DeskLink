@@ -56,6 +56,8 @@ class SettingsStoreTest {
 
     @Before
     fun setUp() {
+        // 任务 90JK：清掉「当前默认桌面」的探测缓存，保证本文件里的断言不受别的用例影响
+        LauncherProbe.invalidate()
         // 刻意不放到系统临时目录：受限环境（沙箱）里系统临时目录可能不可写，
         // 放在工程 build 目录下最稳，且会被 gradle clean 自然清掉
         val baseDir = File("build/tmp/settings-store-test")
@@ -228,7 +230,8 @@ class SettingsStoreTest {
         assertEquals("172.16.5.255", migrated.wolBroadcast)
         // v0 没有的两块由迁移补上
         assertEquals(DEFAULT_DESK_SETUP, migrated.deskSetup)
-        assertEquals(DEFAULT_PROTECTED, migrated.protectedPackages)
+        // 任务 90JK：v0 补的保护名单取「运行时探测到的当前桌面」（有缓存用缓存，没有就回退）
+        assertEquals(cachedProtectedPackages(), migrated.protectedPackages)
         // v2 的 appearance 没有历史值可继承，六项全取默认值
         assertEquals(AppearanceConfig(), migrated.appearance)
         // 读的时候只返回迁移结果，不偷偷写盘，文件仍是用户原来那份 v0

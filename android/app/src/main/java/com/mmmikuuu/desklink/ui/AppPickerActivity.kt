@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.R
+import com.mmmikuuu.desklink.data.LauncherProbe
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
@@ -523,7 +524,14 @@ class AppPickerActivity : ComponentActivity() {
             RingLog.error(TAG, "读取已安装应用失败：" + e.message)
         }
         android.util.Log.i(TAG, "其中可选第三方应用 " + apps.size + " 个")
-        val protectedRows = protectedAppRows { pkg -> appLabel(context, pkg) }
+        // 任务 90JK：当前默认桌面在 IO 线程上现解析（本方法已由 withContext(Dispatchers.IO) 调用），
+        // 换桌面后这里的「保护名单」分组会显示新桌面，而不是写死的旧桌面包名
+        val launcherPackage = LauncherProbe.currentBlocking(context)
+        android.util.Log.i(TAG, "当前默认桌面：" + launcherPackage + "（用于保护名单展示）")
+        val protectedRows = protectedAppRows(
+            labelOf = { pkg -> appLabel(context, pkg) },
+            launcherPackage = launcherPackage
+        )
         return LoadedApps(
             apps = sortApps(apps),
             protectedApps = protectedRows,

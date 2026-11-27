@@ -12,8 +12,10 @@ import kotlinx.serialization.Serializable
  *    （「这条电脑以前连上过没有」的唯一依据，只用来改错误提示语，不参与任何判定）；
  * 3. 所有字段都必须有默认值，这样旧版本 JSON 缺字段时也能反序列化成功。
  *
- * 本文件唯一的「约定补充」是文件末尾的两个常量（DEFAULT_PROTECTED / DEFAULT_DESK_SETUP）：
- * - DEFAULT_PROTECTED：§6 的 AppSettings.protectedPackages 引用了它却从未定义（FEASIBILITY.md F-10）；
+ * 本文件唯一的「约定补充」是文件末尾的两组定义（默认保护名单 / DEFAULT_DESK_SETUP）：
+ * - 默认保护名单：§6 的 AppSettings.protectedPackages 引用了它却从未定义（FEASIBILITY.md F-10）；
+ *   任务 90JK 起改成「基础两项 + **运行时探测到的当前默认桌面**」（见 LauncherResolver.kt），
+ *   不再写死任何一个桌面包名；
  * - DEFAULT_DESK_SETUP：任务 04 要求把实测确认的桌搭应用清单写死成默认值。
  */
 
@@ -167,7 +169,9 @@ data class AppSettings(
     val autoShowPanelOnScreenOn: Boolean = true,
     val gridSizeDp: Int = 16,
     val logBufferSize: Int = 300,
-    val protectedPackages: List<String> = DEFAULT_PROTECTED,
+    // 任务 90JK：这里的默认值只是「把本 App + 系统 UI + 探测失败时的回退桌面」写进新装用户的第一份配置，
+    // 真正的保护名单在每次冻结前由 LauncherResolver 实时合并（换桌面后不需要改这份历史值）。
+    val protectedPackages: List<String> = baseProtectedPackages(),
     // v2 新增：外观配置。默认深色 + 40% 蒙层，是用户在任务 21 收尾问题里拍板的。
     val appearance: AppearanceConfig = AppearanceConfig(),
     // v3 新增（任务 26）：最后一次连上电脑的毫秒时间戳。
@@ -178,19 +182,49 @@ data class AppSettings(
 )
 
 /**
- * 保护名单：这些包永远不许被 `pm suspend` 冻结。
+ * 基础保护名单：不管当前用的是什么桌面，这两项都必须保护。
  *
- * 依据 FEASIBILITY.md F-10 —— §6 引用了 DEFAULT_PROTECTED 却从没定义过，这里补上。
- * 误冻桌面会让手机黑屏且极难恢复（任务 07 的「开工前必读」第 11 条）：
- * - com.mmmikuuu.desklink：本 App 自己，冻结了就再也没法解冻别人；
- * - com.android.systemui：系统 UI，冻结后状态栏、导航栏全部消失；
- * - com.miui.home：本机桌面（已用 `cmd package resolve-activity -a MAIN -c HOME` 实测确认）。
+ * 误冻它们会让手机黑屏且极难恢复（任务 07 的「开工前必读」第 11 条）：
+ * - [PACKAGE_SELF]：本 App 自己，冻结了就再也没法解冻别人；
+ * - [PACKAGE_SYSTEM_UI]：系统 UI，冻结后状态栏、导航栏全部消失。
+ *
+ * 第三项「当前默认桌面」不在这里写死，由 [currentProtectedPackages] 在运行时解析后拼上。
  */
-val DEFAULT_PROTECTED: List<String> = listOf(
-    PACKAGE_SELF,
-    PACKAGE_SYSTEM_UI,
-    PACKAGE_LAUNCHER
-)
+fun baseProtectedPackages(): List<String> = listOf(PACKAGE_SELF, PACKAGE_SYSTEM_UI)
+
+/**
+ * 无法拿到 Context / 探测失败时的兜底保护名单（任务 90JK）。
+ *
+ * **只给极端场景用**：拿不到 Context 又不能现场解析时，保护一个"可能已经不是桌面"的包，
+ * 也比"一个桌面都不保护"安全 —— 后者会直接黑屏。正常路径请用 [currentProtectedPackages]。
+ */
+val DEFAULT_PROTECTED_FALLBACK: List<String> =
+    buildDefaultProtected(PACKAGE_LAUNCHER_FALLBACK)
+
+/**
+ * 兼容用的默认保护名单：基础两项 + 回退桌面。
+ *
+ * 任务 90JK 起它**只表达"拿不到 Context 时的兜底值"**，语义与改造前的 [DEFAULT_PROTECTED] 一致，
+ * 因为单测与迁移逻辑在 JVM 上没有 PackageManager 可用。冻结 / 合并保护名单的地方一律改用
+ * [currentProtectedPackages]（每次实时解析，换桌面立刻生效）。
+ */
+val DEFAULT_PROTECTED: List<String> = DEFAULT_PROTECTED_FALLBACK
+
+/**
+ * 当前生效的默认保护名单：基础两项 + **当前默认桌面**。
+ *
+ * 任务 90JK：桌面不再写死。解析失败会回退到 [PACKAGE_LAUNCHER_FALLBACK] 并写中文日志，
+ * **不许在主线程调用**（内部走 `Dispatchers.IO`）。
+ */
+suspend fun currentProtectedPackages(context: android.content.Context): List<String> =
+    buildDefaultProtected(currentLauncherPackage(context))
+
+/**
+ * 拿不到 Context 时的默认保护名单：有探测缓存用缓存，没有就回退并写日志。
+ *
+ * 纯内存操作，任何线程都可以调；它不会碰 PackageManager。
+ */
+fun cachedProtectedPackages(): List<String> = buildDefaultProtected(LauncherProbe.cachedOrFallback())
 
 /**
  * 桌搭应用默认清单（任务 04 实测确认，不再询问用户）。
@@ -212,8 +246,13 @@ const val PACKAGE_SELF: String = "com.mmmikuuu.desklink"
 /** 系统 UI 包名，绝不能被冻结。 */
 const val PACKAGE_SYSTEM_UI: String = "com.android.systemui"
 
-/** 本机桌面（HyperOS 的 MIUI 桌面），绝不能被冻结。 */
-const val PACKAGE_LAUNCHER: String = "com.miui.home"
+/**
+ * 探测失败时的回退桌面（任务 90JK）。
+ *
+ * **全工程唯一允许出现的桌面包名**：只有在 `PackageManager` 解析不到当前默认桌面时才会用到，
+ * 正常路径一律走 [currentLauncherPackage] 的运行时探测结果。
+ */
+const val PACKAGE_LAUNCHER_FALLBACK: String = "com.miui.home"
 
 /** 翻页时钟（桌搭前台应用）。 */
 const val PACKAGE_FLIP_CLOCK: String = "cn.youxiao.flitik"

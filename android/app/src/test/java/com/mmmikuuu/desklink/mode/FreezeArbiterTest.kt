@@ -215,4 +215,48 @@ class FreezeArbiterTest {
         assertTrue("pkgC 必须成功（不能被 pkgB 拖累）", byPkg.getValue(pkgC).success)
         assertNotNull("失败必须带原因，不许静默", byPkg.getValue(pkgB).reason)
     }
+
+    /**
+     * 用例 7（任务 90JK）：默认保护名单里的「当前默认桌面」永远拒绝冻结。
+     *
+     * 模拟真机现场：用户把系统默认桌面换成了第三方桌面，保护名单应当自动包含它，
+     * 冻结时**一条 suspend 命令都不许对桌面执行**。
+     */
+    @Test
+    fun currentLauncherIsNeverFrozen() = runTest {
+        val ops = FakePackageOps()
+        // 假的「当前默认桌面」：用注入函数模拟，不碰真的 PackageManager
+        var launcher = "com.example.thirdparty.launcher"
+        val arbiter = FreezeArbiter(
+            packages = ops,
+            initialPolicies = listOf(AutoPolicy(initial = true), ManualPolicy(initial = false)),
+            protectedProvider = { emptyList() },
+            defaultsProvider = {
+                listOf("com.mmmikuuu.desklink", "com.android.systemui", launcher)
+            }
+        )
+
+        val outcome = arbiter.apply(listOf(launcher, pkgA))
+
+        val byPkg = outcome.results.associateBy { it.pkg }
+        assertFalse("当前桌面必须被拒绝冻结", byPkg.getValue(launcher).success)
+        assertTrue("普通应用照常冻结", byPkg.getValue(pkgA).success)
+        assertEquals("只允许对普通应用发起冻结，桌面不许进命令批次", listOf(pkgA), ops.suspendBatches.single())
+        assertFalse("桌面不能被真的挂起", ops.suspended.contains(launcher))
+
+        // 再换一次桌面：保护名单跟着变，新桌面同样不会被冻。
+        // 先把策略翻回 false 再翻回 true，避免命中「策略没变化」的幂等跳过。
+        arbiter.setManual(false)
+        arbiter.setManual(true)
+        launcher = "com.example.another.launcher"
+        val second = arbiter.apply(listOf(launcher, pkgB))
+        val byPkgSecond = second.results.associateBy { it.pkg }
+        assertFalse("换桌面后新桌面也必须被拒绝冻结", byPkgSecond.getValue(launcher).success)
+        assertTrue("普通应用照常冻结", byPkgSecond.getValue(pkgB).success)
+        assertEquals(
+            "换桌面后只允许对普通应用发起冻结",
+            listOf(pkgB),
+            ops.suspendBatches.last()
+        )
+    }
 }

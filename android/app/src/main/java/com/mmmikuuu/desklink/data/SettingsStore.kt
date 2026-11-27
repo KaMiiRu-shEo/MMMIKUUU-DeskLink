@@ -539,10 +539,12 @@ class SettingsStore(
             )
         }
         if (!fields.containsKey("protectedPackages")) {
-            // 老版本没有保护名单，补上（少这一条就可能把桌面冻结掉）
+            // 老版本没有保护名单，补上（少这一条就可能把桌面冻结掉）。
+            // 任务 90JK：桌面取「运行时探测结果」（有缓存用缓存，没有就回退并写日志），
+            // 不写死任何一个桌面包名。这段发生在读盘/写盘的 IO 边界上，不碰主线程。
             fields["protectedPackages"] = json.encodeToJsonElement(
                 ListSerializer(String.serializer()),
-                DEFAULT_PROTECTED
+                cachedProtectedPackages()
             )
         }
 

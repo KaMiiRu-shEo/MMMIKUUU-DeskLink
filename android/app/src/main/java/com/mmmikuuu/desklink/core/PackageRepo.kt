@@ -3,7 +3,8 @@ package com.mmmikuuu.desklink.core
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
-import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
+import com.mmmikuuu.desklink.data.LauncherProbe
+import com.mmmikuuu.desklink.data.buildDefaultProtected
 import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.debug.DebugBus
 import com.mmmikuuu.desklink.debug.DebugEvent
@@ -232,6 +233,12 @@ class PackageRepo(
         val pending = ArrayList<String>()
         val results = LinkedHashMap<String, PackageResult>()
 
+        // 任务 90JK：每次冻结前现解析一次「当前默认桌面」，换桌面后保护名单立刻跟着变。
+        // 解析跑在 IO 上（LauncherProbe.current 内部强制 Dispatchers.IO），不会卡主线程。
+        val launcherNow = LauncherProbe.current(appContext)
+        val protectedNow = buildDefaultProtected(launcherNow)
+        Log.i(TAG, "本次冻结的保护名单：$protectedNow（当前桌面=$launcherNow）")
+
         for (pkg in distinct) {
             when {
                 !isValidPackageName(pkg) -> {
@@ -241,12 +248,13 @@ class PackageRepo(
                     Log.e(TAG, "拒绝冻结：$pkg 包名不合法")
                 }
 
-                // 硬防线：即使上层过滤漏了，也绝不对桌面 / 系统 UI / 本 App 执行 suspend
-                pkg in DEFAULT_PROTECTED -> {
+                // 硬防线：即使上层过滤漏了，也绝不对**当前默认桌面** / 系统 UI / 本 App 执行 suspend
+                // （任务 90JK：桌面取运行时探测结果，换桌面后这里自动跟着变）
+                pkg in protectedNow -> {
                     val failed = PackageResult.failed(pkg, "在保护名单中，拒绝冻结")
                     results[pkg] = failed
                     emitFreezeAction(pkg, ACTION_SUSPEND, success = false)
-                    Log.e(TAG, "拒绝冻结：$pkg 在 DEFAULT_PROTECTED 保护名单中")
+                    Log.e(TAG, "拒绝冻结：$pkg 在当前默认保护名单中（当前桌面=$launcherNow）")
                 }
 
                 else -> pending.add(pkg)

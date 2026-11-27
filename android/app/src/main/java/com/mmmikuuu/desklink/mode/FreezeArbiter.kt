@@ -5,8 +5,10 @@ import android.util.Log
 import com.mmmikuuu.desklink.core.PackageOps
 import com.mmmikuuu.desklink.core.PackageRepo
 import com.mmmikuuu.desklink.core.PackageResult
-import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
+import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED_FALLBACK
+import com.mmmikuuu.desklink.data.currentProtectedPackages
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.data.mergeProtected
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,12 +45,15 @@ data class FreezeOutcome(
  * @param packages 包操作入口；单测注入假实现
  * @param initialPolicies 策略列表（任务书要求接受 `List<FreezePolicy>`）；
  *   缺 `AutoPolicy` / `ManualPolicy` 时自动补一个默认实例
- * @param protectedProvider 额外的保护名单（用户配置）；硬保护 [DEFAULT_PROTECTED] 永远叠加
+ * @param protectedProvider 额外的保护名单（用户配置）；默认硬保护永远叠加
+ * @param defaultsProvider 默认硬保护名单的来源。任务 90JK 起生产环境传「基础两项 + 当前默认桌面」，
+ *   每次仲裁前现解析一次（换桌面后立刻生效）；单测可以不传，走 [DEFAULT_PROTECTED_FALLBACK]。
  */
 class FreezeArbiter(
     private val packages: PackageOps,
     initialPolicies: List<FreezePolicy> = listOf(AutoPolicy(), ManualPolicy()),
-    private val protectedProvider: () -> List<String> = { DEFAULT_PROTECTED }
+    private val protectedProvider: () -> List<String> = { emptyList() },
+    private val defaultsProvider: suspend () -> List<String> = { DEFAULT_PROTECTED_FALLBACK }
 ) {
 
     /** 自动策略；界面与任务 08 都可以读它的 [AutoPolicy.enabled]。 */
@@ -330,10 +335,14 @@ class FreezeArbiter(
         )
     }
 
-    /** 保护名单 = 硬编码的 [DEFAULT_PROTECTED] + 用户配置的 `protectedPackages`。 */
-    private fun protectedPackages(): Set<String> {
-        return (DEFAULT_PROTECTED + protectedProvider()).toSet()
-    }
+    /**
+     * 保护名单 = **当前默认硬保护名单**（本 App + 系统 UI + 当前桌面）+ 用户配置的 `protectedPackages`。
+     *
+     * 任务 90JK：桌面不写死，由 [defaultsProvider] 在每次冻结前现场解析；
+     * 换桌面后不需要改配置，这条名单会自动包含新桌面。
+     */
+    private suspend fun protectedPackages(): Set<String> =
+        mergeProtected(defaultsProvider(), protectedProvider())
 
     /** 按输入顺序把逐包结果排好；缺结果说明实现有 bug，也按失败显示，绝不静默。 */
     private fun ordered(
@@ -363,8 +372,11 @@ class FreezeArbiter(
                 instance ?: FreezeArbiter(
                     packages = PackageRepo(context.applicationContext),
                     protectedProvider = {
-                        val configured = SettingsStore.get(context).settings.value.protectedPackages
-                        (configured + DEFAULT_PROTECTED).distinct()
+                        SettingsStore.get(context).settings.value.protectedPackages
+                    },
+                    // 每次仲裁前现解析「当前默认桌面」，换桌面后保护名单自动跟着变
+                    defaultsProvider = {
+                        currentProtectedPackages(context)
                     }
                 ).also { instance = it }
             }

@@ -1,7 +1,8 @@
 package com.mmmikuuu.desklink.ui
 
-import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
+import com.mmmikuuu.desklink.data.LauncherProbe
 import com.mmmikuuu.desklink.data.PACKAGE_SELF
+import com.mmmikuuu.desklink.data.buildDefaultProtected
 import java.text.Collator
 import java.util.Locale
 
@@ -89,15 +90,23 @@ internal fun sortApps(apps: List<SelectableApp>): List<SelectableApp> {
 }
 
 /**
- * 保护名单的展示行（桌面 / 系统 UI / 本 App）。
+ * 保护名单的展示行（本 App / 系统 UI / **当前默认桌面**）。
  *
  * 这三项是系统应用，本来就被 [isSelectableApp] 挡在可选列表之外；
  * 这里单独列出来是给用户一个明确交代 —— 「它们不可选」比「列表里找不到」更让人放心。
  *
+ * 任务 90JK：第三项不再写死旧桌面包名，改为运行时探测到的当前默认桌面
+ * （调用方在 IO 上探测好之后传进来；不传则用探测缓存，缓存没有就回退并写中文日志）。
+ *
  * @param labelOf 取应用名；查不到返回 null 时用包名兜底
+ * @param launcherPackage 当前默认桌面包名；由调用方在 IO 线程解析后传入
  */
-internal fun protectedAppRows(labelOf: (String) -> String?): List<ProtectedApp> =
-    DEFAULT_PROTECTED.map { pkg -> ProtectedApp(pkg = pkg, label = labelOf(pkg) ?: pkg) }
+internal fun protectedAppRows(
+    labelOf: (String) -> String?,
+    launcherPackage: String = LauncherProbe.cachedOrFallback()
+): List<ProtectedApp> =
+    buildDefaultProtected(launcherPackage)
+        .map { pkg -> ProtectedApp(pkg = pkg, label = labelOf(pkg) ?: pkg) }
 
 /**
  * 勾选/取消勾选一个应用之后的「前台集合」。

@@ -1,7 +1,8 @@
 package com.mmmikuuu.desklink.ui
 
-import com.mmmikuuu.desklink.data.DEFAULT_PROTECTED
 import com.mmmikuuu.desklink.data.PACKAGE_SELF
+import com.mmmikuuu.desklink.data.PACKAGE_SYSTEM_UI
+import com.mmmikuuu.desklink.data.buildDefaultProtected
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -98,15 +99,40 @@ class AppListLogicTest {
         assertEquals(listOf("a", "b"), deduped.second)
     }
 
-    /** 保护名单固定是桌面 / 系统 UI / 本 App 三项，且只用于「灰色不可选」展示。 */
+    /**
+     * 保护名单固定是「本 App / 系统 UI / **当前默认桌面**」三项，且只用于「灰色不可选」展示。
+     *
+     * 任务 90JK：第三项不再写死，由调用方把运行时探测到的桌面包名传进来（这里用假值模拟）。
+     */
     @Test
-    fun protectedRowsComeFromDefaultProtected() {
-        val rows = protectedAppRows { pkg -> if (pkg == PACKAGE_SELF) "MMMIKUUU" else null }
-        assertEquals(DEFAULT_PROTECTED.size, rows.size)
-        assertEquals(DEFAULT_PROTECTED, rows.map { it.pkg })
+    fun protectedRowsComeFromCurrentLauncher() {
+        val launcher = "com.example.thirdparty.launcher"
+        val rows = protectedAppRows(
+            labelOf = { pkg -> if (pkg == PACKAGE_SELF) "MMMIKUUU" else null },
+            launcherPackage = launcher
+        )
+        val expected = buildDefaultProtected(launcher)
+        assertEquals(3, rows.size)
+        assertEquals(expected, rows.map { it.pkg })
+        assertTrue("保护名单必须包含当前默认桌面", rows.any { it.pkg == launcher })
         assertTrue(rows.any { it.label == "MMMIKUUU" })
         // 查不到应用名就用包名兜底（这里让系统 UI 返回 null）
         assertEquals("com.android.systemui", rows.first { it.pkg == "com.android.systemui" }.label)
+    }
+
+    /** 任务 90JK：换桌面后，保护名单里显示的就应该是新桌面。 */
+    @Test
+    fun protectedRowsFollowLauncherChange() {
+        val before = protectedAppRows({ null }, "com.miui.home").map { it.pkg }
+        val after = protectedAppRows({ null }, "com.alternate.launcher").map { it.pkg }
+
+        assertTrue("换桌面前的名单含旧桌面", before.contains("com.miui.home"))
+        assertTrue("换桌面后的名单含新桌面", after.contains("com.alternate.launcher"))
+        assertFalse("换桌面后不再保护旧桌面", after.contains("com.miui.home"))
+        assertTrue(before != after)
+        // 基础两项在任何情况下都在
+        assertTrue(after.contains(PACKAGE_SELF))
+        assertTrue(after.contains(PACKAGE_SYSTEM_UI))
     }
 
     /** 排序不能丢条目、不能抛异常。 */
