@@ -34,11 +34,15 @@ html[data-theme="dark"]{
   --danger:#FB7185;        /* danger */
   --line:#2A3241;          /* line 描边 */
   --lineStrong:#4B586D;    /* lineStrong 强描边 */
-  /* 舞台网格与扫描线（深色） */
+  /* 舞台网格与扫描线（深色）
+     口径同 00-视觉样片：1px 细线、32px 间距；这里的 px 指「屏幕上看到的 px」，
+     所以用 --s（当前缩放）除掉，缩到 33% 时线仍然是 1 个屏幕像素、间距仍是 32 个屏幕像素。 */
   --stage-grid-color:#1B2230;                       /* 极暗线色，几乎只是底纹 */
-  --stage-grid-size:32px 32px;
-  --stage-grid:linear-gradient(var(--stage-grid-color) 1px, transparent 1px),
-               linear-gradient(90deg, var(--stage-grid-color) 1px, transparent 1px);
+  --s:1;                                            /* 当前缩放，由 JS 写进 #stage */
+  --hair:calc(1px / var(--s));
+  --stage-grid-size:calc(32px / var(--s)) calc(32px / var(--s));
+  --stage-grid:linear-gradient(var(--stage-grid-color) var(--hair), transparent 0),
+               linear-gradient(90deg, var(--stage-grid-color) var(--hair), transparent 0);
   --scanline:rgba(11, 11, 16, .2);                  /* 取自 page，只调透明度 */
   /* 玻璃面板：取自 surface，只调透明度（DESIGN.md §七.2 禁止真模糊） */
   --glass:rgba(17, 19, 27, .58);
@@ -62,10 +66,10 @@ html[data-theme="light"]{
   --lineStrong:#8A97A9;
   /* 浅色主题的网格线色按要求为 #C2CFDE */
   --stage-grid-color:#C2CFDE;
-  --stage-grid-size:32px 32px;
-  --stage-grid:linear-gradient(var(--stage-grid-color) 1px, transparent 1px),
-               linear-gradient(90deg, var(--stage-grid-color) 1px, transparent 1px);
-  --scanline:rgba(17, 24, 39, .045);
+  --stage-grid-size:calc(32px / var(--s)) calc(32px / var(--s));
+  --stage-grid:linear-gradient(var(--stage-grid-color) var(--hair), transparent 0),
+               linear-gradient(90deg, var(--stage-grid-color) var(--hair), transparent 0);
+  --scanline:rgba(17, 24, 39, .07);
   --glass:rgba(248, 250, 253, .62);
   --glass-line:rgba(200, 209, 222, .95);
   --fold:rgba(17, 24, 39, .06);
@@ -210,7 +214,7 @@ main{
 }
 
 /* 舞台外框（等比缩放由 JS 写 scale） */
-.stagewrap{min-width:0;display:flex;flex-direction:column;gap:8px}
+.stagewrap{min-width:0;display:flex;flex-direction:column;justify-content:center;gap:8px}
 .stagebox{
   position:relative;
   margin:0 auto;
@@ -265,7 +269,10 @@ main{
 .screen.gridy::after{
   content:"";position:absolute;inset:0;z-index:60;
   pointer-events:none;
-  background:repeating-linear-gradient(0deg, transparent 0 3px, var(--scanline) 3px 4px);
+  /* 3 个屏幕像素透明 + 1 个屏幕像素的线，与 00-视觉样片 的 repeating-linear-gradient 同构 */
+  background:repeating-linear-gradient(0deg,
+    transparent 0 calc(3px / var(--s)),
+    var(--scanline) calc(3px / var(--s)) calc(4px / var(--s)));
 }
 
 /* 模块：默认绝对定位，坐标由下方每张画面分别给 */
@@ -347,13 +354,13 @@ main{
 /* ---------- A：网格 HUD（无卡片）---------- */
 .s-a .m-time{left:665px;top:369px;width:1870px;height:662px}
 .s-a .digits{font-size:600px}   /* 会被 fitDigits 覆盖，这里只是首帧 */
-.s-a .hud-rule{position:absolute;left:160px;width:2880px;height:1px;background:var(--line)}
+.s-a .hud-rule{position:absolute;left:160px;width:2880px;height:var(--hair);background:var(--line)}
 .s-a .hud-rule.top{top:344px}
 .s-a .hud-rule.bot{top:1056px}
-.s-a .hud-tick{position:absolute;width:1px;height:12px;background:var(--line)}
+.s-a .hud-tick{position:absolute;width:var(--hair);height:12px;background:var(--line)}
 .s-a .hud-tick.t{top:344px}
 .s-a .hud-tick.b{top:1044px}
-.s-a .corner{position:absolute;width:72px;height:72px;border:1px solid var(--lineStrong);opacity:.55}
+.s-a .corner{position:absolute;width:72px;height:72px;border:var(--hair) solid var(--lineStrong);opacity:.55}
 .s-a .corner.tl{left:160px;top:160px;border-right:0;border-bottom:0}
 .s-a .corner.tr{right:160px;top:160px;border-left:0;border-bottom:0}
 .s-a .corner.bl{left:160px;bottom:160px;border-right:0;border-top:0}
@@ -851,6 +858,8 @@ table.coords tr.diff td{color:var(--accent)}
     stageinner.style.width = Math.round(3200 * s) + "px";
     stageinner.style.height = Math.round(1440 * s) + "px";
     stage.style.transform = "scale(" + s + ")";
+    /* 网格 / 扫描线 / 基准线按屏幕像素画，缩放变了要同步 */
+    stage.style.setProperty("--s", s);
     zoomout.textContent = Math.round(s * 100) + "%" + (zoom > 1 ? "（" + zoom + "× 局部，可拖动查看）" : "");
     paintBoxes();
     paintThumbs();
