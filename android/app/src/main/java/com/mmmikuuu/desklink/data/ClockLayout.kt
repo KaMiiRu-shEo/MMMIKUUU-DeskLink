@@ -4,10 +4,16 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /*
- * 表盘模块协议（任务 90JL2）。
+ * 表盘模块协议（任务 90JL2 定 v1；任务 90JL2A 升级到 v2）。
  *
  * 这个文件只放**纯数据与常量**：不碰 Compose、不碰 Context、不做磁盘 IO。
  * 渲染（怎么把模块画出来）是 90JL3 的事；拖动 / 缩放 / 显隐是 90JL4 的事。
+ *
+ * v2 相对 v1 只加了两样东西，**没有改任何既有字段的含义或默认值**：
+ * 1. [ClockModule.style]：模块的「样式变体」短码（T1 / D2 …），空串 = 该类型的默认变体；
+ * 2. [ClockVariant] / [ClockPresets]：变体注册表与排版预设（剧本），见本文件末尾。
+ * 之所以把变体表放在数据层而不是界面层：协议文档（docs/设计/04-模块变体清单.md）
+ * 与代码必须是同一份真相，否则渲染端会各写一套。
  *
  * 三条坐标约定（细节见 docs/设计/03-表盘模块协议.md）：
  * 1. 坐标一律是**归一化坐标**（0.0–1.0），不是 dp、不是像素；
@@ -72,7 +78,8 @@ enum class ClockModuleKind {
 /**
  * 一个表盘模块的摆放与尺寸。
  *
- * 九个字段是协议的全部，不许随手加字段（新增字段必须先改协议文档）：
+ * 十个字段是协议的全部（v1 的九个 + v2 新增的 [style]），不许随手加字段
+ * （新增字段必须先改协议文档）：
  *
  * | 字段 | 含义 |
  * |---|---|
@@ -85,6 +92,7 @@ enum class ClockModuleKind {
  * | [h] | 高，0.0–1.0 |
  * | [scale] | 字号缩放系数（只乘字号，不拉伸字形）；1.0 = 协议里的默认字号档 |
  * | [z] | 层级，数值越大越靠上 |
+ * | [style] | 样式变体短码（v2 新增）；**空串 = 该类型的默认变体**，老数据读出来就是空串 |
  *
  * 所有字段都有默认值：这样旧版本 JSON 缺字段、或手工只写了一半的模块，
  * 也能反序列化成功，不会因为少一个键让整份配置回退成默认值。
@@ -99,7 +107,15 @@ data class ClockModule(
     val w: Float = 0.2f,
     val h: Float = 0.1f,
     val scale: Float = 1f,
-    val z: Int = 10
+    val z: Int = 10,
+    /**
+     * 样式变体短码（协议 v2）：T1 / S1 / D1 / C1 / P1 / B1 …
+     *
+     * **空串 = 该类型（[kind]）的默认变体**，所以 v1 的老 JSON（没有这个键）读出来是空串，
+     * 渲染结果与升级前完全一致。未知变体不写回磁盘、也不会崩：
+     * 取值一律走 [ClockVariants.resolve]，它会回落到默认变体。
+     */
+    val style: String = ""
 ) {
 
     /**
@@ -110,7 +126,9 @@ data class ClockModule(
      *    保证 `x + w ≤ 1`、`y + h ≤ 1`，模块不会有一半跑到屏幕外；
      * 2. scale 钳进 [SCALE_MIN]–[SCALE_MAX]：0 会把字画没，太大则一屏只看见几个字；
      * 3. z 钳进 [Z_MIN]–[Z_MAX]；
-     * 4. id 为空时回填类型 id —— 手工写 `{"kind":"brand"}` 也能得到一个可用的模块。
+     * 4. id 为空时回填类型 id —— 手工写只有 kind 的 JSON 也能得到一个可用的模块；
+     * 5. style 只去首尾空白（不认识的变体留原样，由 [ClockVariants.resolve] 兜底），
+     *    保证归一化幂等、且不会把用户的写法悄悄改成别的样子。
      *
      * 注意：这里只做「格式合法」的钳制（最小 [MIN_SIZE]），
      * 每种模块各自的**可用最小尺寸**（例如 status 的点只有 0.0096 宽）写在协议文档里，
@@ -126,9 +144,22 @@ data class ClockModule(
             w = safeW,
             h = safeH,
             scale = scale.coerceIn(SCALE_MIN, SCALE_MAX),
-            z = z.coerceIn(Z_MIN, Z_MAX)
+            z = z.coerceIn(Z_MIN, Z_MAX),
+            style = style.trim()
         )
     }
+
+    /**
+     * 取这个模块**实际生效**的变体（协议 v2）。
+     *
+     * 空白 style、拼错的 style、不存在的 style 一律回落到 [kind] 的默认变体，
+     * 所以渲染端**不需要**自己写判断，也永远不会因为一个脏字符串画不出来。
+     * 三种等价写法都认：`T1`、`time:T1`、`time/T1`（英文大小写不敏感）。
+     */
+    fun variant(): ClockVariant = ClockVariants.resolve(kind, style)
+
+    /** 当前框尺寸下这个模块的可读性（[ClockReadability]），供渲染端决定要不要降级。 */
+    fun readability(): ClockReadability = ClockVariants.readability(variant(), w, h)
 
     companion object {
         /** 宽 / 高的格式下限：小于这个值就等于画不出来，但仍要保留一个可点中的框。 */
@@ -302,3 +333,612 @@ val DEFAULT_CLOCK_LAYOUT: ClockLayout = ClockLayout(
  */
 fun resolveClockLayout(stored: ClockLayout?): ClockLayout =
     (stored ?: DEFAULT_CLOCK_LAYOUT).normalized()
+
+/* ============================================================================
+ * 协议 v2：样式变体注册表 + 排版预设（任务 90JL2A）
+ *
+ * 变体 id 全部从 `docs/设计/02-时钟样片.html` 抄，**不自己发明**：
+ * time 用 T1–T8、seconds 用 S1–S5、date 用 D1–D5、status 用 C1–C5、
+ * perf 用 P1–P5、brand 用 B1–B5。本文件只收使用者已选定的那些（见
+ * `docs/设计/04-模块变体清单.md`），没选的不进表 —— 渲染端不该为没人要的样式付成本。
+ * ========================================================================== */
+
+/**
+ * 一个模块在当前框尺寸下的可读性档位（协议 v2 §自由度规则）。
+ *
+ * 只有三档，够用且好判断：
+ * - [FULL]：达到变体推荐的最小尺寸，按完整形态画；
+ * - [COMPACT]：低于推荐尺寸但仍在**可读性下限**之上，可以画（渲染端可自行收紧间距）；
+ * - [HIDDEN]：跌破可读性下限，此时**不许硬画**：要么换更简的兜底变体（[ClockVariants.effective]），
+ *   要么干脆不显示内容。
+ */
+enum class ClockReadability {
+
+    /** 完整形态：达到推荐最小尺寸。 */
+    FULL,
+
+    /** 简化形态：偏小但仍可读（渲染端可收紧留白，但字不许再缩）。 */
+    COMPACT,
+
+    /** 跌破可读性下限：不许硬画，走兜底或隐藏。 */
+    HIDDEN
+}
+
+/**
+ * 一个**样式变体**的登记项（协议 v2）。
+ *
+ * 字段口径与 `docs/设计/04-模块变体清单.md` 一一对应，改任何数字都要同步改文档与单测。
+ *
+ * @property kind 属于哪个模块类型
+ * @property style 样式短码（`T1` / `S1` …），与 JSON 里 [ClockModule.style] 同一个写法
+ * @property name 中文名（给编辑器与文档用，不参与渲染）
+ * @property minW 推荐最小宽（归一化，相对可用区域宽）
+ * @property minH 推荐最小高（归一化）
+ * @property floorW **可读性下限**宽：低于它就属于 [ClockReadability.HIDDEN]
+ * @property floorH 可读性下限高
+ * @property font 字号口径（一句话写清用哪个令牌 / 是否自绘缩放）
+ * @property fallbackStyle 跌到下限时换成的更简变体短码；空串 = 没有更简的，直接不显示
+ */
+data class ClockVariant(
+    val kind: ClockModuleKind,
+    val style: String,
+    val name: String,
+    val minW: Float,
+    val minH: Float,
+    val floorW: Float,
+    val floorH: Float,
+    val font: String,
+    val fallbackStyle: String = ""
+) {
+
+    /** 完整的变体 id，形如 `time:T1`（文档、日志、导出一律用这个写法）。 */
+    val id: String
+        get() = "${kind.id}:$style"
+
+    /** 有没有「更简的兜底变体」。 */
+    val hasFallback: Boolean
+        get() = fallbackStyle.isNotBlank()
+}
+
+/**
+ * 变体注册表（协议 v2 的唯一真相）。
+ *
+ * **取值只许走这里**：渲染 / 编辑器 / 测试都调 [resolve]，不要自己 switch kind 硬编码样式名，
+ * 否则加一个变体要改四五个地方。
+ *
+ * 每个 kind 的**第一个登记项就是默认变体**（顺序即约定，单测会校验），
+ * 所以老数据 `style = ""` 落到的一定是「与升级前外观等价」的那个。
+ */
+object ClockVariants {
+
+    // ---- time：使用者选定的 4 种排版（T1 默认 / T2 读数板 / T5 竖排时刻表 / T6 日刻度）----
+
+    /** T1 翻页卡：现状形态，两块卡拼 HH:mm。 */
+    val TIME_T1 = ClockVariant(
+        kind = ClockModuleKind.TIME,
+        style = "T1",
+        name = "翻页卡",
+        minW = 0.30f,
+        minH = 0.20f,
+        floorW = 0.14f,
+        floorH = 0.10f,
+        font = "自绘缩放：先按 100sp 参考字号排版，再把行框等比缩到卡内目标框；不走 Tokens.Font 档",
+        fallbackStyle = ""
+    )
+
+    /** T2 读数板：上下通栏细线 + 方点冒号 + 右侧秒数。 */
+    val TIME_T2 = ClockVariant(
+        kind = ClockModuleKind.TIME,
+        style = "T2",
+        name = "读数板",
+        minW = 0.36f,
+        minH = 0.22f,
+        floorW = 0.24f,
+        floorH = 0.14f,
+        font = "自绘缩放（同 T1 口径）；「时 / 分 / 秒」小注 Font.caption 12sp × scale",
+        fallbackStyle = "T1"
+    )
+
+    /** T5 竖排时刻表：时 / 分各一列，竖构图用。 */
+    val TIME_T5 = ClockVariant(
+        kind = ClockModuleKind.TIME,
+        style = "T5",
+        name = "竖排时刻表",
+        minW = 0.18f,
+        minH = 0.40f,
+        floorW = 0.12f,
+        floorH = 0.26f,
+        font = "自绘缩放（按列宽算目标框）；列头「时 / 分」Font.caption 12sp × scale",
+        fallbackStyle = "T1"
+    )
+
+    /** T6 日刻度：数字 + 48 格刻度尺 + 指针。 */
+    val TIME_T6 = ClockVariant(
+        kind = ClockModuleKind.TIME,
+        style = "T6",
+        name = "日刻度",
+        minW = 0.34f,
+        minH = 0.24f,
+        floorW = 0.22f,
+        floorH = 0.16f,
+        font = "自绘缩放（同 T1 口径）；刻度标签 Font.caption 12sp × scale",
+        fallbackStyle = "T1"
+    )
+
+    // ---- seconds：只收 S1（现状的顶线；其它 4 种未被选定）----
+
+    /** S1 顶线：现状形态，贴框顶向两侧生长。 */
+    val SECONDS_S1 = ClockVariant(
+        kind = ClockModuleKind.SECONDS,
+        style = "S1",
+        name = "顶线",
+        minW = 0.10f,
+        minH = 0.02f,
+        floorW = 0.06f,
+        floorH = 0.02f,
+        font = "无字号：线高固定 3dp × scale，长度只由 w 决定",
+        fallbackStyle = ""
+    )
+
+    // ---- date：D1（默认单行）/ D2（竖排，竖构图剧本用）----
+
+    /** D1 单行小字：现状形态。 */
+    val DATE_D1 = ClockVariant(
+        kind = ClockModuleKind.DATE,
+        style = "D1",
+        name = "单行小字",
+        minW = 0.20f,
+        minH = 0.04f,
+        floorW = 0.12f,
+        floorH = 0.03f,
+        font = "Font.bodyLarge 16sp × scale（不是 clockMedium 40sp）",
+        fallbackStyle = ""
+    )
+
+    /** D2 竖排：年 / 月 / 日 / 星期各一行。 */
+    val DATE_D2 = ClockVariant(
+        kind = ClockModuleKind.DATE,
+        style = "D2",
+        name = "竖排",
+        minW = 0.08f,
+        minH = 0.14f,
+        floorW = 0.05f,
+        floorH = 0.09f,
+        font = "Font.bodyLarge 16sp × scale，四行、行距 lineHeightNormal",
+        fallbackStyle = "D1"
+    )
+
+    // ---- status：C1（默认圆点）/ C5（胶囊徽标）----
+
+    /** C1 圆点：现状形态，8dp 点。 */
+    val STATUS_C1 = ClockVariant(
+        kind = ClockModuleKind.STATUS,
+        style = "C1",
+        name = "圆点",
+        minW = 0.0096f,
+        minH = 0.0194f,
+        floorW = 0.005f,
+        floorH = 0.01f,
+        font = "无字号：点径 Tokens.Space.sm 8dp × scale；文字进 contentDescription",
+        fallbackStyle = ""
+    )
+
+    /** C5 胶囊徽标：点 + 在线态 + 电脑名，装在胶囊里。 */
+    val STATUS_C5 = ClockVariant(
+        kind = ClockModuleKind.STATUS,
+        style = "C5",
+        name = "胶囊徽标",
+        minW = 0.16f,
+        minH = 0.04f,
+        floorW = 0.10f,
+        floorH = 0.03f,
+        font = "Font.body 14sp × scale（胶囊内行高 1.2），状态点同 C1",
+        fallbackStyle = "C1"
+    )
+
+    // ---- perf：P1 单行 / P3 双环 / P4 横条 / P5 单表盘（P2 未被选定）----
+
+    /** P1 单行：所有指标连成一行，条目数不固定时最稳的兜底。 */
+    val PERF_P1 = ClockVariant(
+        kind = ClockModuleKind.PERF,
+        style = "P1",
+        name = "单行",
+        minW = 0.15f,
+        minH = 0.05f,
+        floorW = 0.10f,
+        floorH = 0.035f,
+        font = "Font.body 14sp × scale，等宽数字；单位小一号同档",
+        fallbackStyle = ""
+    )
+
+    /** P3 双环仪表：前 2 条作环，其余小列。 */
+    val PERF_P3 = ClockVariant(
+        kind = ClockModuleKind.PERF,
+        style = "P3",
+        name = "双环仪表",
+        minW = 0.30f,
+        minH = 0.14f,
+        floorW = 0.20f,
+        floorH = 0.10f,
+        font = "环内读数 Font.body 14sp × scale；标签 Font.caption 12sp × scale",
+        fallbackStyle = "P1"
+    )
+
+    /** P4 横向条：每条一行「标签 + 进度条 + 读数」。 */
+    val PERF_P4 = ClockVariant(
+        kind = ClockModuleKind.PERF,
+        style = "P4",
+        name = "横向条",
+        minW = 0.20f,
+        minH = 0.10f,
+        floorW = 0.14f,
+        floorH = 0.06f,
+        font = "Font.body 14sp × scale（标签同字号、弱色）；进度条高 = 字号 × 0.5",
+        fallbackStyle = "P1"
+    )
+
+    /** P5 单表盘：第 1 条当表盘，其余小列。 */
+    val PERF_P5 = ClockVariant(
+        kind = ClockModuleKind.PERF,
+        style = "P5",
+        name = "单表盘",
+        minW = 0.26f,
+        minH = 0.13f,
+        floorW = 0.18f,
+        floorH = 0.09f,
+        font = "表盘中心读数 Font.body 14sp × scale；小列标签 Font.caption 12sp × scale",
+        fallbackStyle = "P1"
+    )
+
+    // ---- brand：B1（默认角落小字）/ B3（竖排侧标）----
+
+    /** B1 角落小字：现状口径，低对比、50% 不透明度。 */
+    val BRAND_B1 = ClockVariant(
+        kind = ClockModuleKind.BRAND,
+        style = "B1",
+        name = "角落小字",
+        minW = 0.08f,
+        minH = 0.03f,
+        floorW = 0.06f,
+        floorH = 0.025f,
+        font = "Font.caption 12sp × scale，不透明度 50%",
+        fallbackStyle = ""
+    )
+
+    /** B3 竖排侧标：产品名与版本竖着排在侧边。 */
+    val BRAND_B3 = ClockVariant(
+        kind = ClockModuleKind.BRAND,
+        style = "B3",
+        name = "竖排侧标",
+        minW = 0.03f,
+        minH = 0.10f,
+        floorW = 0.025f,
+        floorH = 0.07f,
+        font = "Font.caption 12sp × scale，逐字竖排，不透明度 50%",
+        fallbackStyle = "B1"
+    )
+
+    /**
+     * 全部已登记的变体（顺序 = 文档顺序；每类的**第一个是默认变体**）。
+     *
+     * 只收使用者选定的：time 4 种、seconds 1 种、date 2 种、status 2 种、perf 4 种、brand 2 种，共 15 个。
+     */
+    val all: List<ClockVariant> = listOf(
+        TIME_T1, TIME_T2, TIME_T5, TIME_T6,
+        SECONDS_S1,
+        DATE_D1, DATE_D2,
+        STATUS_C1, STATUS_C5,
+        PERF_P1, PERF_P3, PERF_P4, PERF_P5,
+        BRAND_B1, BRAND_B3
+    )
+
+    /** 按 kind 取全部变体（第一个是默认变体）；一定有值，单测保证。 */
+    fun of(kind: ClockModuleKind): List<ClockVariant> = all.filter { it.kind == kind }
+
+    /** 某个 kind 的默认变体。 */
+    fun defaultOf(kind: ClockModuleKind): ClockVariant = of(kind).first()
+
+    /**
+     * 按「类型 + 任意写法的短码」查变体；查不到就返回 null（调用方用 [resolve] 兜底）。
+     *
+     * 认这三种写法（大小写不敏感、去首尾空白）：`T1`、`time:T1`、`time/T1`。
+     * 为什么这么宽容：手工改配置 / 老样片导出 JSON / 编辑器回写，三种来源的写法不一样，
+     * 全都在这里归一，就不会有哪种写法「看起来对但读不出来」。
+     */
+    fun find(kind: ClockModuleKind, rawStyle: String): ClockVariant? {
+        // 统一成「短码」再比：去掉可能的 "time:" / "time/" 前缀，再压成大写
+        val raw = rawStyle.trim()
+        val withoutPrefix = when {
+            raw.contains(':') -> raw.substringAfter(':')
+            raw.contains('/') -> raw.substringAfter('/')
+            else -> raw
+        }
+        val code = withoutPrefix.trim().uppercase()
+        if (code.isEmpty()) return null
+        return of(kind).firstOrNull { it.style.uppercase() == code }
+    }
+
+    /**
+     * 取「实际生效」的变体：查不到（空串 / 拼错 / 这版没有）一律回落该 kind 的默认变体。
+     *
+     * **这是协议 v2 的唯一入口**，保证未知 style 不会崩、也不会让模块凭空消失。
+     */
+    fun resolve(kind: ClockModuleKind, rawStyle: String): ClockVariant =
+        find(kind, rawStyle) ?: defaultOf(kind)
+
+    /** 判定一个变体在给定框尺寸下的可读性档位（归一化宽高，0–1）。 */
+    fun readability(variant: ClockVariant, w: Float, h: Float): ClockReadability = when {
+        w >= variant.minW && h >= variant.minH -> ClockReadability.FULL
+        w >= variant.floorW && h >= variant.floorH -> ClockReadability.COMPACT
+        else -> ClockReadability.HIDDEN
+    }
+
+    /**
+     * 跌到可读性下限时该画什么（协议 v2 §自由度规则的核心函数）。
+     *
+     * - 够大（FULL / COMPACT）→ 原样返回，**不许**因为「想省事」就提前降级；
+     * - 跌到 HIDDEN → 沿 [ClockVariant.fallbackStyle] 换成更简的变体；
+     * - 更简的也放不下，或根本没有更简的（例如圆点）→ 返回 null，表示**这段内容不显示**。
+     *
+     * 渲染端拿到 null 就画空（不是崩溃、也不是画一半）。递归最多 4 层，注册表里不存在环。
+     */
+    fun effective(variant: ClockVariant, w: Float, h: Float): ClockVariant? {
+        var current: ClockVariant? = variant
+        var guard = 0
+        while (current != null && guard < 4) {
+            if (readability(current, w, h) != ClockReadability.HIDDEN) return current
+            current = find(current.kind, current.fallbackStyle)
+            guard++
+        }
+        return null
+    }
+
+    /**
+     * 模块级快捷入口：按模块自己的 [ClockModule.kind] / [ClockModule.style] / 框尺寸，
+     * 返回「实际该画哪个变体」，null = 不显示内容。
+     */
+    fun effective(module: ClockModule): ClockVariant? =
+        effective(module.variant(), module.w, module.h)
+}
+
+/**
+ * 一套**排版预设**（剧本）：一份完整布局 + 一个名字。
+ *
+ * 设计要点（对应任务卡的「预设套用后仍可继续手动改」）：
+ * 1. 预设**只是常量**，套用 = 把 [layout] 写进配置（`store.save(settings.copy(clockLayout = preset.applied()))`）；
+ * 2. 套用之后它就是一份普通布局，拖动 / 缩放 / 换变体照常，不会被「预设」锁定；
+ * 3. 预设里写的是**显式短码**或空串（空串 = 默认变体），两种都能被 [ClockVariants.resolve] 读懂。
+ */
+data class ClockPreset(
+    val id: String,
+    val name: String,
+    val layout: ClockLayout
+) {
+
+    /**
+     * 套用后的布局（钳制过；方向沿用 [base]，默认沿用预设自己的）。
+     *
+     * 之所以保留 base 的方向：将来加竖屏时，「套用预设」不该把用户的横/竖选择改掉。
+     */
+    fun applied(base: ClockLayout = layout): ClockLayout = ClockLayout(
+        orientation = ClockLayout.normalizeOrientation(base.orientation),
+        modules = layout.modules
+    ).normalized()
+}
+
+/** 把任意布局包成一份预设（往返用；内部会先归一化，保证幂等）。 */
+fun ClockLayout.asPreset(id: String, name: String): ClockPreset =
+    ClockPreset(id = id, name = name, layout = normalized())
+
+/**
+ * 使用者选定的几套排版剧本（2026-11-28 依据 `docs/设计/08-时钟样片说明.md` §五 推荐）。
+ *
+ * 三套覆盖三种使用场景：床头一台钟 / 仪表读数 / 竖构图侧栏。
+ * 套用任何一套都不会改 `schemaVersion`，也不会碰其它设置字段。
+ */
+object ClockPresets {
+
+    /** 经典翻页：与 [DEFAULT_CLOCK_LAYOUT] **逐字段相同**，套用它 = 恢复现状外观。 */
+    const val ID_CLASSIC: String = "classic"
+
+    /** 仪表读数：T2 读数板当主视觉。 */
+    const val ID_INSTRUMENT: String = "instrument"
+
+    /** 竖构时刻表：T5 竖排 + D2 竖排日期 + C5 胶囊 + B3 竖排标识。 */
+    const val ID_VERTICAL: String = "vertical"
+
+    /** 经典翻页（默认剧本）：style 全部留空 = 各类型默认变体，外观与升级前一致。 */
+    val CLASSIC: ClockPreset = ClockPreset(
+        id = ID_CLASSIC,
+        name = "经典翻页",
+        layout = ClockLayout(
+            orientation = ClockLayout.ORIENTATION_LANDSCAPE,
+            modules = DEFAULT_CLOCK_MODULES
+        )
+    )
+
+    /** 仪表读数：时间用 T2 撑满，秒数并入 T2 右侧所以秒线隐藏，性能用 P4 横向条打开。 */
+    val INSTRUMENT: ClockPreset = ClockPreset(
+        id = ID_INSTRUMENT,
+        name = "仪表读数",
+        layout = ClockLayout(
+            orientation = ClockLayout.ORIENTATION_LANDSCAPE,
+            modules = listOf(
+                // 时间：T2 读数板，左右各留 8% 呼吸位
+                ClockModule(
+                    id = "time",
+                    kind = ClockModuleKind.TIME,
+                    visible = true,
+                    x = 0.08f,
+                    y = 0.16f,
+                    w = 0.84f,
+                    h = 0.60f,
+                    scale = 1f,
+                    z = 30,
+                    style = "T2"
+                ),
+                // 秒线：T2 右侧已有秒数，这里隐藏避免重复读数
+                ClockModule(
+                    id = "seconds",
+                    kind = ClockModuleKind.SECONDS,
+                    visible = false,
+                    x = 0f,
+                    y = 0f,
+                    w = 1f,
+                    h = 0.02f,
+                    scale = 1f,
+                    z = 40,
+                    style = "S1"
+                ),
+                // 日期：仍在秒线下方那一行
+                ClockModule(
+                    id = "date",
+                    kind = ClockModuleKind.DATE,
+                    visible = true,
+                    x = 0f,
+                    y = 0.0267f,
+                    w = 1f,
+                    h = 0.06f,
+                    scale = 1f,
+                    z = 35,
+                    style = "D1"
+                ),
+                // 状态：右上角圆点，与现状一致
+                ClockModule(
+                    id = "status",
+                    kind = ClockModuleKind.STATUS,
+                    visible = true,
+                    x = 0.9761f,
+                    y = 0.0292f,
+                    w = 0.0096f,
+                    h = 0.0194f,
+                    scale = 1f,
+                    z = 50,
+                    style = "C1"
+                ),
+                // 性能：左下角 P4 横向条，这套剧本里打开
+                ClockModule(
+                    id = "perf",
+                    kind = ClockModuleKind.PERF,
+                    visible = true,
+                    x = 0.0191f,
+                    y = 0.8708f,
+                    w = 0.30f,
+                    h = 0.10f,
+                    scale = 1f,
+                    z = 20,
+                    style = "P4"
+                ),
+                // 标识：右下角小字（这套剧本里打开，压住右下角空白）
+                ClockModule(
+                    id = "brand",
+                    kind = ClockModuleKind.BRAND,
+                    visible = true,
+                    x = 0.8609f,
+                    y = 0.9308f,
+                    w = 0.12f,
+                    h = 0.04f,
+                    scale = 1f,
+                    z = 10,
+                    style = "B1"
+                )
+            )
+        )
+    )
+
+    /** 竖构时刻表：窄高的时间列 + 右侧竖排日期 + 底部胶囊 + 右边缘竖排标识。 */
+    val VERTICAL: ClockPreset = ClockPreset(
+        id = ID_VERTICAL,
+        name = "竖构时刻表",
+        layout = ClockLayout(
+            orientation = ClockLayout.ORIENTATION_LANDSCAPE,
+            modules = listOf(
+                // 时间：T5 竖排两列，居中偏左，给右侧留信息位
+                ClockModule(
+                    id = "time",
+                    kind = ClockModuleKind.TIME,
+                    visible = true,
+                    x = 0.30f,
+                    y = 0.16f,
+                    w = 0.22f,
+                    h = 0.62f,
+                    scale = 1f,
+                    z = 30,
+                    style = "T5"
+                ),
+                // 秒线：竖构图里不用（T5 不带秒），隐藏
+                ClockModule(
+                    id = "seconds",
+                    kind = ClockModuleKind.SECONDS,
+                    visible = false,
+                    x = 0f,
+                    y = 0f,
+                    w = 1f,
+                    h = 0.02f,
+                    scale = 1f,
+                    z = 40,
+                    style = "S1"
+                ),
+                // 日期：D2 四行竖排，贴在时间列右侧
+                ClockModule(
+                    id = "date",
+                    kind = ClockModuleKind.DATE,
+                    visible = true,
+                    x = 0.60f,
+                    y = 0.22f,
+                    w = 0.12f,
+                    h = 0.24f,
+                    scale = 1f,
+                    z = 35,
+                    style = "D2"
+                ),
+                // 状态：C5 胶囊徽标，底部居中
+                ClockModule(
+                    id = "status",
+                    kind = ClockModuleKind.STATUS,
+                    visible = true,
+                    x = 0.34f,
+                    y = 0.86f,
+                    w = 0.26f,
+                    h = 0.05f,
+                    scale = 1f,
+                    z = 50,
+                    style = "C5"
+                ),
+                // 性能：竖构图不放性能
+                ClockModule(
+                    id = "perf",
+                    kind = ClockModuleKind.PERF,
+                    visible = false,
+                    x = 0.0191f,
+                    y = 0.8908f,
+                    w = 0.24f,
+                    h = 0.08f,
+                    scale = 1f,
+                    z = 20,
+                    style = "P1"
+                ),
+                // 标识：B3 竖排侧标贴右边缘
+                ClockModule(
+                    id = "brand",
+                    kind = ClockModuleKind.BRAND,
+                    visible = true,
+                    x = 0.94f,
+                    y = 0.42f,
+                    w = 0.05f,
+                    h = 0.16f,
+                    scale = 1f,
+                    z = 10,
+                    style = "B3"
+                )
+            )
+        )
+    )
+
+    /** 全部预设（第一套是「恢复现状」用的经典翻页）。 */
+    val all: List<ClockPreset> = listOf(CLASSIC, INSTRUMENT, VERTICAL)
+
+    /** 按 id 取预设；没有就返回 null（调用方自己决定要不要提示）。 */
+    fun byId(id: String): ClockPreset? = all.firstOrNull { it.id == id }
+}
+
