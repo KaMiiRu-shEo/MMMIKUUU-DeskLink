@@ -564,4 +564,8 @@
     <string name="clock_status_error">连接出错</string>
     <!-- 时钟页的无障碍标题：读屏进入本页时先说清「这是桌搭时钟」 -->
     <string name="clock_screen_label">桌搭时钟</string>
+    <!-- 任务 90JL3：brand 模块的角落标识文案。使用者 2026-11-28 拍板「产品名 + 版本号」，
+         版本号由 BuildConfig.VERSION_NAME 传入（形如 MMMIKUUU v0.13.0）。
+         不写死版本号，是因为这个模块的意义就是「一眼看出装的是哪一版」。 -->
+    <string name="clock_brand_text">MMMIKUUU v%1$s</string>
 </resources>

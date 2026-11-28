@@ -86,7 +86,13 @@ class ClockActivity : ComponentActivity() {
             }
             val settings by store.settings.collectAsState()
             DeskLinkTheme(mode = DEFAULT_THEME_MODE) {
-                ClockScreen(reduceMotion = settings.appearance.reduceMotion)
+                // 2026-11-28（任务 90JL3）：时钟页由 ClockLayout 驱动。
+                // 这里只负责把「配置里存的布局」递进去，null = 默认布局（老配置走这条）；
+                // 越界坐标的钳制在 ClockLayoutMath.layoutFor 里做，本页不判断合法性。
+                ClockScreen(
+                    reduceMotion = settings.appearance.reduceMotion,
+                    layout = settings.clockLayout
+                )
             }
         }
 
