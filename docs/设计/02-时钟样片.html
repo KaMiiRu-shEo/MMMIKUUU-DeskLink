@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MMMIKUUU · 时钟页视觉样片 · 30 变体 + 自定义排版</title>
+<title>MMMIKUUU · 时钟页视觉样片 · 36 变体 + 自定义排版</title>
 <!--
   90JL1 · 时钟页视觉样片（第三版：变体库 + 自定义工作台）
   单文件、零外部资源：没有 CDN、没有网络字体、没有图片、没有图标库。
@@ -201,6 +201,8 @@ html.show-boxes .mod::before{
   transition:color 120ms linear,border-color 120ms linear;
 }
 .tool:hover{border-color:var(--accent);color:var(--ink)}
+.tool:disabled{opacity:.4;cursor:not-allowed}
+.tool:disabled:hover{border-color:var(--line);color:var(--ink2)}
 .tool.primary{border-color:var(--accent);color:var(--accent)}
 .tool .led{width:8px;height:8px;border-radius:50%;background:var(--lineStrong)}
 .tool[aria-pressed="true"]{border-color:var(--accent);color:var(--ink)}
@@ -373,6 +375,28 @@ table.ct tr.is-sel td{color:var(--accent)}
 .v.t5 .fit{color:transparent;-webkit-text-stroke:.014em var(--ink);letter-spacing:-.04em}
 @supports not ((-webkit-text-stroke:1px black)){.v.t5 .fit{color:var(--ink)}}
 
+/* —— time / T6 竖排双列（个位十位上下叠） —— */
+.v.t6{align-items:stretch;gap:5%}
+.t6 .col{flex:1 1 0;display:flex;flex-direction:column;min-height:0}
+.t6 .fitbox{flex:1 1 0;width:100%;min-height:0}
+/* —— time / T7 四宫格（四个数字各占一格） —— */
+.v.t7{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1px;padding:1px;
+  background:var(--line);border:1px solid var(--line)}
+.t7 .fitbox{background:var(--page);width:100%;height:100%}
+/* —— time / T8 上下两行（21 在上、47 在下） —— */
+.v.t8{flex-direction:column;gap:2%;align-items:stretch}
+.t8 .row{flex:1 1 0;display:flex;min-height:0}
+.t8 .fitbox{width:100%;height:100%}
+/* —— time / T9 出血大字（数字故意超出模块框，由屏幕边缘裁） —— */
+.v.t9 .fitbox{width:142%;height:142%;flex:0 0 auto}
+/* —— time / T10 时间 + 日期同排 —— */
+.v.t10{gap:5%;justify-content:space-between}
+.t10 .fitbox{flex:2 1 0;height:100%}
+.t10 .dt{flex:0 1 auto;color:var(--ink3);font-family:var(--mono);
+  font-size:calc(var(--df,40px)*.12);line-height:1.6;text-align:right;white-space:nowrap}
+/* —— time / T11 竖排旋转（整串数字转 90°） —— */
+.v.t11 .fitbox{width:100%;height:100%}
+
 /* —— seconds / S1 顶线 —— */
 .v.s1{align-items:flex-start}
 .s1 .trk{position:absolute;left:0;top:0;width:100%;height:3px;background:var(--line);opacity:.55}
@@ -492,6 +516,10 @@ table.ct tr.is-sel td{color:var(--accent)}
 .p3 .ring span{position:relative;font-family:var(--mono);font-size:.85em;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
 .p3 .ring span em{font-style:normal;font-size:.5em;color:var(--ink3)}
 .p3 .gauge>em{font-style:normal;font-family:var(--mono);font-size:.4em;letter-spacing:.22em;color:var(--ink3)}
+.p3 .minis,.p5 .minis{display:flex;flex-direction:column;gap:.55em;margin-left:.5em}
+.mini{display:flex;flex-direction:column;gap:.1em}
+.mini b{font-family:var(--mono);font-size:1.15em;line-height:1;font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
+.mini em{font-style:normal;font-family:var(--mono);font-size:.38em;letter-spacing:.18em;color:var(--ink3)}
 .p3 .temp{display:flex;flex-direction:column;align-items:center;gap:.2em;margin-left:.5em}
 .p3 .temp b{font-family:var(--mono);font-size:2.3em;line-height:1;font-weight:500;color:var(--warning);font-variant-numeric:tabular-nums}
 .p3 .temp b em{font-style:normal;font-size:.32em;color:var(--ink3)}
@@ -504,7 +532,7 @@ table.ct tr.is-sel td{color:var(--accent)}
 .p4 .track b{position:absolute;left:0;top:0;bottom:0;background:var(--accent)}
 .p4 .row i{font-style:normal;width:3em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
 /* —— perf / P5 单表盘（带指针） —— */
-.v.p5{flex-direction:column;gap:.4em}
+.v.p5{flex-direction:row;gap:1em;align-items:center}
 .p5 .dial{
   position:relative;width:4.2em;height:4.2em;border-radius:50%;
   background:conic-gradient(from -90deg, var(--accent) calc(var(--p,0) * 1%), var(--line) 0);
@@ -539,6 +567,24 @@ table.ct tr.is-sel td{color:var(--accent)}
 .b5 em{font-style:normal;font-size:.85em}
 
 /* ============================================================
+   四之二、性能指标编辑器
+   ============================================================ */
+.perf-editor{margin-top:16px;border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden}
+.pe-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--page)}
+.pe-head b{font-size:13px;font-weight:600}
+.pe-head span{font-family:var(--mono);font-size:11px;color:var(--ink3)}
+.pe-head .tool{margin-left:auto;height:26px}
+.pe-rows{display:flex;flex-direction:column}
+.pe-row{display:grid;grid-template-columns:1.4fr .8fr .6fr .9fr auto;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line)}
+.pe-in{height:28px;padding:0 8px;border:1px solid var(--line);border-radius:4px;background:var(--page);color:var(--ink);font-family:var(--mono);font-size:12px;min-width:0}
+.pe-in:focus{outline:none;border-color:var(--accent)}
+.pe-del{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:4px;padding:4px 8px}
+.pe-del:hover{border-color:var(--danger);color:var(--danger)}
+.pe-del:disabled{opacity:.4;cursor:not-allowed}
+.pe-note{margin:0;padding:8px 14px;font-size:11px;line-height:1.75;color:var(--ink3)}
+@media (max-width:640px){.pe-row{grid-template-columns:1fr 1fr}}
+
+/* ============================================================
    五、开关状态：数据缺失
    ============================================================ */
 .only-offline{display:none}
@@ -569,7 +615,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     <span class="bar-mark">MMMIKUUU</span>
     <span class="bar-slash">/</span>
     <span class="bar-title">时钟页视觉样片</span>
-    <span class="bar-sub">90JL1 · 30 变体 · 自定义排版</span>
+    <span class="bar-sub">90JL1 · 36 变体 · 自定义排版</span>
   </div>
   <div class="bar-actions">
     <button class="switch" id="btn-boxes" aria-pressed="false">
@@ -590,8 +636,8 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   <!-- ======================= 一、变体库 ======================= -->
   <section class="sec" id="sec-matrix">
     <div class="sec-head">
-      <h2><b>1</b>变体库 · 30 格</h2>
-      <p>6 个模块 × 5 种样式。同一时间 <code>21:47</code>、同一份数据（CPU 37% / 62° / GPU 12%、在线 · <PC_NAME>），每格标 <code>id/变体</code>。</p>
+      <h2><b>1</b>变体库 · 36 格</h2>
+      <p>time 11 种排版 + 其余 5 个模块各 5 种样式。同一时间 <code>21:47</code>、同一份数据（性能读下面「性能指标」里的自定义内容），每格标 <code>id/变体</code>。</p>
     </div>
     <div class="legend">
       <span class="chip">网格 <b>1px / 32px</b> + 扫描线</span>
@@ -628,6 +674,16 @@ html.nodata .s5 .rail b{background:var(--ink3)}
         </div>
       </div>
       <div class="pickers" id="pickers"></div>
+    </div>
+
+    <div class="perf-editor">
+      <div class="pe-head">
+        <b>性能指标</b>
+        <span>内容可自定义 · 最多 6 条 · P1–P5 共用这份数据</span>
+        <button class="tool" id="btn-perf-add">+ 添加一条</button>
+      </div>
+      <div class="pe-rows" id="perfRows"></div>
+      <p class="pe-note">「百分比」只决定环 / 进度条的长度，不参与显示；数值和单位分开填（例如 37 / %），换成温度就填 62 / °C。</p>
     </div>
 
     <div class="coords">
@@ -724,6 +780,47 @@ html.nodata .s5 .rail b{background:var(--ink3)}
           return '<div class="v t5"><div class="fitbox">'
             + '<span class="fit" data-text="21:47" data-rw=".96" data-rh=".92">21:47</span>'
             + '</div></div>';
+        } },
+      { v:"T6", name:"竖排双列", cellFs:28, html:function(){
+          return '<div class="v t6">'
+            + '<div class="col">'
+            +   '<div class="fitbox"><span class="fit" data-text="2" data-rw=".8" data-rh=".84">2</span></div>'
+            +   '<div class="fitbox"><span class="fit" data-text="1" data-rw=".8" data-rh=".84">1</span></div>'
+            + '</div>'
+            + '<div class="col">'
+            +   '<div class="fitbox"><span class="fit" data-text="4" data-rw=".8" data-rh=".84">4</span></div>'
+            +   '<div class="fitbox"><span class="fit" data-text="7" data-rw=".8" data-rh=".84">7</span></div>'
+            + '</div>'
+            + '</div>';
+        } },
+      { v:"T7", name:"四宫格", cellFs:28, html:function(){
+          var d = ["2","1","4","7"], out = "", i;
+          for (i = 0; i < 4; i++){
+            out += '<div class="fitbox"><span class="fit" data-text="' + d[i] + '" data-rw=".8" data-rh=".78">' + d[i] + '</span></div>';
+          }
+          return '<div class="v t7">' + out + '</div>';
+        } },
+      { v:"T8", name:"上下两行", cellFs:28, html:function(){
+          return '<div class="v t8">'
+            + '<div class="row"><div class="fitbox"><span class="fit" data-text="21" data-rw=".94" data-rh=".8">21</span></div></div>'
+            + '<div class="row"><div class="fitbox"><span class="fit" data-text="47" data-rw=".94" data-rh=".8">47</span></div></div>'
+            + '</div>';
+        } },
+      { v:"T9", name:"出血大字", cellFs:28, html:function(){
+          return '<div class="v t9"><div class="fitbox">'
+            + '<span class="fit" data-text="21:47" data-rw="1" data-rh="1">21:47</span>'
+            + '</div></div>';
+        } },
+      { v:"T10", name:"时间+日期同排", cellFs:28, html:function(){
+          return '<div class="v t10">'
+            + '<div class="fitbox"><span class="fit" data-text="21:47" data-rw=".96" data-rh=".78">21:47</span></div>'
+            + '<div class="dt">11.28<br>星期六</div>'
+            + '</div>';
+        } },
+      { v:"T11", name:"竖排旋转", cellFs:28, html:function(){
+          return '<div class="v t11"><div class="fitbox">'
+            + '<span class="fit" data-text="21:47" data-swap="1" data-rw=".94" data-rh=".86">21:47</span>'
+            + '</div></div>';
         } }
     ],
 
@@ -791,44 +888,13 @@ html.nodata .s5 .rail b{background:var(--ink3)}
         } }
     ],
 
+    /* perf 的 5 个变体只决定「怎么排」，内容来自下面的 PERF（可编辑，见 perfHTML） */
     perf: [
-      { v:"P1", name:"单行", cellFs:19, html:function(){
-          return '<div class="v p1">'
-            + '<span class="only-online">CPU 37% · 62° · GPU 12%</span>'
-            + '<span class="only-offline">CPU — · —° · GPU —</span>'
-            + '</div>';
-        } },
-      { v:"P2", name:"三列", cellFs:22, html:function(){
-          return '<div class="v p2">'
-            + '<div><em>CPU</em><b class="only-online">37%</b><b class="only-offline">—</b></div>'
-            + '<div><em>内存</em><b class="only-online">62%</b><b class="only-offline">—</b></div>'
-            + '<div><em>GPU</em><b class="only-online">12%</b><b class="only-offline">—</b></div>'
-            + '</div>';
-        } },
-      { v:"P3", name:"双环仪表", cellFs:26, html:function(){
-          return '<div class="v p3">'
-            + '<div class="gauge"><div class="ring" style="--p:37">'
-            +   '<span class="only-online">37<em>%</em></span><span class="only-offline">—</span>'
-            + '</div><em>CPU</em></div>'
-            + '<div class="gauge"><div class="ring" style="--p:62">'
-            +   '<span class="only-online">62<em>%</em></span><span class="only-offline">—</span>'
-            + '</div><em>内存</em></div>'
-            + '<div class="temp"><b class="only-online">62<em>°C</em></b><b class="only-offline">—</b><em>温度</em></div>'
-            + '</div>';
-        } },
-      { v:"P4", name:"横向条", cellFs:24, html:function(){
-          return '<div class="v p4">'
-            + '<div class="row"><em>CPU</em><span class="track"><b class="only-online" style="width:37%"></b></span><i class="only-online">37%</i><i class="only-offline">—</i></div>'
-            + '<div class="row"><em>内存</em><span class="track"><b class="only-online" style="width:62%"></b></span><i class="only-online">62%</i><i class="only-offline">—</i></div>'
-            + '<div class="row"><em>GPU</em><span class="track"><b class="only-online" style="width:12%"></b></span><i class="only-online">12%</i><i class="only-offline">—</i></div>'
-            + '</div>';
-        } },
-      { v:"P5", name:"单表盘", cellFs:26, html:function(){
-          return '<div class="v p5">'
-            + '<div class="dial" style="--p:37"><i class="needle only-online"></i>'
-            +   '<span class="only-online">37<em>%</em></span><span class="only-offline">—</span>'
-            + '</div><em class="cap">CPU</em></div>';
-        } }
+      { v:"P1", name:"单行", cellFs:19 },
+      { v:"P2", name:"三列", cellFs:22 },
+      { v:"P3", name:"双环仪表", cellFs:26 },
+      { v:"P4", name:"横向条", cellFs:24 },
+      { v:"P5", name:"单表盘", cellFs:26 }
     ],
 
     brand: [
@@ -850,8 +916,85 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     ]
   };
 
+  /* ============================================================
+     0.5 性能指标：内容不固定，所以做成可编辑的数据源
+         P1–P5 只决定"怎么排"，都读这一份数据（默认 3 条，最多 6 条）。
+     ============================================================ */
+  var PERF = { items: [
+    { label:"CPU",  value:"37", unit:"%", pct:37 },
+    { label:"内存", value:"62", unit:"%", pct:62 },
+    { label:"GPU",  value:"12", unit:"%", pct:12 }
+  ]};
+
+  function esc(s){
+    return String(s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  /* 一条读数：值 + 单位（单位用弱色小一号） */
+  function perfReading(it){
+    return esc(it.value) + (it.unit ? "<em>" + esc(it.unit) + "</em>" : "");
+  }
+  function perfRing(it){
+    return '<div class="gauge"><div class="ring" style="--p:' + (it.pct || 0) + '">'
+      + '<span class="only-online">' + perfReading(it) + '</span>'
+      + '<span class="only-offline">—</span></div>'
+      + '<em>' + esc(it.label) + '</em></div>';
+  }
+  function perfMini(it){
+    return '<div class="mini"><b class="only-online">' + perfReading(it) + '</b>'
+      + '<b class="only-offline">—</b><em>' + esc(it.label) + '</em></div>';
+  }
+
+  /* 5 种排法共用同一份 PERF；数据缺失时一律画 — */
+  function perfHTML(style){
+    var items = PERF.items, i, out = "", rest = "";
+    if (style === "P1"){
+      var parts = [];
+      for (i = 0; i < items.length; i++){
+        parts.push(esc(items[i].label) + " " + esc(items[i].value) + esc(items[i].unit));
+      }
+      return '<div class="v p1"><span class="only-online">' + parts.join(" · ") + '</span>'
+        + '<span class="only-offline">'
+        + items.map(function(it){ return esc(it.label) + " —"; }).join(" · ")
+        + '</span></div>';
+    }
+    if (style === "P2"){
+      for (i = 0; i < Math.min(3, items.length); i++){
+        out += '<div><em>' + esc(items[i].label) + '</em>'
+          + '<b class="only-online">' + esc(items[i].value) + esc(items[i].unit) + '</b>'
+          + '<b class="only-offline">—</b></div>';
+      }
+      return '<div class="v p2">' + out + '</div>';
+    }
+    if (style === "P3"){
+      for (i = 0; i < Math.min(2, items.length); i++) out += perfRing(items[i]);
+      for (i = 2; i < items.length; i++) rest += perfMini(items[i]);
+      return '<div class="v p3">' + out + (rest ? '<div class="minis">' + rest + '</div>' : '') + '</div>';
+    }
+    if (style === "P4"){
+      for (i = 0; i < items.length; i++){
+        out += '<div class="row"><em>' + esc(items[i].label) + '</em>'
+          + '<span class="track"><b class="only-online" style="width:' + (items[i].pct || 0) + '%"></b></span>'
+          + '<i class="only-online">' + esc(items[i].value) + esc(items[i].unit) + '</i>'
+          + '<i class="only-offline">—</i></div>';
+      }
+      return '<div class="v p4">' + out + '</div>';
+    }
+    /* P5：第一条当表盘，其余当小列 */
+    var top = items[0] || { label:"—", value:"—", unit:"", pct:0 };
+    for (i = 1; i < items.length; i++) rest += perfMini(items[i]);
+    return '<div class="v p5"><div class="dial" style="--p:' + (top.pct || 0) + '">'
+      + '<i class="needle only-online"></i>'
+      + '<span class="only-online">' + perfReading(top) + '</span>'
+      + '<span class="only-offline">—</span></div>'
+      + (rest ? '<div class="minis">' + rest + '</div>' : '')
+      + '</div>';
+  }
+
   var MATRIX = [
-    { id:"time",    zh:"时间",     desc:"卡 / 纯文字 / 分段 / 单卡 / 描边" },
+    { id:"time",    zh:"时间",     desc:"卡 / 纯文字 / 分段 / 单卡 / 描边 / 竖排 / 四宫格 / 两行 / 出血 / 同排 / 旋转" },
     { id:"seconds", zh:"秒",       desc:"顶线 / 圆环 / 数字 / 刻度条 / 竖条" },
     { id:"date",    zh:"日期",     desc:"单行 / 竖排 / 大字 / 胶囊 / 分栏" },
     { id:"status",  zh:"连接状态", desc:"圆点 / 文字行 / 信号条 / 环形灯 / 胶囊" },
@@ -910,6 +1053,8 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   var exportText = document.getElementById("exportText");
   var copyMsg = document.getElementById("copyMsg");
   var selnote = document.getElementById("selnote");
+  var perfRowsEl = document.getElementById("perfRows");
+  var btnPerfAdd = document.getElementById("btn-perf-add");
 
   var S = { theme:"dark", boxes:false, nodata:false, snap:false, sel:null };
   var scale = 1;
@@ -933,6 +1078,9 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     if (!box) return;
     var bw = box.clientWidth, bh = box.clientHeight;
     if (!bw || !bh) return;
+    /* T11：整串数字要转 90°，所以把长宽对调着算字号 */
+    var swap = el.getAttribute("data-swap") === "1";
+    if (swap){ var t0 = bw; bw = bh; bh = t0; }
     var rw = parseFloat(el.getAttribute("data-rw")) || .9;
     var rh = parseFloat(el.getAttribute("data-rh")) || .9;
     var tw = bw * rw, th = bh * rh;
@@ -954,7 +1102,9 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     fs *= sc;                       /* 字号缩放：只放大字形，不改框（协议口径） */
     var dy = (0.5 - INK_CY) * fs;
     el.style.fontSize = fs.toFixed(2) + "px";
-    el.style.transform = "translateY(" + dy.toFixed(2) + "px) scaleX(" + sx.toFixed(4) + ")";
+    el.style.transform = swap
+      ? ("rotate(-90deg) scaleX(" + sx.toFixed(4) + ")")
+      : ("translateY(" + dy.toFixed(2) + "px) scaleX(" + sx.toFixed(4) + ")");
     if (modEl) modEl.style.setProperty("--df", fs.toFixed(1) + "px");
   }
 
@@ -973,7 +1123,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
         html += '<figure class="cell">'
           + '<div class="cell-stage mod" data-id="' + row.id + '" data-var="' + v.v + '"'
           +      ' data-label="' + row.id + '/' + v.v + '" data-base="' + v.cellFs + '">'
-          +   v.html()
+          +   (row.id === "perf" ? perfHTML(v.v) : v.html())
           + '</div>'
           + '<figcaption><b>' + row.id + '/' + v.v + '</b><span>' + v.name + '</span></figcaption>'
           + '</figure>';
@@ -997,6 +1147,13 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     var list = VAR[id], i;
     for (i = 0; i < list.length; i++){ if (list[i].v === code) return list[i]; }
     return null;
+  }
+
+  /* 所有模块的内容都从这里出：perf 走数据，其余走变体注册表 */
+  function renderModuleHTML(id, code){
+    if (id === "perf") return perfHTML(code);
+    var e = vEntry(id, code);
+    return e ? e.html() : "";
   }
 
   /* ============================================================
@@ -1026,10 +1183,9 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     var html = "";
     ORDER.forEach(function(id){
       var m = W[id];
-      var entry = vEntry(id, m.v);
       html += '<div class="mod" data-id="' + id + '" data-var="' + m.v + '" data-label="' + id + '/' + m.v + '"'
         + ' style="font-size:' + ((BASEFS[id] || 30) * m.scale).toFixed(2) + 'px">'
-        + (entry ? entry.html() : "")
+        + renderModuleHTML(id, m.v)
         + '<i class="handle" data-handle="1"></i>'
         + '</div>';
     });
@@ -1042,22 +1198,10 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     m.v = code;
     var el = modElOf(id);
     if (el){
-      var entry = vEntry(id, code);
       /* 只换内容，保留把手 */
-      el.innerHTML = (entry ? entry.html() : "") + '<i class="handle" data-handle="1"></i>';
-      /* 换个更"胖"的样式时，框不够大就把框撑开（只增不减，time 除外） */
-      if (id !== "time"){
-        var needW = el.scrollWidth, needH = el.scrollHeight;
-        if (needW > m.w + 2 || needH > m.h + 2){
-          var growW = Math.min(UW, Math.max(m.w, needW + 8));
-          var growH = Math.min(UH, Math.max(m.h, needH + 8));
-          /* 贴着右/下边缘时向左/向上长，别把框挤出可用区 */
-          if (m.l + growW > INSET + UW) m.l = Math.max(INSET, INSET + UW - growW);
-          if (m.t + growH > UH) m.t = Math.max(0, UH - growH);
-          m.w = growW; m.h = growH;
-          applyModule(id);
-        }
-      }
+      el.innerHTML = renderModuleHTML(id, code) + '<i class="handle" data-handle="1"></i>';
+      /* 换个更"胖"的样式时，框不够大就把框撑开 */
+      growToFit(id);
       fitScope(el);
     }
     refreshPickers();
@@ -1118,6 +1262,51 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     [].slice.call(pickersEl.querySelectorAll("[data-scalelab]")).forEach(function(b){
       b.textContent = W[b.getAttribute("data-scalelab")].scale.toFixed(1);
     });
+  }
+
+  /* ============================================================
+     5.5 性能指标编辑器
+     ============================================================ */
+  function renderPerfEditor(){
+    var html = "";
+    PERF.items.forEach(function(it, i){
+      html += '<div class="pe-row" data-i="' + i + '">'
+        + '<input class="pe-in" data-f="label" value="' + esc(it.label) + '" aria-label="名称" placeholder="名称">'
+        + '<input class="pe-in" data-f="value" value="' + esc(it.value) + '" aria-label="数值" placeholder="数值">'
+        + '<input class="pe-in" data-f="unit" value="' + esc(it.unit) + '" aria-label="单位" placeholder="单位">'
+        + '<input class="pe-in" data-f="pct" type="number" min="0" max="100" value="' + (it.pct || 0) + '" aria-label="百分比">'
+        + '<button class="pe-del"' + (PERF.items.length <= 1 ? " disabled" : "") + '>删除</button>'
+        + '</div>';
+    });
+    perfRowsEl.innerHTML = html;
+    btnPerfAdd.disabled = PERF.items.length >= 6;
+  }
+
+  /* 数据一变：舞台的 perf 模块 + 变体库里的 5 个 perf 小样一起重画 */
+  function refreshPerfModules(){
+    var el = modElOf("perf");
+    if (el) el.innerHTML = renderModuleHTML("perf", W.perf.v) + '<i class="handle" data-handle="1"></i>';
+    [].slice.call(matrixEl.querySelectorAll('.cell-stage[data-id="perf"]')).forEach(function(cell){
+      cell.innerHTML = perfHTML(cell.getAttribute("data-var"));
+    });
+    sizeCells();
+    if (el){ fitScope(el); growToFit("perf"); }
+    updateTable();
+  }
+
+  /* 内容变多时把框撑开（只增不减；time 除外，它的数字本来就按框算） */
+  function growToFit(id){
+    var m = W[id], el = modElOf(id);
+    if (!el || id === "time") return;
+    var needW = el.scrollWidth, needH = el.scrollHeight;
+    if (needW > m.w + 2 || needH > m.h + 2){
+      var growW = Math.min(UW, Math.max(m.w, needW + 8));
+      var growH = Math.min(UH, Math.max(m.h, needH + 8));
+      if (m.l + growW > INSET + UW) m.l = Math.max(INSET, INSET + UW - growW);
+      if (m.t + growH > UH) m.t = Math.max(0, UH - growH);
+      m.w = growW; m.h = growH;
+      applyModule(id);
+    }
   }
 
   /* ============================================================
@@ -1280,6 +1469,42 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     if (st){ setScale(st.getAttribute("data-mod"), parseFloat(st.getAttribute("data-scale"))); return; }
   });
 
+  /* 性能指标：改字 / 改数 / 改百分比 / 删除 / 新增 */
+  perfRowsEl.addEventListener("input", function(e){
+    var inp = e.target.closest(".pe-in");
+    if (!inp) return;
+    var row = inp.closest(".pe-row");
+    var i = parseInt(row.getAttribute("data-i"), 10);
+    var f = inp.getAttribute("data-f");
+    if (!PERF.items[i]) return;
+    if (f === "pct"){
+      PERF.items[i].pct = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+    } else {
+      PERF.items[i][f] = inp.value;
+    }
+    refreshPerfModules();
+  });
+
+  perfRowsEl.addEventListener("click", function(e){
+    var del = e.target.closest(".pe-del");
+    if (!del) return;
+    var i = parseInt(del.closest(".pe-row").getAttribute("data-i"), 10);
+    if (PERF.items.length <= 1) return;
+    PERF.items.splice(i, 1);
+    renderPerfEditor();
+    refreshPerfModules();
+  });
+
+  btnPerfAdd.addEventListener("click", function(){
+    if (PERF.items.length >= 6) return;
+    PERF.items.push({ label:"指标", value:"0", unit:"%", pct:0 });
+    renderPerfEditor();
+    refreshPerfModules();
+    var rows = perfRowsEl.querySelectorAll(".pe-row");
+    var last = rows[rows.length - 1];
+    if (last) last.querySelector(".pe-in").focus();
+  });
+
   document.getElementById("btn-boxes").addEventListener("click", function(){ setBoxes(!S.boxes); });
   document.getElementById("btn-nodata").addEventListener("click", function(){ setNodata(!S.nodata); });
   document.getElementById("btn-snap").addEventListener("click", function(){ setSnap(!S.snap); });
@@ -1290,8 +1515,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     W = defaultLayout();
     ORDER.forEach(function(id){
       var el = modElOf(id);
-      var entry = vEntry(id, W[id].v);
-      if (el) el.innerHTML = (entry ? entry.html() : "") + '<i class="handle" data-handle="1"></i>';
+      if (el) el.innerHTML = renderModuleHTML(id, W[id].v) + '<i class="handle" data-handle="1"></i>';
       applyModule(id);
     });
     refreshPickers();
@@ -1353,6 +1577,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     renderMatrix();
     renderStage();
     renderPickers();
+    renderPerfEditor();
 
     var q = new URLSearchParams(location.search);
     setTheme(q.get("theme") === "light" ? "light" : "dark");
