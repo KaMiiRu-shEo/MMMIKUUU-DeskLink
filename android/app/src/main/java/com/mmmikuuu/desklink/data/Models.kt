@@ -194,7 +194,12 @@ data class AppSettings(
     // v3 新增（任务 90JL2，**不升 schemaVersion**，理由见 docs/设计/03-表盘模块协议.md §五）：
     // 表盘模块布局。null = 使用 DEFAULT_CLOCK_LAYOUT（= 90JL 第三轮定稿的现状外观）。
     // 老配置里没有这个键，靠「可空 + 默认 null」反序列化成 null，不崩、不报错。
-    val clockLayout: ClockLayout? = null
+    val clockLayout: ClockLayout? = null,
+    // v3 新增（任务 90JL4A，**同样不升 schemaVersion**）：
+    // 用户「另存为」出来的表盘模板（本质是一份 ClockPreset：id + 名字 + 完整布局）。
+    // 默认 emptyList()：老配置里没有这个键 → 反序列化成空列表，不崩、不需要迁移。
+    // 内置的三套预设（classic / instrument / vertical）不在这里，它们是代码常量（ClockPresets）。
+    val clockTemplates: List<ClockPreset> = emptyList()
 )
 
 /**

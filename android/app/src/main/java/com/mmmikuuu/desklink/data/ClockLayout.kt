@@ -826,6 +826,7 @@ object ClockVariants {
  * 2. 套用之后它就是一份普通布局，拖动 / 缩放 / 换变体照常，不会被「预设」锁定；
  * 3. 预设里写的是**显式短码**或空串（空串 = 默认变体），两种都能被 [ClockVariants.resolve] 读懂。
  */
+@Serializable
 data class ClockPreset(
     val id: String,
     val name: String,

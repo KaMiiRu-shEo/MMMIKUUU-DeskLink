@@ -1,33 +1,43 @@
 package com.mmmikuuu.desklink.ui.clock.edit
 
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.ClockLayout
+import com.mmmikuuu.desklink.data.ClockPreset
+import com.mmmikuuu.desklink.data.ClockTemplates
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockTick
 import com.mmmikuuu.desklink.ui.clock.DriftOffset
 import com.mmmikuuu.desklink.ui.clock.modules.ClockBoard
 import com.mmmikuuu.desklink.ui.clock.modules.ClockLayoutMath
+import kotlinx.coroutines.delay
 
 /*
- * 编辑模式的"总装"（任务 90JL4 第一半：只做位置）。
+ * 编辑模式的"总装"（任务 90JL4 创建；任务 90JL4A 补齐缩放 / 显隐 / 预设 / 模板 / 自动退出）。
  *
- * 职责就四件：
- * 1. 管住「查看 / 编辑」这一个状态（本卡不做 30 秒自动退出，那是 90JL4A）；
+ * 职责六件：
+ * 1. 管住「查看 / 编辑」这一个状态；
  * 2. 查看态：只交给 ClockBoard + 一个「长按进入编辑」监听层；
- * 3. 编辑态：ClockBoard 换成**草稿布局**（拖动实时跟手），
- *    上面盖编辑层（细边框 / 遮罩 / 拖动热区）+ 顶部提示条；
- * 4. 保存 / 取消 / 系统返回键三者的语义（保存 = 交草稿，取消 = 还原快照）。
+ * 3. 编辑态：ClockBoard 换成**草稿布局**（拖动 / 缩放实时跟手），
+ *    上面盖编辑层（细边框 / 遮罩 / 手势热区 / 显隐方块）+ 顶部提示条；
+ * 4. 预设面板：套用内置三套 + 另存为模板 + 删除模板；
+ * 5. **30 秒无操作自动退出且不保存**（恢复进入前快照）；
+ * 6. 保存 / 取消 / 系统返回键三者的语义（保存 = 交草稿，取消 = 还原快照）。
  *
  * 三条不许做的事（对应任务卡）：
  * - **不动 ClockBoard.kt**：本层只是把"另一份布局数据"递进去，渲染逻辑一行没改；
@@ -36,10 +46,14 @@ import com.mmmikuuu.desklink.ui.clock.modules.ClockLayoutMath
  * - **不做碰撞检测**：拖动过程中模块之间没有任何相互约束，重叠是允许的。
  */
 
+/** 自动退出计时器的轮询间隔：0.5 秒（只用一个常量，别处不许写字面量）。 */
+private const val AUTO_EXIT_POLL_MS: Long = 500L
+
 /**
  * 时钟页 + 编辑模式。
  *
  * @param layout 配置里存的布局（null = 默认布局，老配置走这条）
+ * @param templates 用户另存出来的模板（[com.mmmikuuu.desklink.data.AppSettings.clockTemplates]）
  * @param tick 当前时间
  * @param status 连接状态行
  * @param reduceMotion 「减少动效」开关
@@ -47,10 +61,12 @@ import com.mmmikuuu.desklink.ui.clock.modules.ClockLayoutMath
  * @param drift 防烧屏漂移
  * @param backdrop 是否铺底纹
  * @param onSaveLayout 保存时回调：调用方负责走 SettingsStore.submit() 写整份布局
+ * @param onSaveTemplates 模板增删时回调：同样走 SettingsStore.submit()（保存唯一出口）
  */
 @Composable
 internal fun ClockEditHost(
     layout: ClockLayout?,
+    templates: List<ClockPreset>,
     tick: ClockTick,
     status: ClockLogic.StatusLine,
     reduceMotion: Boolean,
@@ -58,6 +74,7 @@ internal fun ClockEditHost(
     drift: DriftOffset,
     backdrop: Boolean,
     onSaveLayout: (ClockLayout) -> Unit,
+    onSaveTemplates: (List<ClockPreset>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     // 编辑会话：null = 查看态。整个编辑态的全部数据都在这里，
@@ -68,6 +85,24 @@ internal fun ClockEditHost(
     // 这段窗口里界面仍显示刚保存的位置，否则会"跳回旧位置再跳回来"，看起来像没存上。
     var pendingSaved by remember { mutableStateOf<ClockLayout?>(null) }
 
+    // Toast 需要 Context（"已套用 X，可继续手动调整"这类提示）
+    val context = LocalContext.current
+
+    // 预设面板是否打开（只在编辑态有意义）
+    var presetOpen by remember { mutableStateOf(false) }
+
+    // 「任何交互都重置计时」的唯一依据：上一次交互的开机毫秒（SystemClock.elapsedRealtime）。
+    //
+    // 为什么用时间戳而不是「计数器 + LaunchedEffect(key=计数器)」：拖动是**每帧**都在回调的，
+    // 用计数器会让计时协程一秒重启六十次（能跑，但纯属浪费）。时间戳只写状态、
+    // 不重启协程；下面那个 while 循环每次醒来重新读一次它，自然就是「交互 → 重新数 30 秒」。
+    var lastInteractionAt by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+
+    // 模板的本地镜像：另存 / 删除之后立刻反映到面板上，不等 500ms 防抖 + 落盘回来。
+    var localTemplates by remember { mutableStateOf(templates) }
+    // 配置真的变了（落盘生效）就同步一次，避免本地镜像与磁盘长期不一致。
+    LaunchedEffect(templates) { localTemplates = templates }
+
     // 配置里存的布局一变（写盘生效了），pending 就可以丢掉。
     LaunchedEffect(layout) {
         if (pendingSaved != null) pendingSaved = null
@@ -77,10 +112,44 @@ internal fun ClockEditHost(
     // 这一帧真正用来画的那份布局：编辑中 = 草稿；刚保存 = 待落盘的那份；否则 = 配置
     val shown: ClockLayout? = session?.draft ?: pendingSaved ?: layout
 
+    // 任何交互都调它：记下这一刻 = 重新数 30 秒（拖动、缩放、点显隐、开面板、套预设…）
+    val touch: () -> Unit = { lastInteractionAt = SystemClock.elapsedRealtime() }
+
+    // 30 秒无操作自动退出：**不保存**（session = null 就是丢弃草稿、回到快照，
+    // 于是界面自动显示进入编辑前的那一份 —— 这正是任务卡要的「到点退出且不保存」）。
+    //
+    // 只以 editing 为 key：进编辑态起一次，退出编辑态自动取消；
+    // 循环里每次醒来都重新看「距上次交互过了多久」，所以交互会把倒计时推后。
+    LaunchedEffect(editing) {
+        if (!editing) return@LaunchedEffect
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            if (ClockEditLogic.shouldAutoExit(lastInteractionAt, now)) {
+                session = null
+                pendingSaved = null
+                presetOpen = false
+                break
+            }
+            // 最多睡 POLL_MS 就醒一次：这样中途发生的交互能立刻被看到，
+            // 退出时刻相对「最后一次交互」的误差不超过 POLL_MS（30 秒的功能不受影响），
+            // 也避免了 remain = 0 时空转。
+            delay(
+                ClockEditLogic.remainingAutoExitMs(lastInteractionAt, now)
+                    .coerceIn(1L, AUTO_EXIT_POLL_MS)
+            )
+        }
+    }
+
     // 系统返回键 = 取消。只在编辑态拦截 —— 查看态完全不参与返回键（验收 ④）。
+    // 预设面板开着时，返回键先关面板（更符合直觉，也避免"一按就把编辑整个丢了"）。
     BackHandler(enabled = editing) {
-        session = null
-        pendingSaved = null
+        if (presetOpen) {
+            presetOpen = false
+            touch()
+        } else {
+            session = null
+            pendingSaved = null
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -109,7 +178,7 @@ internal fun ClockEditHost(
 
         val draft = session?.draft
         if (draft != null) {
-            // 编辑层：只画框 + 收拖动。查看态时根本不会走到这里。
+            // 编辑层：只画框 + 收手势 + 画显隐方块。查看态时根本不会走到这里。
             ClockEditOverlay(
                 layout = draft,
                 editing = true,
@@ -117,22 +186,44 @@ internal fun ClockEditHost(
                 areaHeightPx = areaH,
                 onDrag = { id, dx, dy ->
                     // 拖动中：实时改草稿（不吸附、不钳制，跟手优先）
+                    touch()
                     session = session?.moveBy(id, dx, dy)
                 },
                 onDragEnd = { id ->
                     // 松手：吸附 1/8 网格 + 钳制到 [0, 1-w] / [0, 1-h]
+                    touch()
                     session = session?.settle(id)
+                },
+                onScale = { id, factor ->
+                    // 双指：**只乘字号系数**，w / h 不动（硬性要求 2）
+                    touch()
+                    session = session?.scaleBy(id, factor)
+                },
+                onScaleEnd = { id ->
+                    // 捏合结束：只钳 scale（不吸附坐标 —— 缩一下不该让模块跳一格）
+                    touch()
+                    session = session?.settleScale(id)
+                },
+                onToggleVisible = { id ->
+                    // 显隐开关：只翻 visible，坐标原样保留（关掉再打开还在原位）
+                    touch()
+                    session = session?.toggleVisible(id)
                 }
             )
 
             // 提示条最后画，保证它在最上面、不被模块边框压住
             ClockEditHintBar(
+                onPreset = {
+                    touch()
+                    presetOpen = !presetOpen
+                },
                 onSave = {
                     val done = session
                     if (done != null) {
                         val saved = done.save()
                         pendingSaved = saved
                         session = null
+                        presetOpen = false
                         onSaveLayout(saved)
                     }
                 },
@@ -141,8 +232,50 @@ internal fun ClockEditHost(
                     // 显示的布局自动回到 pendingSaved / 配置里的那一份。
                     session = null
                     pendingSaved = null
+                    presetOpen = false
                 }
             )
+
+            // 预设面板：盖在编辑层之上（最后绘制 = 最上层）
+            if (presetOpen) {
+                ClockPresetPanel(
+                    templates = localTemplates,
+                    onApply = { preset ->
+                        touch()
+                        // 套进**草稿**（不写盘、不动快照）：套错了点「取消」仍能回去
+                        session = session?.let { ClockEditLogic.applyPreset(it, preset) }
+                        // 面板留着不关：方便连续试几套（每次套用都弹一次提示）
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.clock_edit_preset_applied, preset.name),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onSaveAs = { name ->
+                        touch()
+                        val current = session ?: return@ClockPresetPanel
+                        // 存的是**已归一化的当前草稿**（与保存走同一个出口口径）
+                        val created = ClockTemplates.create(name, current.save())
+                        localTemplates = ClockTemplates.upsert(localTemplates, created)
+                        // 写盘仍然只走 SettingsStore.submit()
+                        onSaveTemplates(localTemplates)
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.clock_edit_template_saved, created.name),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onDelete = { id ->
+                        touch()
+                        localTemplates = ClockTemplates.remove(localTemplates, id)
+                        onSaveTemplates(localTemplates)
+                    },
+                    onClose = {
+                        touch()
+                        presetOpen = false
+                    }
+                )
+            }
         } else {
             // 查看态：**全局唯一的**手势监听器，只认「按住 800ms」。
             ClockEditEntryLayer(
@@ -150,6 +283,9 @@ internal fun ClockEditHost(
                     // 快照取的必须是"屏幕上正在显示的那一份"（与渲染端同一个入口），
                     // 否则 storedLayout == null 时取消会从默认布局开始，与用户看到的对不上。
                     session = ClockEditSession.begin(ClockLayoutMath.layoutFor(layout))
+                    presetOpen = false
+                    // 进入编辑的那一刻就算一次交互（30 秒从这一刻开始数）
+                    touch()
                 }
             )
         }

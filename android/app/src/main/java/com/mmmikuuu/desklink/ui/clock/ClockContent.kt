@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.ClockLayout
+import com.mmmikuuu.desklink.data.ClockPreset
 import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.ui.clock.edit.ClockEditHost
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
@@ -56,13 +57,17 @@ import java.time.LocalDateTime
  * @param layout 配置里存的布局；**null = 用默认布局**（老配置走这条，与改造前完全一致）
  * @param backdrop 是否铺网格 + 扫描线底纹（设置项，默认开启）
  * @param onSaveLayout 编辑模式点「保存」时回调：整份 [ClockLayout] 交给调用方写盘
+ * @param templates 用户另存出来的表盘模板（任务 90JL4A；默认空列表，老配置读出来就是空）
+ * @param onSaveTemplates 模板增删时回调：同样必须走 SettingsStore.submit()
  */
 @Composable
 internal fun ClockScreen(
     reduceMotion: Boolean,
     layout: ClockLayout? = null,
     backdrop: Boolean = true,
-    onSaveLayout: (ClockLayout) -> Unit = {}
+    onSaveLayout: (ClockLayout) -> Unit = {},
+    templates: List<ClockPreset> = emptyList(),
+    onSaveTemplates: (List<ClockPreset>) -> Unit = {}
 ) {
     val t = LocalTokens.current
     val clock = rememberSecondTick()
@@ -88,13 +93,15 @@ internal fun ClockScreen(
         // 可以重新讨论的产品决定，不是渲染引擎该顺手做的事。
         ClockBoardWithDrift(
             layout = layout,
+            templates = templates,
             tick = clock,
             status = status,
             reduceMotion = reduceMotion,
             dimAlpha = dim,
             drift = drift,
             backdrop = backdrop,
-            onSaveLayout = onSaveLayout
+            onSaveLayout = onSaveLayout,
+            onSaveTemplates = onSaveTemplates
         )
     }
 }
@@ -110,18 +117,22 @@ internal fun ClockScreen(
 @Composable
 private fun ClockBoardWithDrift(
     layout: ClockLayout?,
+    templates: List<ClockPreset>,
     tick: ClockTick,
     status: ClockLogic.StatusLine,
     reduceMotion: Boolean,
     dimAlpha: Float,
     drift: DriftOffset,
     backdrop: Boolean,
-    onSaveLayout: (ClockLayout) -> Unit
+    onSaveLayout: (ClockLayout) -> Unit,
+    onSaveTemplates: (List<ClockPreset>) -> Unit
 ) {
     // 任务 90JL4：这里换成「表盘 + 编辑层」的总装。
     // ClockBoard 的渲染逻辑一个字没改，只是它上面多了一层只在编辑态才存在的编辑层。
+    // 任务 90JL4A：编辑层再叠加双指缩放 / 显隐方块 / 预设面板 / 30 秒自动退出。
     ClockEditHost(
         layout = layout,
+        templates = templates,
         tick = tick,
         status = status,
         reduceMotion = reduceMotion,
@@ -129,6 +140,7 @@ private fun ClockBoardWithDrift(
         drift = drift,
         backdrop = backdrop,
         onSaveLayout = onSaveLayout,
+        onSaveTemplates = onSaveTemplates,
         modifier = Modifier.fillMaxSize()
     )
 }

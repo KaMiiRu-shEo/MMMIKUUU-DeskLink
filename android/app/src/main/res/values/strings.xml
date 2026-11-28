@@ -573,7 +573,26 @@
     <string name="clock_brand_text">MMMIKUUU v%1$s</string>
     <!-- ============ 任务 90JL4：表盘编辑模式（只做位置） ============ -->
     <!-- 顶部提示条：一句话说清现在能做什么、怎么退出 -->
-    <string name="clock_edit_hint">拖动摆放 · 保存 / 取消</string>
+    <string name="clock_edit_hint">拖动摆放 · 双指缩放 · 点右上角方格显隐</string>
     <string name="clock_edit_save">保存</string>
     <string name="clock_edit_cancel">取消</string>
+    <!-- ============ 任务 90JL4A：缩放 / 显隐 / 预设 / 模板 / 30 秒自动退出 ============ -->
+    <!-- 提示条上的「预设」入口 -->
+    <string name="clock_edit_preset">预设</string>
+    <!-- 预设面板 -->
+    <string name="clock_edit_preset_title">预设与模板</string>
+    <string name="clock_edit_preset_close">关闭</string>
+    <string name="clock_edit_preset_builtin">内置预设</string>
+    <string name="clock_edit_preset_builtin_tag">内置</string>
+    <string name="clock_edit_preset_templates">我的模板</string>
+    <string name="clock_edit_preset_template_tag">自己另存</string>
+    <string name="clock_edit_preset_templates_empty">还没有另存过模板；在下面输入名字就能存一份。</string>
+    <string name="clock_edit_preset_delete">删除</string>
+    <string name="clock_edit_preset_save_as">另存为模板</string>
+    <string name="clock_edit_preset_name_hint">给这份布局起个名字</string>
+    <string name="clock_edit_preset_save_action">另存</string>
+    <string name="clock_edit_preset_save_note">同名会覆盖同名的那一份；模板只是布局，套用后仍可继续手动调整。</string>
+    <!-- 套用 / 另存的提示（任务卡原文：已套用 X，可继续手动调整） -->
+    <string name="clock_edit_preset_applied">已套用 %1$s，可继续手动调整</string>
+    <string name="clock_edit_template_saved">已另存为「%1$s」</string>
 </resources>

@@ -102,6 +102,12 @@ class ClockActivity : ComponentActivity() {
                     // 边界钳制不会漏（90JL3 报告 §七 第 1 条）。
                     onSaveLayout = { edited ->
                         store.submit(settings.copy(clockLayout = edited))
+                    },
+                    // 任务 90JL4A：编辑态里的「另存为 / 删除模板」。
+                    // 同样走 SettingsStore.submit()（唯一出口），不另开写盘口子。
+                    templates = settings.clockTemplates,
+                    onSaveTemplates = { list ->
+                        store.submit(settings.copy(clockTemplates = list))
                     }
                 )
             }
