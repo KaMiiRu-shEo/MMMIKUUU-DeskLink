@@ -600,6 +600,109 @@ class SettingsStoreTest {
         assertEquals(base + 45_000L, store.load().lastOnlineAt)
     }
 
+    /**
+     * 用例 11：老配置里没有 clockLayout（任务 90JL2）。
+     *
+     * 这是本任务最关键的兼容性断言：一份「手机上升级前就在用」的 v3 配置，
+     * 必须能原样读出来、clockLayout 为 null、**不崩也不回退成默认值**。
+     * 之后再保存一次时，JSON 里会出现 `"clockLayout":null`（encodeDefaults=true），
+     * 语义仍然是「用默认布局」，不会凭空写出一份布局把现状改掉。
+     */
+    @Test
+    fun legacyConfigWithoutClockLayoutLoadsAsNull() = runTest {
+        val legacyJson = """
+            {
+              "schemaVersion": 3,
+              "pcHost": "192.168.1.43",
+              "pcWsPort": 8765,
+              "authToken": "token-keep-me",
+              "readyPort": 445,
+              "wolMac": "AA:BB:CC:DD:EE:FF",
+              "lastOnlineAt": 1700000000000
+            }
+        """.trimIndent()
+        writeRawJson(legacyJson)
+
+        val loaded = store.load()
+
+        assertNull("没有 clockLayout 这个键时必须读出 null", loaded.clockLayout)
+        // 其它字段一个都不许丢（这是「老配置不报错」的完整含义）
+        assertEquals("192.168.1.43", loaded.pcHost)
+        assertEquals(8765, loaded.pcWsPort)
+        assertEquals("token-keep-me", loaded.authToken)
+        assertEquals(445, loaded.readyPort)
+        assertEquals(1_700_000_000_000L, loaded.lastOnlineAt)
+        assertEquals(3, loaded.schemaVersion)
+
+        // 读操作不改写原文件
+        assertEquals("读操作不允许改写原文件", legacyJson, readRawJson())
+
+        // 保存后仍然是 null（= 继续用默认布局），而不是被写死成某一份具体布局
+        assertTrue(store.save(loaded.copy(pcHost = "192.168.1.44")))
+        val after = store.load()
+        assertNull(after.clockLayout)
+        assertEquals("192.168.1.44", after.pcHost)
+        assertTrue(
+            "落盘 JSON 里必须是 clockLayout:null",
+            readRawJson()!!.contains("\"clockLayout\":null")
+        )
+    }
+
+    /**
+     * 用例 12：自定义布局能落盘、能读回（任务 90JL2）。
+     *
+     * 同时验证两件事：
+     * 1. 模块的 9 个字段（含 kind 的小写序列化）完整往返；
+     * 2. 只改布局不会把用户的 PC 地址 / token 冲掉。
+     */
+    @Test
+    fun customClockLayoutRoundTrips() = runTest {
+        val custom = ClockLayout(
+            orientation = ClockLayout.ORIENTATION_LANDSCAPE,
+            modules = listOf(
+                ClockModule(
+                    id = "time",
+                    kind = ClockModuleKind.TIME,
+                    visible = true,
+                    x = 0.1f,
+                    y = 0.2f,
+                    w = 0.5f,
+                    h = 0.4f,
+                    scale = 1.5f,
+                    z = 30
+                ),
+                ClockModule(
+                    id = "brand",
+                    kind = ClockModuleKind.BRAND,
+                    visible = true,
+                    x = 0.7f,
+                    y = 0.8f,
+                    w = 0.2f,
+                    h = 0.1f,
+                    scale = 0.8f,
+                    z = 5
+                )
+            )
+        )
+        val original = AppSettings(
+            pcHost = "192.168.1.7",
+            authToken = "token-layout-keep",
+            clockLayout = custom
+        )
+
+        assertTrue("保存应当成功", store.save(original))
+        val after = store.load()
+
+        assertEquals("布局必须逐字段一致", custom, after.clockLayout)
+        assertEquals("PC 地址不许被冲掉", "192.168.1.7", after.pcHost)
+        assertEquals("token 不许被冲掉", "token-layout-keep", after.authToken)
+
+        val raw = readRawJson()!!
+        assertTrue("整块 JSON 里必须有 clockLayout", raw.contains("\"clockLayout\""))
+        assertTrue("kind 必须按小写 id 落盘", raw.contains("\"kind\":\"brand\""))
+        assertTrue("方向键必须在", raw.contains("\"orientation\":\"landscape\""))
+    }
+
     // ------------------------------------------------------------------
     // 直接读写 DataStore 的小工具：用来模拟「用户手工改坏文件」
     // ------------------------------------------------------------------

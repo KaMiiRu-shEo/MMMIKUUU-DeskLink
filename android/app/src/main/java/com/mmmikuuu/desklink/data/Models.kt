@@ -178,7 +178,11 @@ data class AppSettings(
     // null = 从未连上过（全新安装、或这台电脑一次都没握手成功）；0 也按 null 处理，避免显示「1970 年前」。
     // 只给错误横幅的第二行提示语用，不参与四态判定，也不显示在「在线」状态里。
     val lastOnlineAt: Long? = null,
-    val debug: DebugConfig = DebugConfig()
+    val debug: DebugConfig = DebugConfig(),
+    // v3 新增（任务 90JL2，**不升 schemaVersion**，理由见 docs/设计/03-表盘模块协议.md §五）：
+    // 表盘模块布局。null = 使用 DEFAULT_CLOCK_LAYOUT（= 90JL 第三轮定稿的现状外观）。
+    // 老配置里没有这个键，靠「可空 + 默认 null」反序列化成 null，不崩、不报错。
+    val clockLayout: ClockLayout? = null
 )
 
 /**

@@ -1,0 +1,200 @@
+package com.mmmikuuu.desklink.data
+
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 表盘模块协议的纯数据测试（任务 90JL2）。
+ *
+ * 覆盖任务卡要求的四条：
+ * ① 默认布局能序列化 / 反序列化；
+ * ② 老配置（没有 clockLayout）读出来是 null 且不崩；
+ * ③ 坐标越界时钳制到合法范围；
+ * ④ perf 模块存在、但没有数据时的占位字段。
+ *
+ * 另外补一条「默认布局必须与 90JL 现状等价」的常量断言：
+ * 这些数字是从真机截图上量出来的（见 docs/设计/03-表盘模块协议.md §四），
+ * 谁改了默认值，这里会立刻红，避免「升级后第一眼就不一样」。
+ */
+class ClockLayoutTest {
+
+    /** 与 SettingsStore 生产代码一致的两个开关，保证测的就是真实读写口径。 */
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    /** ① 默认布局往返：序列化再反序列化必须逐字段一致。 */
+    @Test
+    fun defaultLayoutSerializesAndDeserializes() {
+        val text = json.encodeToString(ClockLayout.serializer(), DEFAULT_CLOCK_LAYOUT)
+
+        // 存进 JSON 的是小写 kind，不是 Kotlin 的枚举名
+        assertTrue("kind 必须序列化成小写 id", text.contains("\"kind\":\"time\""))
+        assertTrue("必须带 orientation 键", text.contains("\"orientation\":\"landscape\""))
+
+        val back = json.decodeFromString(ClockLayout.serializer(), text)
+        assertEquals("往返后必须逐字段一致", DEFAULT_CLOCK_LAYOUT, back)
+        assertEquals("模块数量不能变", 6, back.modules.size)
+    }
+
+    /** ② 老配置：v3 JSON 里没有 clockLayout 时读成 null，且其它字段照常。 */
+    @Test
+    fun oldSettingsJsonWithoutClockLayoutDecodesToNull() {
+        // 这是老版本 App 真实会写出来的形状：schemaVersion=3、没有 clockLayout 这个键
+        val legacyJson = """
+            {
+              "schemaVersion": 3,
+              "pcHost": "192.168.1.43",
+              "pcWsPort": 8765,
+              "authToken": "legacy-token-keep-me",
+              "wolMac": "AA:BB:CC:DD:EE:FF",
+              "lastOnlineAt": null
+            }
+        """.trimIndent()
+
+        val settings = json.decodeFromString(AppSettings.serializer(), legacyJson)
+
+        assertNull("老配置没有这个键，必须读出 null", settings.clockLayout)
+        assertEquals("192.168.1.43", settings.pcHost)
+        assertEquals("legacy-token-keep-me", settings.authToken)
+        assertEquals("版本号不许被读操作改动", 3, settings.schemaVersion)
+
+        // null 的语义：渲染层要用默认布局，而不是「什么都没有」
+        assertEquals(DEFAULT_CLOCK_LAYOUT, resolveClockLayout(settings.clockLayout))
+    }
+
+    /** ③ 坐标越界：负数 / 大于 1 / 宽高为 0 / 层级与缩放越界，全部钳制。 */
+    @Test
+    fun outOfRangeCoordinatesAreClamped() {
+        val fixed = ClockModule(
+            id = "",
+            kind = ClockModuleKind.BRAND,
+            visible = true,
+            x = -0.5f,
+            y = 2f,
+            w = 0f,
+            h = 9f,
+            scale = 99f,
+            z = -5
+        ).normalized()
+
+        assertEquals("空 id 要回填类型 id", "brand", fixed.id)
+        assertEquals("负数 x 钳到 0", 0f, fixed.x, 0.0001f)
+        assertEquals("超过 1 的 y 钳到 0（因为 h 已经占满）", 0f, fixed.y, 0.0001f)
+        assertEquals("宽为 0 钳到格式下限", ClockModule.MIN_SIZE, fixed.w, 0.0001f)
+        assertEquals("高超过 1 钳到 1", 1f, fixed.h, 0.0001f)
+        assertEquals("缩放越大越界钳到上限", ClockModule.SCALE_MAX, fixed.scale, 0.0001f)
+        assertEquals("层级负数钳到 0", 0, fixed.z)
+
+        // x + w 越过右边界时，把 x 往回推到刚好贴边（而不是把宽压小）
+        val pushed = ClockModule(
+            x = 0.9f,
+            y = 0.95f,
+            w = 0.5f,
+            h = 0.3f
+        ).normalized()
+        assertEquals("贴右边", 0.5f, pushed.x, 0.0001f)
+        assertEquals("贴下边", 0.7f, pushed.y, 0.0001f)
+        assertTrue("模块不许伸出右边界", pushed.x + pushed.w <= 1f + 0.0001f)
+        assertTrue("模块不许伸出下边界", pushed.y + pushed.h <= 1f + 0.0001f)
+
+        // 整份布局也要能一键钳制，且不改变合法值
+        val safe = ClockLayout(
+            orientation = "sideways",
+            modules = listOf(pushed)
+        ).normalized()
+        assertEquals(
+            "不认识的方向按横屏处理",
+            ClockLayout.ORIENTATION_LANDSCAPE,
+            safe.orientation
+        )
+        assertEquals(pushed, safe.modules.single())
+    }
+
+    /** ④ perf 模块：已定义、默认隐藏、没有数据时用占位符，字段都在合法范围内。 */
+    @Test
+    fun perfModuleIsDefinedWithoutData() {
+        val perf = DEFAULT_CLOCK_LAYOUT.module("perf")
+        assertNotNull("默认布局里必须有 perf 模块", perf)
+        perf!!
+
+        assertEquals(ClockModuleKind.PERF, perf.kind)
+        assertEquals("perf", perf.id)
+        assertFalse("本期没有数据，默认不显示", perf.visible)
+        assertEquals("默认字号档的缩放系数必须是 1", 1f, perf.scale, 0.0001f)
+        assertEquals("占位符固定为一个破折号", "—", CLOCK_PERF_PLACEHOLDER)
+        assertTrue("占位符不能是空串", CLOCK_PERF_PLACEHOLDER.isNotBlank())
+
+        // 框本身必须是可渲染的（在 0–1 内、不越界）
+        assertTrue(perf.x in 0f..1f)
+        assertTrue(perf.y in 0f..1f)
+        assertTrue(perf.x + perf.w <= 1f + 0.0001f)
+        assertTrue(perf.y + perf.h <= 1f + 0.0001f)
+    }
+
+    /** 默认布局的六个模块必须齐全、id 唯一，且归一化是幂等的。 */
+    @Test
+    fun defaultLayoutCoversSixKindsAndIsIdempotent() {
+        val modules = DEFAULT_CLOCK_LAYOUT.modules
+        assertEquals("90JL2 协议定死 6 个模块", 6, modules.size)
+        assertEquals(
+            "id 不许重复（否则编辑器会改错实例）",
+            modules.size,
+            modules.map { it.id }.toSet().size
+        )
+        assertEquals(
+            "六个类型一个都不能少",
+            ClockModuleKind.entries.toSet(),
+            modules.map { it.kind }.toSet()
+        )
+        assertEquals(
+            "合法布局归一化后必须完全不变（幂等）",
+            DEFAULT_CLOCK_LAYOUT,
+            DEFAULT_CLOCK_LAYOUT.normalized()
+        )
+    }
+
+    /**
+     * 默认布局与现状等价的「防回退」断言。
+     *
+     * 数字来源：真机 3200×1440、左右各 138px 刘海安全区 → 可用区域 2924×1440；
+     * 截图上量得卡片区 x 491–2709、y 242–1198，换算后就是下面这些值。
+     */
+    @Test
+    fun defaultLayoutMatchesCurrentClockPage() {
+        val time = DEFAULT_CLOCK_LAYOUT.module("time")!!
+        assertEquals(0.1207f, time.x, 0.0001f)
+        assertEquals(0.1681f, time.y, 0.0001f)
+        assertEquals(0.7586f, time.w, 0.0001f)
+        assertEquals(0.6646f, time.h, 0.0001f)
+        assertTrue("时间必须显示", time.visible)
+
+        val seconds = DEFAULT_CLOCK_LAYOUT.module("seconds")!!
+        assertEquals("秒线贴屏幕上沿", 0f, seconds.x, 0.0001f)
+        assertEquals(0f, seconds.y, 0.0001f)
+        assertEquals("秒线横框吃满可用宽度", 1f, seconds.w, 0.0001f)
+
+        val date = DEFAULT_CLOCK_LAYOUT.module("date")!!
+        assertEquals("日期在秒线正下方", 0.0267f, date.y, 0.0001f)
+        assertEquals(1f, date.w, 0.0001f)
+
+        val status = DEFAULT_CLOCK_LAYOUT.module("status")!!
+        assertEquals("状态点在右上角", 0.9761f, status.x, 0.0001f)
+        assertEquals(0.0292f, status.y, 0.0001f)
+        assertEquals("8dp 圆点的宽 = 28px / 2924px", 0.0096f, status.w, 0.0001f)
+
+        val brand = DEFAULT_CLOCK_LAYOUT.module("brand")!!
+        assertFalse("brand 默认隐藏，才与现状一致", brand.visible)
+        assertTrue("brand 放在右下角", brand.x > 0.8f && brand.y > 0.9f)
+
+        // 默认布局必须已经是合法值：一个坐标都不该被钳制
+        assertEquals(DEFAULT_CLOCK_LAYOUT, resolveClockLayout(null))
+        assertEquals(DEFAULT_CLOCK_LAYOUT, resolveClockLayout(DEFAULT_CLOCK_LAYOUT))
+    }
+}
