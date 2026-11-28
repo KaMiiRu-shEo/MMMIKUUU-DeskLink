@@ -82,20 +82,32 @@ class ClockVariantTest {
         assertEquals("空 style 归一化后仍是空串", "", once.style)
     }
 
-    /** ①-c 默认布局的 style 全为空串 —— 这就是「升级后外观不变」的可断言形式。 */
+    /**
+     * ①-c 空串（以及缺省、空白）必须落到该类型的默认变体。
+     *
+     * **注意口径变化（2026-11-28）**：本条原先断言的是「默认布局的 style 全为空串」，
+     * 但使用者随后为 6 个模块逐条指定了变体（T6/S1/D1/C2/P1/B1），默认布局不再全空串。
+     * 老数据兼容这件事**本来就与默认布局无关**：它指的是「没有 style 键的 JSON」怎么读。
+     * 所以这条改成对 6 个 kind 逐个验证「空 → 默认变体」，默认布局的具体变体由
+     * ClockLayoutTest.defaultLayoutUsesTheVariantsChosenByUser 单独守。
+     */
     @Test
-    fun defaultLayoutKeepsEmptyStyleForEveryModule() {
-        DEFAULT_CLOCK_LAYOUT.modules.forEach { module ->
-            assertEquals(
-                "默认布局里 ${module.id} 的 style 必须为空串（否则升级就变样）",
-                "",
-                module.style
-            )
-            assertEquals(
-                "${module.id} 空串必须落到该类型默认变体",
-                ClockVariants.defaultOf(module.kind).style,
-                module.variant().style
-            )
+    fun blankStyleFallsBackToDefaultVariantOfItsKind() {
+        ClockModuleKind.entries.forEach { kind ->
+            val expected = ClockVariants.defaultOf(kind)
+            listOf("", "   ").forEach { blank ->
+                val module = ClockModule(kind = kind, style = blank)
+                assertEquals(
+                    "${kind.id} 的空白 style「$blank」必须落到默认变体",
+                    expected,
+                    module.variant()
+                )
+                assertEquals(
+                    "${kind.id} 归一化后 style 仍是空串（不替用户改写）",
+                    "",
+                    module.normalized().style
+                )
+            }
         }
     }
 
@@ -170,7 +182,7 @@ class ClockVariantTest {
         )
     }
 
-    /** ②-e 「经典翻页」必须与默认布局逐字段相同：套用它 = 一键恢复现状。 */
+    /** ②-e 「默认定稿」必须与默认布局逐字段相同：套用它 = 一键恢复默认外观。 */
     @Test
     fun classicPresetEqualsDefaultLayout() {
         assertEquals(DEFAULT_CLOCK_LAYOUT, ClockPresets.CLASSIC.layout)

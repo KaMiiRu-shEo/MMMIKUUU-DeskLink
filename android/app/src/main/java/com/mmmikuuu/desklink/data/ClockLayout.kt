@@ -229,25 +229,28 @@ const val CLOCK_PERF_PLACEHOLDER: String = "—"
  * **现在这份表就是那份 JSON 原样落地的结果**。不再是「与 90JL 第三轮截图等价」，
  * 而是「与使用者亲自确认的布局等价」——这两个口径在 90JL2A 之后以前者为准。
  *
- * | 模块 | x | y | w | h | 对应基准设备像素（2924×1440 可用区） |
- * |---|---|---|---|---|---|
- * | time | 0.1207 | 0.1681 | 0.7585 | 0.6646 | 左 491、上 242、2218×957（主视觉） |
- * | seconds | 0.0 | 0.0 | 1.0 | 0.0403 | 贴顶满宽；h 只是命中区，线本身 3dp |
- * | date | 0.0 | 0.0 | 1.0 | 0.125 | 贴顶满宽 |
- * | status | 0.0 | 0.0 | 0.0961 | 0.0625 | **左上角**（90JL2 时在右上角） |
- * | perf | 0.0 | 0.6639 | 0.4152 | 0.3361 | 左下方块；**默认隐藏**（本期无数据） |
- * | brand | 0.8187 | 0.8625 | 0.1813 | 0.1375 | 右下角；**默认显示**（90JL2 时隐藏） |
+ * | 模块 | 变体 | x | y | w | h | 对应基准设备像素（2924×1440 可用区） |
+ * |---|---|---|---|---|---|---|
+ * | time | **T6 日刻度** | 0.1207 | 0.1681 | 0.7585 | 0.6646 | 左 491、上 242、2218×957（主视觉） |
+ * | seconds | **S1 顶线** | 0.0 | 0.0 | 1.0 | 0.0403 | 贴顶满宽；h 只是命中区，线本身 3dp |
+ * | date | **D1 单行** | 0.0 | 0.0 | 1.0 | 0.125 | 贴顶满宽 |
+ * | status | **C2 文字行** | 0.0 | 0.0 | **0.196** | 0.0625 | **左上角**；宽度为容纳电脑名而加宽 |
+ * | perf | **P1 单行** | 0.0 | 0.6639 | 0.4152 | 0.3361 | 左下方块；**默认隐藏**（本期无数据） |
+ * | brand | **B1 角落小字** | 0.8187 | 0.8625 | 0.1813 | 0.1375 | 右下角；**默认显示**（90JL2 时隐藏） |
  *
- * **两处与 90JL2 不同的产品决定**（使用者 2026-11-28 拍板，均已写进协议 §四.4）：
- * 1. `status` 从右上角搬到左上角，框也比原来的 8dp 大很多（为将来的 C5 胶囊留位）；
- * 2. `brand` 改为默认显示（原文案 MMMIKUUU + 版本号，低对比 50%）。
+ * **三处与 90JL2 不同的产品决定**（使用者 2026-11-28 拍板，均已写进协议 §四.4）：
+ * 1. `status` 从右上角搬到左上角，框也比原来的 8dp 大很多；
+ * 2. `brand` 改为默认显示（原文案 MMMIKUUU + 版本号，低对比 50%）；
+ * 3. 六个模块全部指定了变体（**T6 / S1 / D1 / C2 / P1 / B1**）；其中 `status` 的 C2 需要
+ *    完整显示电脑名，按 §四.4 的实测把框宽从 0.0961 加宽到 **0.196**。
  *
  * **已知重叠（不是 bug，是数据本身如此）**：`seconds`、`date`、`status` 三者都以 y = 0 起框，
  * 在归一化坐标里互相重叠；层级（z）决定谁在上：`status 50 > seconds 40 > date 35`。
  * 渲染端（90JL3）按 z 顺序画即可，不需要额外处理。
+ * `status` 加宽到 0.196 之后，它与 `date` 的重叠从 281×90px 变成 **573×90px**（仍然按 z 处理）。
  */
 val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
-    // 时间：两张卡并排居中，w 由使用者 2026-11-28 在样片工作台微调（0.7586 → 0.7585）
+    // 时间：**T6 日刻度**（使用者 2026-11-28 选定变体）；坐标来自其导出的样片 JSON
     ClockModule(
         id = "time",
         kind = ClockModuleKind.TIME,
@@ -257,9 +260,10 @@ val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
         w = 0.7585f,
         h = 0.6646f,
         scale = 1f,
-        z = 30
+        z = 30,
+        style = "T6"
     ),
-    // 秒线：贴框顶、满宽；h 只是给编辑器留的命中区（线本身固定 3dp）
+    // 秒线：**S1 顶线**；贴框顶、满宽（h 只是给编辑器留的命中区，线本身固定 3dp）
     ClockModule(
         id = "seconds",
         kind = ClockModuleKind.SECONDS,
@@ -269,9 +273,10 @@ val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
         w = 1f,
         h = 0.0403f,
         scale = 1f,
-        z = 40
+        z = 40,
+        style = "S1"
     ),
-    // 日期：贴可用区域顶部、满宽
+    // 日期：**D1 单行小字**；贴可用区域顶部、满宽
     ClockModule(
         id = "date",
         kind = ClockModuleKind.DATE,
@@ -281,21 +286,25 @@ val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
         w = 1f,
         h = 0.125f,
         scale = 1f,
-        z = 35
+        z = 35,
+        style = "D1"
     ),
-    // 状态：左上角（使用者 2026-11-28 拍板：从右上角搬到左上角）
+    // 状态：**C2 文字行**；左上角。
+    // 宽度 0.0961 → **0.196**：C2 完整显示「● 在线 <PC_NAME>」需要约 572px（基准设备），
+    // 即 0.1957 归一化宽，原框只有 281px 会被截断，使用者 2026-11-28 拍板加宽。
     ClockModule(
         id = "status",
         kind = ClockModuleKind.STATUS,
         visible = true,
         x = 0f,
         y = 0f,
-        w = 0.0961f,
+        w = 0.196f,
         h = 0.0625f,
         scale = 1f,
-        z = 50
+        z = 50,
+        style = "C2"
     ),
-    // 性能：左下方块；默认隐藏（本期没有数据，90JM 接完再由使用者打开）
+    // 性能：**P1 单行**；左下方块，默认隐藏（本期没有数据，90JM 接完再由使用者打开）
     ClockModule(
         id = "perf",
         kind = ClockModuleKind.PERF,
@@ -305,9 +314,10 @@ val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
         w = 0.4152f,
         h = 0.3361f,
         scale = 1f,
-        z = 20
+        z = 20,
+        style = "P1"
     ),
-    // 标识：右下角；使用者 2026-11-28 拍板改为**默认显示**
+    // 标识：**B1 角落小字**；右下角，默认显示
     ClockModule(
         id = "brand",
         kind = ClockModuleKind.BRAND,
@@ -317,7 +327,8 @@ val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
         w = 0.1813f,
         h = 0.1375f,
         scale = 1f,
-        z = 10
+        z = 10,
+        style = "B1"
     )
 )
 
@@ -553,7 +564,7 @@ object ClockVariants {
         fallbackStyle = "D1"
     )
 
-    // ---- status：C1（默认圆点）/ C5（胶囊徽标）----
+    // ---- status：C1（默认圆点）/ C2（文字行）/ C5（胶囊徽标）----
 
     /** C1 圆点：现状形态，8dp 点。 */
     val STATUS_C1 = ClockVariant(
@@ -566,6 +577,25 @@ object ClockVariants {
         floorH = 0.01f,
         font = "无字号：点径 Tokens.Space.sm 8dp × scale；文字进 contentDescription",
         fallbackStyle = ""
+    )
+
+    /**
+     * C2 文字行：圆点 + 在线 / 离线 + 电脑名，一行排开（使用者 2026-11-28 追加选定）。
+     *
+     * 尺寸口径来自实测：基准设备可用区 2924px 宽，8dp 点(28px) + 间隙 21px + 「在线」98px
+     * + 间隙 21px + `<PC_NAME>`(15 字符 ×14sp，约 404px) ≈ **572px ≈ 0.1957 归一化宽**。
+     * 所以推荐最小宽定 0.196；低于 0.196 时电脑名会被省略号截断（这是该变体的固有代价）。
+     */
+    val STATUS_C2 = ClockVariant(
+        kind = ClockModuleKind.STATUS,
+        style = "C2",
+        name = "文字行",
+        minW = 0.196f,
+        minH = 0.04f,
+        floorW = 0.12f,
+        floorH = 0.03f,
+        font = "Font.body 14sp × scale；圆点同 C1（8dp × scale）；电脑名超宽走省略号",
+        fallbackStyle = "C1"
     )
 
     /** C5 胶囊徽标：点 + 在线态 + 电脑名，装在胶囊里。 */
@@ -666,13 +696,13 @@ object ClockVariants {
     /**
      * 全部已登记的变体（顺序 = 文档顺序；每类的**第一个是默认变体**）。
      *
-     * 只收使用者选定的：time 4 种、seconds 1 种、date 2 种、status 2 种、perf 4 种、brand 2 种，共 15 个。
+     * 只收使用者选定的：time 4 种、seconds 1 种、date 2 种、status 3 种、perf 4 种、brand 2 种，共 16 个。
      */
     val all: List<ClockVariant> = listOf(
         TIME_T1, TIME_T2, TIME_T5, TIME_T6,
         SECONDS_S1,
         DATE_D1, DATE_D2,
-        STATUS_C1, STATUS_C5,
+        STATUS_C1, STATUS_C2, STATUS_C5,
         PERF_P1, PERF_P3, PERF_P4, PERF_P5,
         BRAND_B1, BRAND_B3
     )
@@ -825,7 +855,7 @@ fun ClockLayout.asPreset(id: String, name: String): ClockPreset =
  */
 object ClockPresets {
 
-    /** 经典翻页：与 [DEFAULT_CLOCK_LAYOUT] **逐字段相同**，套用它 = 恢复现状外观。 */
+    /** 默认定稿：与 [DEFAULT_CLOCK_LAYOUT] **逐字段相同**，套用它 = 恢复默认外观。 */
     const val ID_CLASSIC: String = "classic"
 
     /** 仪表读数：T2 读数板当主视觉。 */
@@ -834,10 +864,17 @@ object ClockPresets {
     /** 竖构时刻表：T5 竖排 + D2 竖排日期 + C5 胶囊 + B3 竖排标识。 */
     const val ID_VERTICAL: String = "vertical"
 
-    /** 经典翻页（默认剧本）：style 全部留空 = 各类型默认变体，外观与升级前一致。 */
+    /**
+     * 默认定稿（原「经典翻页」）：**直接引用 [DEFAULT_CLOCK_MODULES]**，套用它 = 一键回到默认外观。
+     *
+     * 名字在 2026-11-28 改过一次：默认布局不再全是各类型的默认变体，
+     * 而是使用者逐个指定的 T6 / S1 / D1 / C2 / P1 / B1，
+     * 所以再叫「经典翻页」会误导（它现在演的是「日刻度」）。
+     * **id 保持 `classic` 不变**，避免已经存过 `classic` 的地方失效。
+     */
     val CLASSIC: ClockPreset = ClockPreset(
         id = ID_CLASSIC,
-        name = "经典翻页",
+        name = "默认定稿",
         layout = ClockLayout(
             orientation = ClockLayout.ORIENTATION_LANDSCAPE,
             modules = DEFAULT_CLOCK_MODULES
@@ -1022,7 +1059,7 @@ object ClockPresets {
         )
     )
 
-    /** 全部预设（第一套是「恢复现状」用的经典翻页）。 */
+    /** 全部预设（第一套是「恢复默认」用的默认定稿）。 */
     val all: List<ClockPreset> = listOf(CLASSIC, INSTRUMENT, VERTICAL)
 
     /** 按 id 取预设；没有就返回 null（调用方自己决定要不要提示）。 */

@@ -191,9 +191,12 @@ class ClockLayoutTest {
         assertEquals(0.125f, date.h, 0.0001f)
 
         val status = DEFAULT_CLOCK_LAYOUT.module("status")!!
-        assertEquals("状态点在左上角（90JL2A 拍板从右上角搬过来）", 0f, status.x, 0.0001f)
+        assertEquals("状态在左上角（90JL2A 拍板从右上角搬过来）", 0f, status.x, 0.0001f)
         assertEquals(0f, status.y, 0.0001f)
-        assertEquals("框比 8dp 圆点大得多，为将来的胶囊变体留位", 0.0961f, status.w, 0.0001f)
+        assertEquals(
+            "宽度加宽到 0.196，才能完整放下 C2 的「● 在线 <PC_NAME>」",
+            0.196f, status.w, 0.0001f
+        )
         assertEquals(0.0625f, status.h, 0.0001f)
         assertTrue("状态必须显示", status.visible)
 
@@ -210,6 +213,50 @@ class ClockLayoutTest {
         assertEquals(DEFAULT_CLOCK_LAYOUT, resolveClockLayout(DEFAULT_CLOCK_LAYOUT))
     }
 
+    /**
+     * 90JL2A 新增：默认布局里六个模块的变体必须就是使用者选定的那六个。
+     *
+     * 使用者 2026-11-28 逐条指定：**T6 / S1 / D1 / C2 / P1 / B1**。
+     * 这条用例的作用是：谁把默认变体改回别的值，会立刻红，避免"升级后第一眼就换了个样式"。
+     */
+    @Test
+    fun defaultLayoutUsesTheVariantsChosenByUser() {
+        assertEquals("time 用 T6 日刻度", "T6", DEFAULT_CLOCK_LAYOUT.module("time")!!.style)
+        assertEquals("seconds 用 S1 顶线", "S1", DEFAULT_CLOCK_LAYOUT.module("seconds")!!.style)
+        assertEquals("date 用 D1 单行小字", "D1", DEFAULT_CLOCK_LAYOUT.module("date")!!.style)
+        assertEquals("status 用 C2 文字行", "C2", DEFAULT_CLOCK_LAYOUT.module("status")!!.style)
+        assertEquals("perf 用 P1 单行", "P1", DEFAULT_CLOCK_LAYOUT.module("perf")!!.style)
+        assertEquals("brand 用 B1 角落小字", "B1", DEFAULT_CLOCK_LAYOUT.module("brand")!!.style)
+
+        // 每个变体都必须能真的解析出来（不是靠兜底混过去的）
+        DEFAULT_CLOCK_LAYOUT.modules.forEach { module ->
+            val resolved = ClockVariants.find(module.kind, module.style)
+            assertNotNull("${module.id} 的变体「${module.style}」必须在注册表里", resolved)
+            assertEquals("${module.id} 解析结果不许回落", module.style, resolved!!.style)
+        }
+    }
+
+    /**
+     * C2 的宽度必须真的够放「点 + 在线 + 电脑名」，否则等于"登记了却显示不全"。
+     *
+     * 口径：基准设备可用区 2924px 宽，完整一行实测约 572px → 0.1957 归一化。
+     * 这里断言框宽 ≥ 变体登记的 minW，把「加宽」这件事钉死在数据里。
+     */
+    @Test
+    fun statusBoxIsWideEnoughForC2() {
+        val status = DEFAULT_CLOCK_LAYOUT.module("status")!!
+        val c2 = ClockVariants.resolve(ClockModuleKind.STATUS, "C2")
+        assertEquals("C2", c2.style)
+        assertTrue(
+            "status 框宽 ${status.w} 必须 ≥ C2 的推荐最小宽 ${c2.minW}，否则电脑名会被截断",
+            status.w >= c2.minW
+        )
+        assertEquals(
+            "status 在默认布局下必须是完整形态",
+            ClockReadability.FULL,
+            status.readability()
+        )
+    }
     /**
      * 90JL2A 新增：默认布局里三个顶部模块的**已知重叠**必须如实存在，不许被谁"顺手"挪开。
      *
