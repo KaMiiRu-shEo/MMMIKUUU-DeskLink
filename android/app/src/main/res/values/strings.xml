@@ -571,4 +571,9 @@
          版本号由 BuildConfig.VERSION_NAME 传入（形如 MMMIKUUU v0.13.0）。
          不写死版本号，是因为这个模块的意义就是「一眼看出装的是哪一版」。 -->
     <string name="clock_brand_text">MMMIKUUU v%1$s</string>
+    <!-- ============ 任务 90JL4：表盘编辑模式（只做位置） ============ -->
+    <!-- 顶部提示条：一句话说清现在能做什么、怎么退出 -->
+    <string name="clock_edit_hint">拖动摆放 · 保存 / 取消</string>
+    <string name="clock_edit_save">保存</string>
+    <string name="clock_edit_cancel">取消</string>
 </resources>

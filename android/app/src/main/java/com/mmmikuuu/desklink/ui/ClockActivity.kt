@@ -93,7 +93,16 @@ class ClockActivity : ComponentActivity() {
                     reduceMotion = settings.appearance.reduceMotion,
                     layout = settings.clockLayout,
                     // 底纹开关（设置 → 外观 → 时钟页底纹）；默认开启
-                    backdrop = settings.appearance.clockBackdrop
+                    backdrop = settings.appearance.clockBackdrop,
+                    // 任务 90JL4：编辑模式点「保存」→ 写整份布局。
+                    //
+                    // 走 SettingsStore.submit()（设置改动的**唯一出口**），不另开写盘口子：
+                    // 防抖、版本检查、迁移、错误日志、saveState 全部照旧生效。
+                    // 这里传出去的 layout 已经在 ClockEditSession.save() 里归一化过，
+                    // 边界钳制不会漏（90JL3 报告 §七 第 1 条）。
+                    onSaveLayout = { edited ->
+                        store.submit(settings.copy(clockLayout = edited))
+                    }
                 )
             }
         }

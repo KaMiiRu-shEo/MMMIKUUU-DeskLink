@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.ClockLayout
 import com.mmmikuuu.desklink.net.PcStateProvider
-import com.mmmikuuu.desklink.ui.clock.modules.ClockBoard
+import com.mmmikuuu.desklink.ui.clock.edit.ClockEditHost
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
@@ -47,15 +47,22 @@ import java.time.LocalDateTime
  *    且默认关闭，见 `ClockBackdrop`）；
  * 3. 布局只能通过 `ClockLayoutMath.layoutFor` 取，不许直接读配置字段。
  *
+ * ### 任务 90JL4 加进来的事（只做位置）
+ * 长按 800ms 进入编辑 → 拖动模块 → 松手吸附 1/8 网格并钳制在可用区域内 →
+ * 保存（写整份布局）或取消（还原进入时的快照）。缩放 / 显隐 / 预设不在本卡。
+ * 手势全在 `ui/clock/edit/` 这个独立层里，[ClockBoard] 依旧**零 pointerInput**。
+ *
  * @param reduceMotion 「减少动效」开关：打开时翻页与漂移一律瞬时到位、不发生位移
  * @param layout 配置里存的布局；**null = 用默认布局**（老配置走这条，与改造前完全一致）
  * @param backdrop 是否铺网格 + 扫描线底纹（设置项，默认开启）
+ * @param onSaveLayout 编辑模式点「保存」时回调：整份 [ClockLayout] 交给调用方写盘
  */
 @Composable
 internal fun ClockScreen(
     reduceMotion: Boolean,
     layout: ClockLayout? = null,
-    backdrop: Boolean = true
+    backdrop: Boolean = true,
+    onSaveLayout: (ClockLayout) -> Unit = {}
 ) {
     val t = LocalTokens.current
     val clock = rememberSecondTick()
@@ -86,7 +93,8 @@ internal fun ClockScreen(
             reduceMotion = reduceMotion,
             dimAlpha = dim,
             drift = drift,
-            backdrop = backdrop
+            backdrop = backdrop,
+            onSaveLayout = onSaveLayout
         )
     }
 }
@@ -107,17 +115,20 @@ private fun ClockBoardWithDrift(
     reduceMotion: Boolean,
     dimAlpha: Float,
     drift: DriftOffset,
-    backdrop: Boolean
+    backdrop: Boolean,
+    onSaveLayout: (ClockLayout) -> Unit
 ) {
-    ClockBoard(
-        storedLayout = layout,
+    // 任务 90JL4：这里换成「表盘 + 编辑层」的总装。
+    // ClockBoard 的渲染逻辑一个字没改，只是它上面多了一层只在编辑态才存在的编辑层。
+    ClockEditHost(
+        layout = layout,
         tick = tick,
         status = status,
         reduceMotion = reduceMotion,
         dimAlpha = dimAlpha,
-        driftX = drift.x,
-        driftY = drift.y,
-        backdropOn = backdrop,
+        drift = drift,
+        backdrop = backdrop,
+        onSaveLayout = onSaveLayout,
         modifier = Modifier.fillMaxSize()
     )
 }
