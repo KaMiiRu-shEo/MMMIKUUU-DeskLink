@@ -343,24 +343,78 @@ class ClockVariantTest {
         assertEquals(ClockReadability.HIDDEN, ClockVariants.readability(t2, 0.10f, 0.05f))
     }
 
-    /** 跌破下限 → 自动换更简变体；更简的也放不下 → 返回 null（不画），不许崩。 */
+    /** 当前策略是「只缩小、不换变体」（使用者 2026-11-28 拍板），这是默认行为。 */
     @Test
-    fun effectiveDowngradesOrHidesBelowFloor() {
+    fun activePolicyIsShrinkOnly() {
+        assertEquals(
+            "当前策略必须是使用者拍板的「只缩小、不换变体」",
+            ClockDegradeMode.SHRINK_ONLY,
+            ClockDegradePolicy.ACTIVE
+        )
+    }
+
+    /** SHRINK_ONLY：跌到下限也原样返回同一个变体（不换样式、不返回 null）。 */
+    @Test
+    fun shrinkOnlyKeepsTheChosenVariant() {
         val t2 = ClockVariants.TIME_T2
-        assertEquals("够大就原样画", t2, ClockVariants.effective(t2, 0.6f, 0.4f))
+        assertEquals("够大原样", t2, ClockVariants.effective(t2, 0.6f, 0.4f, ClockDegradeMode.SHRINK_ONLY))
+        assertEquals(
+            "偏小也原样（只缩字号）",
+            t2,
+            ClockVariants.effective(t2, 0.16f, 0.12f, ClockDegradeMode.SHRINK_ONLY)
+        )
+        assertEquals(
+            "极小也不换、不隐藏 —— 使用者选的样式必须保住",
+            t2,
+            ClockVariants.effective(t2, 0.02f, 0.02f, ClockDegradeMode.SHRINK_ONLY)
+        )
+        // 模块级入口走的是同一个默认策略
+        val module = ClockModule(kind = ClockModuleKind.TIME, style = "T2", w = 0.05f, h = 0.03f)
+        assertEquals(t2, ClockVariants.effective(module))
+    }
+
+    /** 缩字号系数：按框相对推荐尺寸的比例，封顶 1.0、下限 0.5。 */
+    @Test
+    fun fitScaleShrinksProportionallyWithFloor() {
+        val t2 = ClockVariants.TIME_T2   // minW 0.36 / minH 0.22
+        assertEquals("达到推荐尺寸不缩", 1f, ClockVariants.fitScale(t2, 0.36f, 0.22f), 0.0001f)
+        assertEquals("比推荐大也不放大", 1f, ClockVariants.fitScale(t2, 0.80f, 0.60f), 0.0001f)
+        assertEquals("宽高都只有一半 → 缩到 0.5", 0.5f, ClockVariants.fitScale(t2, 0.18f, 0.11f), 0.0001f)
+        assertEquals("只有一边不够时取较小的那个", 0.5f, ClockVariants.fitScale(t2, 0.36f, 0.11f), 0.0001f)
+        assertEquals(
+            "再小也不低于下限",
+            ClockVariants.SHRINK_FLOOR,
+            ClockVariants.fitScale(t2, 0.001f, 0.001f),
+            0.0001f
+        )
+    }
+
+    /** SWAP_VARIANT（非当前策略）：跌破下限换更简变体；更简的也放不下 → null。 */
+    @Test
+    fun swapPolicyDowngradesOrHidesBelowFloor() {
+        val t2 = ClockVariants.TIME_T2
+        val swap = ClockDegradeMode.SWAP_VARIANT
+        assertEquals("够大就原样画", t2, ClockVariants.effective(t2, 0.6f, 0.4f, swap))
         assertEquals(
             "跌破下限就换成更简的 T1",
             ClockVariants.TIME_T1,
-            ClockVariants.effective(t2, 0.16f, 0.12f)
+            ClockVariants.effective(t2, 0.16f, 0.12f, swap)
         )
-        assertNull(
-            "连 T1 都放不下就只能不显示",
-            ClockVariants.effective(t2, 0.02f, 0.02f)
-        )
+        assertNull("连 T1 都放不下就只能不显示", ClockVariants.effective(t2, 0.02f, 0.02f, swap))
         assertNull(
             "没有更简变体的（圆点）跌到下限后只能不显示",
-            ClockVariants.effective(ClockVariants.STATUS_C1, 0.001f, 0.001f)
+            ClockVariants.effective(ClockVariants.STATUS_C1, 0.001f, 0.001f, swap)
         )
+    }
+
+    /** HIDE（非当前策略）：跌破下限直接不显示，不换变体。 */
+    @Test
+    fun hidePolicyDropsBelowFloor() {
+        val t2 = ClockVariants.TIME_T2
+        val hide = ClockDegradeMode.HIDE
+        assertEquals("够大照常画", t2, ClockVariants.effective(t2, 0.6f, 0.4f, hide))
+        assertEquals("偏小仍画原变体", t2, ClockVariants.effective(t2, 0.30f, 0.18f, hide))
+        assertNull("跌破下限就不显示", ClockVariants.effective(t2, 0.10f, 0.05f, hide))
     }
 
     /** 模块级入口：默认布局的 6 个模块在可读性上全都「完整」，升级后不会自己变小。 */
@@ -373,7 +427,7 @@ class ClockVariantTest {
                 module.readability()
             )
             assertEquals(
-                "${module.id} 必须能画出实际变体（不许被兜底掉）",
+                "${module.id} 必须画出它自己登记的那个变体",
                 module.variant(),
                 ClockVariants.effective(module)
             )

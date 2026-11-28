@@ -349,8 +349,8 @@ fun resolveClockLayout(stored: ClockLayout?): ClockLayout =
  * 只有三档，够用且好判断：
  * - [FULL]：达到变体推荐的最小尺寸，按完整形态画；
  * - [COMPACT]：低于推荐尺寸但仍在**可读性下限**之上，可以画（渲染端可自行收紧间距）；
- * - [HIDDEN]：跌破可读性下限，此时**不许硬画**：要么换更简的兜底变体（[ClockVariants.effective]），
- *   要么干脆不显示内容。
+ * - [HIDDEN]：跌破可读性下限。**怎么处置由 [ClockDegradePolicy] 决定**——
+ *   使用者 2026-11-28 拍板取「只缩小、不换变体」（见 [ClockDegradePolicy.SHRINK_ONLY]）。
  */
 enum class ClockReadability {
 
@@ -360,8 +360,48 @@ enum class ClockReadability {
     /** 简化形态：偏小但仍可读（渲染端可收紧留白，但字不许再缩）。 */
     COMPACT,
 
-    /** 跌破可读性下限：不许硬画，走兜底或隐藏。 */
+    /**
+     * 跌破可读性下限。
+     *
+     * 注意：这**只表示"框已经比推荐值小很多"**，不表示"一定不能画"。
+     * 到底换变体、等比缩字号还是不显示，由 [ClockDegradePolicy] 决定（调用方传入）。
+     */
     HIDDEN
+}
+
+/**
+ * 跌破可读性下限时（[ClockReadability.HIDDEN]）的处置策略。
+ *
+ * 三种都实现好了、单测都覆盖了，切换只改 [ClockDegradePolicy.ACTIVE] 一个常量，
+ * 渲染端（90JL3）不需要写分支——这也是当初把它做成策略而不是写死的原因：
+ * 使用者在 90JL2A 收尾时拍板「只缩小、不换变体」，但同一件事在不同设备上可能想要不同答案。
+ */
+enum class ClockDegradeMode {
+
+    /**
+     * **只缩小、不换变体**（使用者 2026-11-28 拍板，当前默认）。
+     *
+     * 保持使用者选的变体，按 [ClockVariants.fitScale] 等比缩字号让内容塞进框；
+     * 不换样式、也不会突然消失。代价是极小框里字会看不清——这是使用者明确接受的取舍。
+     */
+    SHRINK_ONLY,
+
+    /** 自动换更简的同类变体（[ClockVariant.fallbackStyle]）；更简的也放不下就不显示。 */
+    SWAP_VARIANT,
+
+    /** 跌破下限就不显示内容（不换变体、也不缩字号）。 */
+    HIDE
+}
+
+/**
+ * 降级策略的当前取值（唯一切换点）。
+ *
+ * 改这里 = 改全局行为；单测对三种模式都有用例，所以改完重跑 test 就知道有没有破。
+ */
+object ClockDegradePolicy {
+
+    /** 当前生效的策略：使用者在 90JL2A 收尾时选定「只缩小、不换变体」。 */
+    val ACTIVE: ClockDegradeMode = ClockDegradeMode.SHRINK_ONLY
 }
 
 /**
@@ -674,15 +714,55 @@ object ClockVariants {
     }
 
     /**
+     * 框太小时**等比缩字号**的系数（只在 [ClockDegradeMode.SHRINK_ONLY] 下使用）。
+     *
+     * 口径：框相对推荐最小尺寸「有多大」，就缩多少，**封顶到 [SHRINK_FLOOR]**：
+     * 例如 `time:T2` 框 0.18 × 0.11（推荐 0.36 × 0.22），宽高都只有一半 → 返回 0.5；
+     * 再小也不会低于 0.5（再小就不是"看不清"而是"看不见"，那时暴露给编辑器更合适）。
+     *
+     * 渲染端用法：`fontSize = 令牌档 × module.scale × ClockVariants.fitScale(...)`。
+     */
+    fun fitScale(variant: ClockVariant, w: Float, h: Float): Float {
+        val kx = if (variant.minW > 0f) w / variant.minW else 1f
+        val ky = if (variant.minH > 0f) h / variant.minH else 1f
+        return minOf(1f, kx, ky).coerceAtLeast(SHRINK_FLOOR)
+    }
+
+    /** 等比缩字号的最低系数：再小就不是可读性问题了，交回编辑器提示用户。 */
+    const val SHRINK_FLOOR: Float = 0.5f
+
+    /**
      * 跌到可读性下限时该画什么（协议 v2 §自由度规则的核心函数）。
      *
-     * - 够大（FULL / COMPACT）→ 原样返回，**不许**因为「想省事」就提前降级；
-     * - 跌到 HIDDEN → 沿 [ClockVariant.fallbackStyle] 换成更简的变体；
-     * - 更简的也放不下，或根本没有更简的（例如圆点）→ 返回 null，表示**这段内容不显示**。
+     * **行为完全由 [ClockDegradePolicy.ACTIVE] 决定**（使用者 2026-11-28 拍板取「只缩小、不换变体」）：
      *
-     * 渲染端拿到 null 就画空（不是崩溃、也不是画一半）。递归最多 4 层，注册表里不存在环。
+     * - `SHRINK_ONLY`（当前）：**永远原样返回这个变体**，不换样式、也不返回 null；
+     *   框小就靠 [fitScale] 缩字号，渲染端照常画。
+     * - `SWAP_VARIANT`：沿 [ClockVariant.fallbackStyle] 换成更简的同类变体；
+     *   更简的也放不下 → 返回 null（这段内容不显示）。
+     * - `HIDE`：跌到 HIDDEN 直接返回 null。
+     *
+     * 任何模式都**不抛异常**；[ClockDegradeMode.SWAP_VARIANT] 的递归上限 4 层，注册表里不存在环。
      */
-    fun effective(variant: ClockVariant, w: Float, h: Float): ClockVariant? {
+    fun effective(
+        variant: ClockVariant,
+        w: Float,
+        h: Float,
+        policy: ClockDegradeMode = ClockDegradePolicy.ACTIVE
+    ): ClockVariant? = when (policy) {
+        // 只缩小、不换变体：样式永远不变，框小由 fitScale 负责
+        ClockDegradeMode.SHRINK_ONLY -> variant
+
+        // 跌破下限就不显示
+        ClockDegradeMode.HIDE ->
+            if (readability(variant, w, h) == ClockReadability.HIDDEN) null else variant
+
+        // 换更简的同类变体；更简的也放不下就不显示
+        ClockDegradeMode.SWAP_VARIANT -> swapOrHide(variant, w, h)
+    }
+
+    /** [ClockDegradeMode.SWAP_VARIANT] 的实现：沿兜底链往下找，找不到能画的就返回 null。 */
+    private fun swapOrHide(variant: ClockVariant, w: Float, h: Float): ClockVariant? {
         var current: ClockVariant? = variant
         var guard = 0
         while (current != null && guard < 4) {
@@ -697,8 +777,10 @@ object ClockVariants {
      * 模块级快捷入口：按模块自己的 [ClockModule.kind] / [ClockModule.style] / 框尺寸，
      * 返回「实际该画哪个变体」，null = 不显示内容。
      */
-    fun effective(module: ClockModule): ClockVariant? =
-        effective(module.variant(), module.w, module.h)
+    fun effective(
+        module: ClockModule,
+        policy: ClockDegradeMode = ClockDegradePolicy.ACTIVE
+    ): ClockVariant? = effective(module.variant(), module.w, module.h, policy)
 }
 
 /**
