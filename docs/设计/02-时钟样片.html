@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MMMIKUUU · 时钟页视觉样片 · 变体矩阵 + 4 套排版剧本</title>
+<title>MMMIKUUU · 时钟页视觉样片 · 30 变体 + 自定义排版</title>
 <!--
-  90JL1 · 时钟页视觉样片（变体矩阵 + 排版剧本）
+  90JL1 · 时钟页视觉样片（第三版：变体库 + 自定义工作台）
   单文件、零外部资源：没有 CDN、没有网络字体、没有图片、没有图标库。
-  两种画面：
-    ① 变体矩阵 —— 6 个模块 × 3 种样式 = 18 个小样，每格 320×144；
-    ② 排版剧本 —— 4 套完整舞台（3200×1440，20:9），等比缩放到窗口，可切换。
+  两块内容：
+    ① 变体库 —— 6 个模块 × 5 种样式 = 30 个小样；
+    ② 自定义 —— 3200×1440 舞台，模块可拖动、可改大小、可换样式、可调字号、可显隐，
+       坐标实时换算成 90JL2 的归一化值，可一键导出 JSON。
   坐标口径与 90JL2 一致：归一化相对「可用区 2924×1440」（左右各 138px 刘海安全区）。
   颜色只取 DESIGN.md §二 的令牌值（深 / 浅两套，逐条列在下面的变量里）。
   网格与扫描线照抄 00-视觉样片.html 的 .desk-stage：1px 细线、32px 间距、极暗线色、叠扫描线。
@@ -22,7 +23,7 @@
   --sans:"Segoe UI","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
   --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
   /* 当前缩放：舞台被 transform 缩小后，网格与扫描线要按「屏幕像素」保持 1px / 32px，
-     所以统一除以 --s。矩阵小样不缩放，--s 就是 1。 */
+     所以统一除以 --s。变体库小样不缩放，--s 就是 1。 */
   --s:1;
   --hair:calc(1px / var(--s));
   --grid-size:calc(32px / var(--s)) calc(32px / var(--s));
@@ -41,9 +42,8 @@ html[data-theme="dark"]{
   --danger:#FB7185;
   --line:#2A3241;          /* line 描边 */
   --lineStrong:#4B586D;
-  /* 网格与扫描线（深色）：线色 #1B2230，极暗，只当底纹 */
-  --gridline:#1B2230;
-  --scan:rgba(11,11,16,.20);          /* 取 page 色，只调透明度 */
+  --gridline:#1B2230;      /* 网格线，极暗 */
+  --scan:rgba(11,11,16,.20);
   --grid-bg:linear-gradient(var(--gridline) var(--hair), transparent 0),
             linear-gradient(90deg, var(--gridline) var(--hair), transparent 0);
 }
@@ -61,8 +61,7 @@ html[data-theme="light"]{
   --danger:#B42318;
   --line:#C8D1DE;
   --lineStrong:#8A97A9;
-  /* 浅色线色按要求为 #C2CFDE */
-  --gridline:#C2CFDE;
+  --gridline:#C2CFDE;      /* 浅色线色按要求 #C2CFDE */
   --scan:rgba(17,24,39,.07);
   --grid-bg:linear-gradient(var(--gridline) var(--hair), transparent 0),
             linear-gradient(90deg, var(--gridline) var(--hair), transparent 0);
@@ -88,7 +87,6 @@ kbd{
   padding:2px 4px;border:1px solid var(--line);border-radius:4px;color:var(--ink2);
 }
 
-/* 顶栏（吸顶） */
 .bar{
   position:sticky;top:0;z-index:100;
   display:flex;align-items:center;justify-content:space-between;
@@ -119,17 +117,16 @@ kbd{
 .seg button+button{border-left:1px solid var(--line)}
 .seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
 
-/* 正文区 */
 main{max-width:1420px;margin:0 auto;padding:0 24px 40px}
 .sec{padding-top:34px}
-.sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
 .sec-head h2{margin:0;font-size:20px;font-weight:600;letter-spacing:.01em;display:flex;align-items:center;gap:10px}
 .sec-head h2 b{
   display:inline-grid;place-items:center;width:24px;height:24px;
   border:1px solid var(--accent);border-radius:4px;
   font-family:var(--mono);font-size:11px;font-weight:400;color:var(--accent);
 }
-.sec-head p{margin:0;max-width:780px;font-size:13px;line-height:1.7;color:var(--ink3)}
+.sec-head p{margin:0;max-width:820px;font-size:13px;line-height:1.7;color:var(--ink3)}
 .sec-head code{font-family:var(--mono);font-size:12px;color:var(--ink2)}
 .legend{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .chip{
@@ -140,19 +137,19 @@ main{max-width:1420px;margin:0 auto;padding:0 24px 40px}
 .chip b{color:var(--ink2);font-weight:400}
 
 /* ============================================================
-   二、变体矩阵
+   二、变体库（6 行 × 5 列，小样随列宽等比缩放）
    ============================================================ */
 .matrix-scroll{overflow-x:auto;padding-bottom:6px}
 .matrix{
   display:grid;
-  grid-template-columns:repeat(3,320px);
-  gap:10px 14px;
-  min-width:1000px;
+  grid-template-columns:repeat(5,minmax(0,1fr));
+  gap:10px 12px;
+  min-width:1180px;
 }
 .rowhead{
   grid-column:1 / -1;
   display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
-  margin-top:10px;padding-bottom:5px;
+  margin-top:12px;padding-bottom:5px;
   border-bottom:1px solid var(--line);
 }
 .rowhead:first-child{margin-top:0}
@@ -161,14 +158,15 @@ main{max-width:1420px;margin:0 auto;padding:0 24px 40px}
 .cell{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}
 .cell-stage{
   position:relative;
-  width:100%;height:144px;
+  width:100%;
+  aspect-ratio:20 / 9;
   overflow:hidden;
   border:1px solid var(--line);
   background-color:var(--page);
   background-image:var(--grid-bg);
   background-size:var(--grid-size);
 }
-.cell-stage::after{ /* 扫描线：3 个屏幕像素透明 + 1 个屏幕像素的线 */
+.cell-stage::after{
   content:"";position:absolute;inset:0;z-index:90;pointer-events:none;
   background:repeating-linear-gradient(0deg,
     transparent 0 calc(3px / var(--s)),
@@ -178,35 +176,40 @@ main{max-width:1420px;margin:0 auto;padding:0 24px 40px}
 .cell figcaption b{font-family:var(--mono);font-size:11px;color:var(--ink2);font-weight:400}
 .cell figcaption span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* 「显示模块框」：矩阵小样直接给小样加边与标签（小样不缩放，10px 看得清） */
-html.show-boxes .cell-stage{outline:1px solid var(--accent);outline-offset:-1px}
-html.show-boxes .cell-stage::before{
+/* 「显示模块框」：所有模块（小样与舞台）共用一套标注，尺寸按 --s 反算，任何缩放下都是 1px 线与 10px 字 */
+html.show-boxes .mod{outline:var(--hair) solid var(--accent);outline-offset:calc(-1px / var(--s))}
+html.show-boxes .mod::before{
   content:attr(data-label);
   position:absolute;left:0;top:0;z-index:95;
-  padding:1px 4px;
-  font-family:var(--mono);font-size:10px;line-height:14px;
+  padding:calc(1px / var(--s)) calc(4px / var(--s));
+  font-family:var(--mono);font-size:calc(10px / var(--s));line-height:1.5;
   color:var(--accent);background:var(--page);
-  border-right:1px solid var(--accent);border-bottom:1px solid var(--accent);
+  border-right:var(--hair) solid var(--accent);
+  border-bottom:var(--hair) solid var(--accent);
+  pointer-events:none;
 }
 
 /* ============================================================
-   三、排版剧本：切换条 + 舞台
+   三、自定义工作台
    ============================================================ */
-.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
-.tab{
-  display:inline-flex;align-items:baseline;gap:8px;
-  padding:7px 14px;
+.build-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.tool{
+  display:inline-flex;align-items:center;gap:8px;
+  height:32px;padding:0 12px;
   border:1px solid var(--line);border-radius:4px;
-  background:var(--surface);
-  color:var(--ink3);font-size:14px;
+  background:var(--surface);color:var(--ink2);font-size:12px;
   transition:color 120ms linear,border-color 120ms linear;
 }
-.tab b{font-family:var(--mono);font-size:11px;font-weight:400;letter-spacing:.06em;color:var(--lineStrong)}
-.tab:hover{color:var(--ink2);border-color:var(--lineStrong)}
-.tab[aria-selected="true"]{color:var(--ink);border-color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
-.tab[aria-selected="true"] b{color:var(--accent)}
+.tool:hover{border-color:var(--accent);color:var(--ink)}
+.tool.primary{border-color:var(--accent);color:var(--accent)}
+.tool .led{width:8px;height:8px;border-radius:50%;background:var(--lineStrong)}
+.tool[aria-pressed="true"]{border-color:var(--accent);color:var(--ink)}
+.tool[aria-pressed="true"] .led{background:var(--accent)}
+.tool-note{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--ink3)}
 
-.stagewrap{display:flex;flex-direction:column;gap:8px}
+.build{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+@media (max-width:1100px){.build{grid-template-columns:minmax(0,1fr)}}
+.stagewrap{display:flex;flex-direction:column;gap:8px;min-width:0}
 .stagebox{
   position:relative;
   margin:0 auto;
@@ -221,15 +224,31 @@ html.show-boxes .cell-stage::before{
   background-color:var(--page);
   background-image:var(--grid-bg);
   background-size:var(--grid-size);
+  touch-action:none;
+  user-select:none;
+  -webkit-user-select:none;
 }
-.stage::after{ /* 扫描线，与 .desk-stage::after 同构 */
+.stage::after{
   content:"";position:absolute;inset:0;z-index:70;pointer-events:none;
   background:repeating-linear-gradient(0deg,
     transparent 0 calc(3px / var(--s)),
     var(--scan) calc(3px / var(--s)) calc(4px / var(--s)));
 }
-.screen{position:absolute;inset:0;display:none}
-.screen.on{display:block}
+/* 舞台里的模块：拖动用 grab，选中后右下角出现改大小的把手 */
+.mod{position:relative}
+.mod[data-vis="0"]{display:none}
+.stage .mod{position:absolute;cursor:grab}
+.stage .mod:active{cursor:grabbing}
+.mod.sel{outline:calc(2px / var(--s)) solid var(--accent);outline-offset:calc(-2px / var(--s));z-index:99 !important}
+.mod .handle{
+  display:none;
+  position:absolute;right:calc(-6px / var(--s));bottom:calc(-6px / var(--s));
+  width:calc(12px / var(--s));height:calc(12px / var(--s));
+  background:var(--accent);border:var(--hair) solid var(--page);
+  cursor:nwse-resize;z-index:100;
+}
+.mod.sel .handle{display:block}
+
 .stagecap{
   display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
   font-family:var(--mono);font-size:11px;letter-spacing:.03em;color:var(--ink3);
@@ -237,50 +256,63 @@ html.show-boxes .cell-stage::before{
 .stagecap b{color:var(--ink2);font-weight:400}
 .stagecap .sep{color:var(--lineStrong)}
 
-/* 模块框标注层（舞台被缩小，所以标签画在「屏幕像素」层，10px 仍然清楚） */
-.boxlayer{position:absolute;inset:0;z-index:80;pointer-events:none}
-.boxlayer[hidden]{display:none}
-.box{position:absolute;border:1px solid var(--accent);background:linear-gradient(180deg,rgba(34,211,238,.07),rgba(34,211,238,0))}
-.box .tag{
-  position:absolute;left:-1px;top:0;transform:translateY(-100%);
-  padding:0 4px;
-  font-family:var(--mono);font-size:10px;line-height:15px;letter-spacing:.04em;
-  color:var(--accent);background:var(--page);border:1px solid var(--accent);
+/* 样式选择卡：6 张，3 列 */
+.pickers{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+@media (max-width:1100px){.pickers{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:720px){.pickers{grid-template-columns:minmax(0,1fr)}}
+.pick{border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden}
+.pick-head{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line);background:var(--page);flex-wrap:wrap}
+.pick-head b{font-family:var(--mono);font-size:12px;color:var(--accent);font-weight:400}
+.pick-head span{font-size:12px;color:var(--ink3)}
+.pick-head .eye{
+  margin-left:auto;font-family:var(--mono);font-size:10px;letter-spacing:.06em;
+  padding:2px 6px;border:1px solid var(--line);border-radius:4px;color:var(--ink3);
+}
+.pick-head .stepper{margin-left:auto}
+.pick-head .stepper + .eye{margin-left:0}
+.pick-head .eye[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px}
+.vbtn{
+  padding:4px 8px;border:1px solid var(--line);border-radius:4px;
+  font-family:var(--mono);font-size:11px;color:var(--ink3);
+  transition:color 120ms linear,border-color 120ms linear;
   white-space:nowrap;
 }
-.box.flat .tag{transform:none;left:1px;top:1px}
+.vbtn:hover{border-color:var(--lineStrong);color:var(--ink2)}
+.vbtn[aria-pressed="true"]{border-color:var(--accent);color:var(--ink);background:var(--surfaceAlt)}
+.vbtn em{font-style:normal;color:var(--ink3);margin-left:4px}
+.vbtn[aria-pressed="true"] em{color:var(--accent)}
+.pick-foot{display:none}
+.stepper{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.stepper button{width:22px;height:22px;line-height:1;color:var(--ink2);font-size:13px}
+.stepper button:hover{color:var(--accent)}
+.stepper b{min-width:38px;text-align:center;font-family:var(--mono);font-size:11px;font-weight:400;color:var(--ink);border-left:1px solid var(--line);border-right:1px solid var(--line);line-height:22px}
 
-/* ============================================================
-   四、剧本参数区
-   ============================================================ */
-.scriptmeta{margin-top:16px;border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden}
-.meta-head{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--line)}
-.meta-head h3{margin:0;font-size:16px;font-weight:600;letter-spacing:.01em}
-.meta-head p{margin:4px 0 0;max-width:860px;font-size:13px;line-height:1.7;color:var(--ink2)}
-.pill{
-  display:inline-flex;align-items:center;gap:6px;
-  padding:2px 8px;border:1px solid var(--accent);border-radius:4px;
-  font-family:var(--mono);font-size:11px;color:var(--accent);white-space:nowrap;
+/* 坐标表 + 导出 */
+.coords{margin-top:16px;border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden}
+.coords-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--page)}
+.coords-head b{font-size:13px;font-weight:600}
+.coords-head span{font-family:var(--mono);font-size:11px;color:var(--ink3)}
+table.ct{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
+table.ct th,table.ct td{padding:5px 8px;text-align:right;color:var(--ink2);font-weight:400;border-bottom:1px solid var(--line)}
+table.ct th{font-size:10px;letter-spacing:.05em;color:var(--ink3);background:var(--page)}
+table.ct th:first-child,table.ct td:first-child{text-align:left;padding-left:14px;color:var(--ink)}
+table.ct td:nth-child(2),table.ct th:nth-child(2),
+table.ct td:nth-child(3),table.ct th:nth-child(3),
+table.ct td:nth-child(4),table.ct th:nth-child(4){text-align:left}
+table.ct tr:last-child td{border-bottom:0}
+table.ct tr.is-sel td{color:var(--accent)}
+.export{display:none;border-top:1px solid var(--line);padding:12px 14px;background:var(--page)}
+.export.on{display:block}
+.export textarea{
+  width:100%;min-height:190px;resize:vertical;
+  padding:10px 12px;border:1px solid var(--line);border-radius:4px;
+  background:var(--surface);color:var(--ink);
+  font-family:var(--mono);font-size:12px;line-height:1.6;
 }
-.meta-body{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:0}
-@media (max-width:900px){.meta-body{grid-template-columns:minmax(0,1fr)}}
-table.coords{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
-table.coords th,table.coords td{padding:5px 8px;text-align:right;color:var(--ink2);font-weight:400;border-bottom:1px solid var(--line)}
-table.coords th{font-size:10px;letter-spacing:.05em;color:var(--ink3);background:var(--page)}
-table.coords th:first-child,table.coords td:first-child{text-align:left;padding-left:18px;color:var(--ink)}
-table.coords td:nth-child(2),table.coords th:nth-child(2),
-table.coords td:nth-child(3),table.coords th:nth-child(3){text-align:left}
-table.coords tr.is-center td{color:var(--accent)}
-table.coords tr:last-child td{border-bottom:0}
-.meta-side{padding:14px 18px;border-left:1px solid var(--line);font-size:12px;line-height:1.7;color:var(--ink3)}
-@media (max-width:900px){.meta-side{border-left:0;border-top:1px solid var(--line)}}
-.meta-side b{color:var(--ink2);font-weight:600}
-.meta-side ul{margin:4px 0 10px;padding-left:16px}
-.meta-side li{margin:3px 0}
-.meta-note{margin:0;padding:11px 18px;border-top:1px solid var(--line);font-size:12px;line-height:1.75;color:var(--ink3)}
-.meta-note b{color:var(--ink2);font-weight:600}
+.export .row{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.export .msg{font-size:12px;color:var(--ink3)}
 
-/* 底部键盘提示 */
 .hint{
   display:flex;align-items:center;gap:14px;flex-wrap:wrap;
   padding:12px 24px;
@@ -292,24 +324,21 @@ table.coords tr:last-child td{border-bottom:0}
 .noscript{padding:16px 24px;color:var(--ink3)}
 
 /* ============================================================
-   五、18 个变体的样式（结构各不相同，不是换色 / 换字号）
+   四、30 个变体的样式（结构各不相同，不是换色 / 换字号）
    ============================================================ */
-.mod{position:relative}
 .v{width:100%;height:100%;display:flex;align-items:center;justify-content:center;position:relative}
 .fitbox{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:0}
 .fit{display:block;line-height:1;white-space:nowrap;font-weight:900;letter-spacing:-.05em;color:var(--ink);transform-origin:center center}
 
-/* —— time / T1 翻页卡：两块圆角卡 + 中缝，数字填满卡面 —— */
+/* —— time / T1 两张翻页卡 —— */
 .v.t1{align-items:stretch;gap:4.6%}
 .v.t1 .card{flex:1 1 0;background:var(--surface);border-radius:.55em;overflow:hidden}
 .v.t1 .fold{position:absolute;left:0;right:0;top:50%;height:.06em;margin-top:-.03em;background:var(--page)}
-
-/* —— time / T2 纯文字：无卡，数字直接压网格，冒号用强调色 —— */
+/* —— time / T2 纯文字（无卡） —— */
 .v.t2 .fitbox{width:100%;height:100%}
 .v.t2 .fit{letter-spacing:-.045em}
 .v.t2 .fit b{color:var(--accent);font-weight:900}
-
-/* —— time / T3 分段式：时 / 分各一栏，中间竖线 + 刻度 —— */
+/* —— time / T3 分段式 —— */
 .v.t3{align-items:stretch;gap:0}
 .v.t3 .col{flex:1 1 0;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;height:100%}
 .v.t3 .fitbox{width:100%;height:100%}
@@ -331,35 +360,55 @@ table.coords tr:last-child td{border-bottom:0}
     transparent 0 calc(var(--df,40px)*.5),
     var(--line) calc(var(--df,40px)*.5) calc(var(--df,40px)*.5 + 1px));
 }
+/* —— time / T4 单卡横排（一张卡装整组，中间一道切口） —— */
+.v.t4 .card{
+  display:flex;align-items:center;justify-content:center;
+  width:100%;height:100%;padding:0 3%;
+  background:var(--surface);border-radius:.55em;overflow:hidden;
+}
+.v.t4 .fitbox{flex:1 1 0;height:100%}
+.v.t4 .cut{flex:0 0 auto;width:.03em;height:64%;background:var(--page)}
+/* —— time / T5 描边大字（只描边、不填充） —— */
+.v.t5 .fitbox{width:100%;height:100%}
+.v.t5 .fit{color:transparent;-webkit-text-stroke:.014em var(--ink);letter-spacing:-.04em}
+@supports not ((-webkit-text-stroke:1px black)){.v.t5 .fit{color:var(--ink)}}
 
-/* —— seconds / S1 顶线：贴模块顶边、从中点向两侧生长 —— */
+/* —— seconds / S1 顶线 —— */
 .v.s1{align-items:flex-start}
 .s1 .trk{position:absolute;left:0;top:0;width:100%;height:3px;background:var(--line);opacity:.55}
 .s1 .fil{position:absolute;left:50%;top:0;height:3px;transform:translateX(-50%);background:var(--ink2);opacity:.72}
-
-/* —— seconds / S2 圆环：60 格刻度，已走过的格用强调色 —— */
+/* —— seconds / S2 60 格圆环 —— */
 .v.s2{display:grid;place-items:center}
 .v.s2 svg{width:100%;height:100%;display:block}
 .v.s2 line{stroke:var(--lineStrong);stroke-width:1.6;stroke-linecap:round}
 .v.s2 line.on{stroke:var(--accent);stroke-width:2}
 .v.s2 .s2n{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-  font-family:var(--mono);font-size:.5em;line-height:1;
-  color:var(--ink2);font-variant-numeric:tabular-nums;
+  font-family:var(--mono);font-size:.5em;line-height:1;color:var(--ink2);font-variant-numeric:tabular-nums;
 }
 .v.s2 .s2n em{font-style:normal;font-size:.7em;color:var(--ink3);margin-left:.1em}
-
-/* —— seconds / S3 数字：小号秒数 + 一条短进度条 —— */
+/* —— seconds / S3 数字 + 短进度条 —— */
 .v.s3{flex-direction:column;gap:.45em}
 .s3 .num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:1.6em;line-height:1;color:var(--ink)}
 .s3 .num em{font-style:normal;font-size:.42em;color:var(--ink3);margin-left:.12em}
 .s3 .bar{position:relative;width:72%;height:2px;background:var(--line);display:block}
 .s3 .bar b{position:absolute;left:0;top:0;bottom:0;background:var(--accent)}
+/* —— seconds / S4 底部刻度条（60 小格） —— */
+.v.s4 .segs{display:flex;justify-content:space-between;align-items:flex-end;width:100%;height:100%}
+.s4 .segs i{width:.12em;height:42%;background:var(--line)}
+.s4 .segs i:nth-child(5n+1){height:64%}
+.s4 .segs i.on{background:var(--accent)}
+/* —— seconds / S5 侧边竖条 —— */
+.v.s5{justify-content:flex-start}
+.s5 .rail{
+  position:relative;width:.55em;height:100%;background:var(--line);
+  background-image:repeating-linear-gradient(180deg,var(--lineStrong) 0 1px,transparent 1px .8em);
+}
+.s5 .rail b{position:absolute;left:0;right:0;bottom:0;background:var(--accent);opacity:.85}
 
 /* —— date / D1 单行小字 —— */
 .v.d1{white-space:nowrap;color:var(--ink3);letter-spacing:-.01em;font-size:1em;justify-content:center}
-
-/* —— date / D2 竖排：年 / 月 / 日 三行靠右，带一条竖线 —— */
+/* —— date / D2 竖排 —— */
 .v.d2{flex-direction:column;align-items:flex-end;justify-content:center;
   gap:.1em;line-height:1.08;padding-right:.55em;border-right:1px solid var(--line);
   font-family:var(--mono);font-variant-numeric:tabular-nums;color:var(--ink2)}
@@ -367,23 +416,32 @@ table.coords tr:last-child td{border-bottom:0}
 .v.d2 span:nth-child(2){font-size:.95em}
 .v.d2 span:nth-child(3){font-size:1.45em;color:var(--ink)}
 .v.d2 em{font-style:normal;font-size:.65em;color:var(--ink3);margin-top:.25em;letter-spacing:.12em}
-
-/* —— date / D3 大字：11.28 超大，年份与星期小字 —— */
+/* —— date / D3 大字 —— */
 .v.d3{flex-direction:column;align-items:flex-start;justify-content:center;line-height:1}
 .d3 .big{font-weight:900;font-size:3.2em;letter-spacing:-.04em;color:var(--ink)}
 .d3 .sub{font-family:var(--mono);font-size:.5em;color:var(--ink3);letter-spacing:.1em;margin-top:.5em}
+/* —— date / D4 胶囊标签 —— */
+.v.d4{justify-content:center}
+.d4 .pill{
+  border:1px solid var(--lineStrong);border-radius:999px;
+  padding:.28em .9em;white-space:nowrap;
+  font-family:var(--mono);font-size:.86em;letter-spacing:.06em;color:var(--ink2);
+}
+/* —— date / D5 分栏（报头式） —— */
+.v.d5{gap:.8em;font-family:var(--mono);white-space:nowrap;color:var(--ink3)}
+.d5 span{font-size:.92em}
+.d5 span:nth-child(3){color:var(--ink2)}
+.d5 i{width:1px;height:1em;background:var(--line)}
 
 /* —— status / C1 圆点 —— */
 .v.c1{justify-content:center}
 .c1 .dot{width:1em;height:1em;border-radius:50%;background:var(--success)}
-
-/* —— status / C2 文字行：点 + 状态 + 电脑名 —— */
+/* —— status / C2 文字行 —— */
 .v.c2{justify-content:flex-start;gap:.5em}
 .c2 .dot{width:.42em;height:.42em;border-radius:50%;background:var(--success);flex:0 0 auto}
 .c2 b{font-weight:600;color:var(--ink);font-size:1em;white-space:nowrap}
 .c2 span{font-family:var(--mono);color:var(--ink3);font-size:.72em;white-space:nowrap}
-
-/* —— status / C3 信号条：四格柱状 + 在线 + 电脑名 —— */
+/* —— status / C3 四格信号条 —— */
 .v.c3{justify-content:center;gap:.75em}
 .c3 .bars{display:flex;align-items:flex-end;gap:.16em;height:1.7em;flex:0 0 auto}
 .c3 .bars i{width:.34em;background:var(--success);border-radius:1px}
@@ -394,11 +452,27 @@ table.coords tr:last-child td{border-bottom:0}
 .c3 .lines{display:flex;flex-direction:column;gap:.12em;min-width:0}
 .c3 .lines b{font-weight:600;font-size:1.3em;line-height:1;color:var(--ink);white-space:nowrap}
 .c3 .lines em{font-style:normal;font-family:var(--mono);font-size:.42em;color:var(--ink3);letter-spacing:.06em;white-space:nowrap}
+/* —— status / C4 环形灯 —— */
+.v.c4{justify-content:center}
+.c4 .ring{
+  display:grid;place-items:center;
+  width:1em;height:1em;border:1px solid var(--success);border-radius:50%;
+}
+.c4 .ring b{width:.54em;height:.54em;border-radius:50%;background:var(--success)}
+/* —— status / C5 胶囊徽标 —— */
+.v.c5{justify-content:flex-start}
+.c5 .badge{
+  display:inline-flex;align-items:center;gap:.45em;
+  border:1px solid var(--lineStrong);border-radius:999px;
+  padding:.16em .7em;white-space:nowrap;
+}
+.c5 .dot{width:.4em;height:.4em;border-radius:50%;background:var(--success)}
+.c5 b{font-weight:600;color:var(--ink);font-size:.9em}
+.c5 em{font-style:normal;font-family:var(--mono);font-size:.6em;color:var(--ink3)}
 
 /* —— perf / P1 单行 —— */
 .v.p1{justify-content:flex-start;font-family:var(--mono);font-size:1em;color:var(--ink2);white-space:nowrap;font-variant-numeric:tabular-nums}
-
-/* —— perf / P2 三列：标签在上、数值在下，竖线分隔 —— */
+/* —— perf / P2 三列 —— */
 .v.p2{display:grid;grid-template-columns:repeat(3,1fr);align-items:stretch;
   border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .p2 div{display:flex;flex-direction:column;justify-content:center;gap:.2em;
@@ -406,8 +480,7 @@ table.coords tr:last-child td{border-bottom:0}
 .p2 div:first-child{border-left:0}
 .p2 em{font-style:normal;font-family:var(--mono);font-size:.5em;letter-spacing:.14em;color:var(--ink3)}
 .p2 b{font-family:var(--mono);font-size:1.3em;line-height:1;font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
-
-/* —— perf / P3 仪表：两个环形进度 + 温度 —— */
+/* —— perf / P3 双环仪表 —— */
 .v.p3{justify-content:center;gap:1.1em}
 .p3 .gauge{display:flex;flex-direction:column;align-items:center;gap:.4em}
 .p3 .ring{
@@ -423,27 +496,62 @@ table.coords tr:last-child td{border-bottom:0}
 .p3 .temp b{font-family:var(--mono);font-size:2.3em;line-height:1;font-weight:500;color:var(--warning);font-variant-numeric:tabular-nums}
 .p3 .temp b em{font-style:normal;font-size:.32em;color:var(--ink3)}
 .p3 .temp>em{font-style:normal;font-family:var(--mono);font-size:.4em;letter-spacing:.22em;color:var(--ink3)}
+/* —— perf / P4 横向条 —— */
+.v.p4{flex-direction:column;align-items:stretch;justify-content:center;gap:.34em}
+.p4 .row{display:flex;align-items:center;gap:.6em;font-family:var(--mono);font-size:.62em;color:var(--ink3)}
+.p4 .row em{font-style:normal;width:2.4em;letter-spacing:.08em}
+.p4 .track{position:relative;flex:1 1 auto;height:.5em;background:var(--line)}
+.p4 .track b{position:absolute;left:0;top:0;bottom:0;background:var(--accent)}
+.p4 .row i{font-style:normal;width:3em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+/* —— perf / P5 单表盘（带指针） —— */
+.v.p5{flex-direction:column;gap:.4em}
+.p5 .dial{
+  position:relative;width:4.2em;height:4.2em;border-radius:50%;
+  background:conic-gradient(from -90deg, var(--accent) calc(var(--p,0) * 1%), var(--line) 0);
+  display:grid;place-items:center;
+}
+.p5 .dial::before{content:"";position:absolute;inset:.42em;border-radius:50%;background:var(--page)}
+.p5 .dial span{position:relative;font-family:var(--mono);font-size:.8em;color:var(--ink);font-variant-numeric:tabular-nums}
+.p5 .dial span em{font-style:normal;font-size:.5em;color:var(--ink3)}
+.p5 .needle{
+  position:absolute;left:50%;top:50%;width:.03em;height:1.55em;
+  background:var(--warning);transform-origin:50% 0;
+  transform:rotate(calc(180deg + var(--p,0) * 3.6deg));
+}
+.p5 .cap{font-style:normal;font-family:var(--mono);font-size:.4em;letter-spacing:.22em;color:var(--ink3)}
 
 /* —— brand / B1 角落小字 —— */
 .v.b1{justify-content:flex-end;font-family:var(--mono);font-size:1em;color:var(--ink3);opacity:.5;letter-spacing:.02em;white-space:nowrap}
-
-/* —— brand / B2 底部居中：两侧细线 —— */
+/* —— brand / B2 底部居中 —— */
 .v.b2{gap:.9em;font-family:var(--mono);font-size:1em;color:var(--ink3);opacity:.5;white-space:nowrap}
 .b2 i{flex:1 1 0;max-width:5em;height:1px;background:var(--line)}
-
-/* —— brand / B3 竖排靠边：像侧标 —— */
+/* —— brand / B3 竖排侧标 —— */
 .v.b3{writing-mode:vertical-rl;gap:.7em;font-family:var(--mono);font-size:1em;color:var(--ink3);opacity:.5;letter-spacing:.22em}
 .b3 em{font-style:normal;font-size:.7em;letter-spacing:.1em;opacity:.85;writing-mode:horizontal-tb}
+/* —— brand / B4 方块标 —— */
+.v.b4{justify-content:flex-start;gap:.6em;font-family:var(--mono);font-size:1em;color:var(--ink3);opacity:.6;letter-spacing:.06em}
+.b4 .mark{width:.9em;height:.9em;border:1px solid var(--ink3);position:relative;flex:0 0 auto}
+.b4 .mark::before{content:"";position:absolute;left:25%;top:25%;right:25%;bottom:25%;background:var(--ink3)}
+.b4 em{font-style:normal;font-size:.7em;opacity:.7}
+/* —— brand / B5 顶部标尺（左名右版号，中间一条通栏细线） —— */
+.v.b5{gap:.8em;font-family:var(--mono);font-size:.9em;color:var(--ink3);opacity:.6;letter-spacing:.08em}
+.b5 .rule{flex:1 1 auto;height:1px;background:var(--line)}
+.b5 em{font-style:normal;font-size:.85em}
 
 /* ============================================================
-   六、开关状态：数据缺失
+   五、开关状态：数据缺失
    ============================================================ */
 .only-offline{display:none}
 html.nodata .only-online{display:none}
 html.nodata .only-offline{display:inline}
 html.nodata .c1 .dot,html.nodata .c2 .dot{background:var(--ink3)}
 html.nodata .c3 .bars i{background:var(--ink3)}
-html.nodata .p3 .ring{background:var(--line)}
+html.nodata .c4 .ring{border-color:var(--ink3)}
+html.nodata .c4 .ring b,html.nodata .c5 .dot{background:var(--ink3)}
+html.nodata .p3 .ring,html.nodata .p5 .dial{background:var(--line)}
+html.nodata .p4 .track b{background:var(--ink3)}
+html.nodata .s4 .segs i.on{background:var(--ink3)}
+html.nodata .s5 .rail b{background:var(--ink3)}
 
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 @media (max-width:720px){
@@ -461,7 +569,7 @@ html.nodata .p3 .ring{background:var(--line)}
     <span class="bar-mark">MMMIKUUU</span>
     <span class="bar-slash">/</span>
     <span class="bar-title">时钟页视觉样片</span>
-    <span class="bar-sub">90JL1 · 6 模块 × 3 变体 · 4 套剧本</span>
+    <span class="bar-sub">90JL1 · 30 变体 · 自定义排版</span>
   </div>
   <div class="bar-actions">
     <button class="switch" id="btn-boxes" aria-pressed="false">
@@ -479,70 +587,93 @@ html.nodata .p3 .ring{background:var(--line)}
 
 <main>
 
-  <!-- ======================= 一、变体矩阵 ======================= -->
+  <!-- ======================= 一、变体库 ======================= -->
   <section class="sec" id="sec-matrix">
     <div class="sec-head">
-      <h2><b>1</b>变体矩阵 · 18 格</h2>
-      <p>6 个模块 × 3 种样式。每格 320×144，同一时间 <code>21:47</code>、同一份数据（CPU 37% / 62° / GPU 12%、在线 · <PC_NAME>）。</p>
+      <h2><b>1</b>变体库 · 30 格</h2>
+      <p>6 个模块 × 5 种样式。同一时间 <code>21:47</code>、同一份数据（CPU 37% / 62° / GPU 12%、在线 · <PC_NAME>），每格标 <code>id/变体</code>。</p>
     </div>
     <div class="legend">
       <span class="chip">网格 <b>1px / 32px</b> + 扫描线</span>
-      <span class="chip">格内标注 <b>id/变体</b></span>
-      <span class="chip">打开「显示模块框」看每格的模块边界</span>
+      <span class="chip">小样随列宽等比缩放</span>
+      <span class="chip">按 <b>M</b> 看模块边界</span>
     </div>
     <div class="matrix-scroll"><div class="matrix" id="matrix"></div></div>
   </section>
 
-  <!-- ======================= 二、排版剧本 ======================= -->
-  <section class="sec" id="sec-scripts">
+  <!-- ======================= 二、自定义 ======================= -->
+  <section class="sec" id="sec-build">
     <div class="sec-head">
-      <h2><b>2</b>排版剧本 · 视觉中心各不同</h2>
-      <p>点标签或按 <kbd>1</kbd>–<kbd>4</kbd> 切换。每套都是完整舞台（3200×1440，等比缩放到窗口），下方列出所用变体与归一化坐标，可直接回填 <code>ClockLayout</code>。</p>
+      <h2><b>2</b>自定义排版</h2>
+      <p>拖动模块改位置、拖右下角小方块改大小、点下方按钮换样式。坐标实时按 90JL2 口径换算，可一键导出 JSON 回填 <code>ClockLayout</code>。</p>
     </div>
-    <div class="legend">
-      <span class="chip">归一化基准 <b>可用区 2924×1440</b>（左右各 138px 安全区）</span>
-      <span class="chip">坐标 = <b>(像素 − 138) ÷ 2924</b> 与 <b>像素 ÷ 1440</b></span>
+
+    <div class="build-tools">
+      <button class="tool" id="btn-snap" aria-pressed="false"><span class="led"></span>吸附 1/8<kbd>S</kbd></button>
+      <button class="tool" id="btn-reset">恢复协议默认</button>
+      <button class="tool" id="btn-showall">全部显示</button>
+      <button class="tool" id="btn-hideall">全部隐藏</button>
+      <button class="tool primary" id="btn-export">导出 JSON</button>
+      <span class="tool-note" id="selnote">未选中模块</span>
     </div>
-    <nav class="tabs" id="tabs" aria-label="剧本切换"></nav>
-    <div class="stagewrap">
-      <div class="stagebox" id="stagebox">
-        <div class="stage" id="stage"></div>
-        <div class="boxlayer" id="boxlayer" hidden></div>
+
+    <div class="build">
+      <div class="stagewrap">
+        <div class="stagebox" id="stagebox">
+          <div class="stage" id="stage"></div>
+        </div>
+        <div class="stagecap">
+          <span><b>舞台 3200 × 1440</b> · 20:9 · 缩放 <b id="zoomout">—</b></span>
+          <span>可用区 <b>2924 × 1440</b> <span class="sep">·</span> 左右各 138px 安全区 <span class="sep">·</span> 网格 <b>1px / 32px</b></span>
+        </div>
       </div>
-      <div class="stagecap">
-        <span><b>舞台 3200 × 1440</b> · 20:9 · 缩放 <b id="zoomout">—</b></span>
-        <span>网格 <b>1px / 32px</b> <span class="sep">·</span> 扫描线 <span class="sep">·</span> 秒线第 <b>47</b> 秒（80%）</span>
+      <div class="pickers" id="pickers"></div>
+    </div>
+
+    <div class="coords">
+      <div class="coords-head">
+        <b>当前坐标</b>
+        <span>归一化 = (像素 − 138) ÷ 2924 与 像素 ÷ 1440</span>
+      </div>
+      <table class="ct" id="coordtable">
+        <thead>
+          <tr><th>id</th><th>变体</th><th>显示</th><th>字号</th><th>x</th><th>y</th><th>w</th><th>h</th><th>框（px）</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div class="export" id="export">
+        <textarea id="exportText" spellcheck="false" readonly></textarea>
+        <div class="row">
+          <button class="tool" id="btn-copy">复制</button>
+          <span class="msg" id="copyMsg">可直接粘贴给我，或存成 ClockLayout 的 JSON。</span>
+        </div>
       </div>
     </div>
-    <div class="scriptmeta" id="scriptmeta"></div>
   </section>
 
 </main>
 
-<!-- ======================= 底部提示 ======================= -->
 <footer class="hint">
-  <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> 切剧本</span>
-  <span><kbd>←</kbd><kbd>→</kbd> 左右切</span>
   <span><kbd>M</kbd> 模块框</span>
   <span><kbd>D</kbd> 数据缺失</span>
   <span><kbd>T</kbd> 深浅主题</span>
+  <span><kbd>S</kbd> 1/8 吸附</span>
   <span class="spacer"></span>
-  <span>同一份数据 · 18 变体 · 4 套剧本</span>
+  <span>拖动移动 · 右下角改大小 · 点模块选中</span>
 </footer>
 
-<noscript><p class="noscript">这个页面用一段内联脚本生成 18 个小样与 4 套剧本，请允许脚本运行。</p></noscript>
+<noscript><p class="noscript">这个页面用一段内联脚本生成 30 个小样与自定义舞台，请允许脚本运行。</p></noscript>
 
 <script>
 (function(){
   "use strict";
 
   /* ============================================================
-     0. 变体注册表：6 个模块 × 3 个变体 = 18 格
-        每个变体的 html() 返回一段结构完全不同的标记，
-        不是「换颜色 / 换字号」。
+     0. 变体注册表：6 个模块 × 5 个变体 = 30 格
+        每个变体的 html() 返回结构完全不同的标记。
      ============================================================ */
 
-  /* 秒环的 60 格刻度：只生成一次，后面拼进 S2 */
+  /* 秒环的 60 格刻度 */
   function ringTicks(on){
     var out = "", i, a, c, s;
     for (i = 0; i < 60; i++){
@@ -555,8 +686,14 @@ html.nodata .p3 .ring{background:var(--line)}
     return out;
   }
 
+  /* 60 小格的刻度条（S4） */
+  function segBar(on){
+    var out = "", i;
+    for (i = 0; i < 60; i++) out += '<i' + (i < on ? ' class="on"' : '') + '></i>';
+    return out;
+  }
+
   var VAR = {
-    /* —— 时间：卡 / 纯文字 / 分段 —— */
     time: [
       { v:"T1", name:"翻页卡", cellFs:28, html:function(){
           return '<div class="v t1">'
@@ -575,10 +712,21 @@ html.nodata .p3 .ring{background:var(--line)}
             + '<div class="sep"><i></i></div>'
             + '<div class="col"><div class="fitbox"><span class="fit" data-text="47" data-rw=".9" data-rh=".78">47</span></div><em>分</em></div>'
             + '</div>';
+        } },
+      { v:"T4", name:"单卡横排", cellFs:28, html:function(){
+          return '<div class="v t4"><div class="card">'
+            + '<div class="fitbox"><span class="fit" data-text="21" data-rw=".88" data-rh=".82">21</span></div>'
+            + '<i class="cut"></i>'
+            + '<div class="fitbox"><span class="fit" data-text="47" data-rw=".88" data-rh=".82">47</span></div>'
+            + '</div></div>';
+        } },
+      { v:"T5", name:"描边大字", cellFs:28, html:function(){
+          return '<div class="v t5"><div class="fitbox">'
+            + '<span class="fit" data-text="21:47" data-rw=".96" data-rh=".92">21:47</span>'
+            + '</div></div>';
         } }
     ],
 
-    /* —— 秒：顶线 / 圆环 / 数字 —— */
     seconds: [
       { v:"S1", name:"顶线", cellFs:24, html:function(){
           return '<div class="v s1"><i class="trk"></i><i class="fil" style="width:80%"></i></div>';
@@ -590,10 +738,15 @@ html.nodata .p3 .ring{background:var(--line)}
       { v:"S3", name:"数字", cellFs:26, html:function(){
           return '<div class="v s3"><span class="num">47<em>s</em></span>'
             + '<i class="bar"><b style="width:80%"></b></i></div>';
+        } },
+      { v:"S4", name:"刻度条", cellFs:22, html:function(){
+          return '<div class="v s4"><span class="segs">' + segBar(48) + '</span></div>';
+        } },
+      { v:"S5", name:"竖条", cellFs:22, html:function(){
+          return '<div class="v s5"><i class="rail"><b style="height:80%"></b></i></div>';
         } }
     ],
 
-    /* —— 日期：单行 / 竖排 / 大字 —— */
     date: [
       { v:"D1", name:"单行小字", cellFs:20, html:function(){
           return '<div class="v d1"><span>2026 年 11 月 28 日 星期六</span></div>';
@@ -603,10 +756,15 @@ html.nodata .p3 .ring{background:var(--line)}
         } },
       { v:"D3", name:"大字", cellFs:26, html:function(){
           return '<div class="v d3"><span class="big">11.28</span><span class="sub">2026 · 星期六</span></div>';
+        } },
+      { v:"D4", name:"胶囊标签", cellFs:20, html:function(){
+          return '<div class="v d4"><span class="pill">2026.11.28 · 星期六</span></div>';
+        } },
+      { v:"D5", name:"分栏", cellFs:22, html:function(){
+          return '<div class="v d5"><span>2026</span><i></i><span>11 月 28 日</span><i></i><span>星期六</span></div>';
         } }
     ],
 
-    /* —— 状态：圆点 / 文字行 / 信号条 —— */
     status: [
       { v:"C1", name:"圆点", cellFs:28, html:function(){
           return '<div class="v c1"><i class="dot"></i></div>';
@@ -622,10 +780,17 @@ html.nodata .p3 .ring{background:var(--line)}
             + '<b class="only-online">在线</b><b class="only-offline">离线</b>'
             + '<em><PC_NAME></em>'
             + '</span></div>';
+        } },
+      { v:"C4", name:"环形灯", cellFs:30, html:function(){
+          return '<div class="v c4"><i class="ring"><b></b></i></div>';
+        } },
+      { v:"C5", name:"胶囊徽标", cellFs:24, html:function(){
+          return '<div class="v c5"><span class="badge"><i class="dot"></i>'
+            + '<b class="only-online">在线</b><b class="only-offline">离线</b>'
+            + '<em><PC_NAME></em></span></div>';
         } }
     ],
 
-    /* —— 性能：单行 / 三列 / 仪表 —— */
     perf: [
       { v:"P1", name:"单行", cellFs:19, html:function(){
           return '<div class="v p1">'
@@ -640,7 +805,7 @@ html.nodata .p3 .ring{background:var(--line)}
             + '<div><em>GPU</em><b class="only-online">12%</b><b class="only-offline">—</b></div>'
             + '</div>';
         } },
-      { v:"P3", name:"仪表", cellFs:26, html:function(){
+      { v:"P3", name:"双环仪表", cellFs:26, html:function(){
           return '<div class="v p3">'
             + '<div class="gauge"><div class="ring" style="--p:37">'
             +   '<span class="only-online">37<em>%</em></span><span class="only-offline">—</span>'
@@ -650,10 +815,22 @@ html.nodata .p3 .ring{background:var(--line)}
             + '</div><em>内存</em></div>'
             + '<div class="temp"><b class="only-online">62<em>°C</em></b><b class="only-offline">—</b><em>温度</em></div>'
             + '</div>';
+        } },
+      { v:"P4", name:"横向条", cellFs:24, html:function(){
+          return '<div class="v p4">'
+            + '<div class="row"><em>CPU</em><span class="track"><b class="only-online" style="width:37%"></b></span><i class="only-online">37%</i><i class="only-offline">—</i></div>'
+            + '<div class="row"><em>内存</em><span class="track"><b class="only-online" style="width:62%"></b></span><i class="only-online">62%</i><i class="only-offline">—</i></div>'
+            + '<div class="row"><em>GPU</em><span class="track"><b class="only-online" style="width:12%"></b></span><i class="only-online">12%</i><i class="only-offline">—</i></div>'
+            + '</div>';
+        } },
+      { v:"P5", name:"单表盘", cellFs:26, html:function(){
+          return '<div class="v p5">'
+            + '<div class="dial" style="--p:37"><i class="needle only-online"></i>'
+            +   '<span class="only-online">37<em>%</em></span><span class="only-offline">—</span>'
+            + '</div><em class="cap">CPU</em></div>';
         } }
     ],
 
-    /* —— 标识：角落 / 底部居中 / 竖排靠边 —— */
     brand: [
       { v:"B1", name:"角落小字", cellFs:18, html:function(){
           return '<div class="v b1"><span>MMMIKUUU v0.13.0</span></div>';
@@ -661,118 +838,87 @@ html.nodata .p3 .ring{background:var(--line)}
       { v:"B2", name:"底部居中", cellFs:16, html:function(){
           return '<div class="v b2"><i></i><span>DeskLink · MMMIKUUU v0.13.0</span><i></i></div>';
         } },
-      { v:"B3", name:"竖排靠边", cellFs:13, html:function(){
+      { v:"B3", name:"竖排侧标", cellFs:13, html:function(){
           return '<div class="v b3"><span>MMMIKUUU</span><em>v0.13.0</em></div>';
+        } },
+      { v:"B4", name:"方块标", cellFs:18, html:function(){
+          return '<div class="v b4"><i class="mark"></i><span>MMMIKUUU</span><em>v0.13.0</em></div>';
+        } },
+      { v:"B5", name:"顶部标尺", cellFs:17, html:function(){
+          return '<div class="v b5"><span>MMMIKUUU</span><i class="rule"></i><em>v0.13.0</em></div>';
         } }
     ]
   };
 
-  /* 矩阵每行的说明 */
   var MATRIX = [
-    { id:"time",    zh:"时间",     desc:"卡 / 纯文字 / 分段，都能当视觉中心" },
-    { id:"seconds", zh:"秒",       desc:"顶线 / 60 格圆环 / 数字+进度条" },
-    { id:"date",    zh:"日期",     desc:"单行 / 竖排 / 大字（D3 可当中心）" },
-    { id:"status",  zh:"连接状态", desc:"圆点 / 文字行 / 四格信号条（C3 可当中心）" },
-    { id:"perf",    zh:"性能",     desc:"单行 / 三列 / 双环仪表（P3 可当中心）" },
-    { id:"brand",   zh:"标识",     desc:"角落 / 底部居中 / 竖排靠边" }
+    { id:"time",    zh:"时间",     desc:"卡 / 纯文字 / 分段 / 单卡 / 描边" },
+    { id:"seconds", zh:"秒",       desc:"顶线 / 圆环 / 数字 / 刻度条 / 竖条" },
+    { id:"date",    zh:"日期",     desc:"单行 / 竖排 / 大字 / 胶囊 / 分栏" },
+    { id:"status",  zh:"连接状态", desc:"圆点 / 文字行 / 信号条 / 环形灯 / 胶囊" },
+    { id:"perf",    zh:"性能",     desc:"单行 / 三列 / 双环 / 横向条 / 单表盘" },
+    { id:"brand",   zh:"标识",     desc:"角落 / 居中 / 竖排 / 方块 / 标尺" }
   ];
 
-  var MODORDER = ["time","seconds","date","status","perf","brand"];
+  var ORDER = ["time","seconds","date","status","perf","brand"];
+  var ZH = { time:"时间", seconds:"秒", date:"日期", status:"状态", perf:"性能", brand:"标识" };
+
+  /* 可用区（与 90JL2 §四 的基准设备一致） */
+  var INSET = 138, UW = 2924, UH = 1440, SW = 3200, SH = 1440;
+
+  /* 每个模块的最小框（舞台像素） */
+  var MIN = {
+    time:[200,120], seconds:[80,20], date:[120,40],
+    status:[24,24], perf:[160,60], brand:[80,30]
+  };
+
+  /* 默认字号（舞台像素）：这里是「字号 ×1.0」的基准，改字号只乘 scale */
+  var BASEFS = { time:90, seconds:24, date:56, status:28, perf:42, brand:34 };
+
+  /* 90JL2 协议默认布局（舞台像素） */
+  function defaultLayout(){
+    return {
+      time:    { v:"T1", vis:true,  l:491,  t:242,  w:2218, h:957,  z:30, scale:1 },
+      seconds: { v:"S1", vis:true,  l:138,  t:0,    w:2924, h:29,   z:40, scale:1 },
+      date:    { v:"D1", vis:true,  l:138,  t:38,   w:2924, h:86,   z:35, scale:1 },
+      status:  { v:"C1", vis:true,  l:2992, t:42,   w:28,   h:28,   z:50, scale:1 },
+      perf:    { v:"P1", vis:false, l:194,  t:1283, w:702,  h:115,  z:20, scale:1 },
+      brand:   { v:"B1", vis:false, l:2655, t:1340, w:351,  h:58,   z:10, scale:1 }
+    };
+  }
+
+  /* 工作台的初始布局：6 个模块全显示，方便一进来就能拖 */
+  function startLayout(){
+    var d = defaultLayout();
+    d.perf.vis = true;
+    d.brand.vis = true;
+    return d;
+  }
+
+  var W = startLayout();
 
   /* ============================================================
-     1. 4 套排版剧本
-        坐标用舞台像素写（舞台 3200×1440），表格里再由像素换算成
-        「相对可用区 2924×1440」的归一化值，与 90JL2 协议同一口径。
-        每套的视觉中心不同：P2 的时间明显变小靠边，P3 的性能明显变大。
-     ============================================================ */
-  var SC = [
-    {
-      id:"p1", name:"P1 时间为主", center:"time",
-      lede:"全部让位给时间：两张翻页卡占屏高 66%，数字填满卡面。状态缩成右上角一个点，性能压成左下角一行小字。",
-      pros:"最稳、最像「一台钟」；远看最先读到时间。",
-      cons:"信息密度最低；两块卡的中缝会把视线切开。",
-      mods:[
-        { id:"time",    var:"T1", l:491,  t:242,  w:2218, h:957, z:30, fs:90 },
-        { id:"seconds", var:"S1", l:138,  t:0,    w:2924, h:29,  z:40 },
-        { id:"date",    var:"D1", l:138,  t:38,   w:2924, h:86,  z:35, fs:56 },
-        { id:"status",  var:"C1", l:2992, t:42,   w:28,   h:28,  z:50, fs:28 },
-        { id:"perf",    var:"P1", l:194,  t:1283, w:702,  h:115, z:20, fs:42 },
-        { id:"brand",   var:"B1", l:2655, t:1340, w:351,  h:58,  z:10, fs:34 }
-      ],
-      note:"这是 90JL2 协议默认布局的直系后代：六个模块的框与协议表逐项相同（time 491 242 2218 957、status 2992 42 28 28 …），只把样式换成了 T1 / S1 / D1 / C1 / P1 / B1。"
-    },
-    {
-      id:"p2", name:"P2 状态为主", center:"status",
-      lede:"「在线」被放到舞台正中并放大到 1.3em（约 195px 高），四格信号条跟着一起变成主视觉；时间退到左上角、只剩一行小字。",
-      pros:"桌搭状态下最想知道的其实是「电脑在不在线」，这套一眼就答。",
-      cons:"时间不再是第一眼；放大后的状态文字要一行放得下，长电脑名会挤。",
-      mods:[
-        { id:"time",    var:"T2", l:160,  t:72,   w:704,  h:158, z:30, fs:30 },
-        { id:"seconds", var:"S3", l:2742, t:86,   w:320,  h:115, z:40, fs:40 },
-        { id:"date",    var:"D2", l:2816, t:432,  w:224,  h:403, z:35, fs:40 },
-        { id:"status",  var:"C3", l:1000, t:380,  w:1200, h:520, z:50, fs:200 },
-        { id:"perf",    var:"P1", l:192,  t:1238, w:832,  h:86,  z:20, fs:44 },
-        { id:"brand",   var:"B2", l:1280, t:1332, w:640,  h:58,  z:10, fs:34 }
-      ],
-      note:"时间框只有 704 × 158（P1 是 2218 × 957），面积差约 20 倍；status 框 1200 × 520、字号 200px，是全场唯一的主视觉。这是「任何模块都能当中心」的第一处实证。"
-    },
-    {
-      id:"p3", name:"P3 性能为主", center:"perf",
-      lede:"两个环形仪表 + 温度数字撑满舞台中部（环径 4.4em × 110px ≈ 484px）；时间缩成右上角两块小翻页卡，日期与状态退到左右下角。",
-      pros:"桌搭 / 监控场景最有信息量；环与数字的层次比一行读数抓眼。",
-      cons:"仪表必须有真数据才成立（90JM 未接）；环的绘制成本比文字高。",
-      mods:[
-        { id:"time",    var:"T1", l:2532, t:79,   w:530,  h:230, z:30, fs:30 },
-        { id:"seconds", var:"S3", l:160,  t:86,   w:288,  h:101, z:40, fs:36 },
-        { id:"date",    var:"D1", l:160,  t:1260, w:1088, h:72,  z:35, fs:48 },
-        { id:"status",  var:"C2", l:2620, t:1253, w:442,  h:72,  z:50, fs:40 },
-        { id:"perf",    var:"P3", l:768,  t:288,  w:1664, h:835, z:20, fs:110 },
-        { id:"brand",   var:"B3", l:2934, t:700,  w:128,  h:360, z:10, fs:30 }
-      ],
-      note:"perf 框 1664 × 835 占屏 30%，环径约 484px、温度数字 253px；时间框只有 530 × 230（P1 的 1/18 面积），退到右上角。"
-    },
-    {
-      id:"p4", name:"P4 分屏", center:"—",
-      lede:"没有单一中心：上半屏是分段式时间（时 / 分各一栏，中间竖线刻度），下半屏是性能三列与状态点，像一块仪表台。",
-      pros:"信息量与构图最平衡；上下分区让「读时间」和「读状态」互不打扰。",
-      cons:"两半都在争注意力，第一眼不知道看哪；分屏要靠对齐才不显乱。",
-      mods:[
-        { id:"time",    var:"T3", l:950,  t:101,  w:1300, h:432, z:30, fs:160 },
-        { id:"seconds", var:"S1", l:138,  t:0,    w:2924, h:29,  z:40 },
-        { id:"date",    var:"D2", l:2816, t:806,  w:224,  h:346, z:35, fs:36 },
-        { id:"status",  var:"C1", l:2496, t:864,  w:128,  h:86,  z:50, fs:34 },
-        { id:"perf",    var:"P2", l:192,  t:835,  w:1664, h:317, z:20, fs:56 },
-        { id:"brand",   var:"B1", l:2560, t:1332, w:480,  h:58,  z:10, fs:34 }
-      ],
-      note:"T3 的栏高由脚本按框算（数字填满每栏），换分辨率不会失真；性能三列的行高由 56px 基准决定，落在 317px 的框里。"
-    }
-  ];
-
-  /* ============================================================
-     2. 状态与元素
+     1. 元素与状态
      ============================================================ */
   var root = document.documentElement;
   var matrixEl = document.getElementById("matrix");
-  var tabsEl = document.getElementById("tabs");
   var stage = document.getElementById("stage");
   var stagebox = document.getElementById("stagebox");
-  var boxlayer = document.getElementById("boxlayer");
   var zoomout = document.getElementById("zoomout");
-  var metaEl = document.getElementById("scriptmeta");
+  var pickersEl = document.getElementById("pickers");
+  var tableEl = document.getElementById("coordtable").querySelector("tbody");
+  var exportEl = document.getElementById("export");
+  var exportText = document.getElementById("exportText");
+  var copyMsg = document.getElementById("copyMsg");
+  var selnote = document.getElementById("selnote");
 
-  /* 可用区：左右各 138px 刘海安全区（与 90JL2 §四 的基准设备一致） */
-  var INSET = 138, UW = 2924, UH = 1440;
-
-  var S = { p:"p1", theme:"dark", boxes:false, nodata:false };
+  var S = { theme:"dark", boxes:false, nodata:false, snap:false, sel:null };
   var scale = 1;
 
   /* ============================================================
-     3. 数字贴合：先按框高定字号，再按框宽收一次，最后只允许很小的横向拉伸
-        为什么不用固定字号：3200×1440 与 320×144 是同一套结构，
-        固定字号在两种尺寸下会一个顶出框、一个留大片白。
+     2. 数字贴合（只给 time 用）：按框高定字号，按框宽校一次，允许 0.7–1.2 的横向比例
      ============================================================ */
-  var INK_H = 0.723;   /* 墨迹高 / 字号（同一字体下恒定，从真实渲染量出来） */
-  var INK_CY = 0.556;  /* 墨迹中心相对行盒顶的位置 */
+  var INK_H = 0.723;
+  var INK_CY = 0.556;
   var mctx = document.createElement("canvas").getContext("2d");
 
   function measureW(el, text, fontPx){
@@ -791,12 +937,11 @@ html.nodata .p3 .ring{background:var(--line)}
     var rh = parseFloat(el.getAttribute("data-rh")) || .9;
     var tw = bw * rw, th = bh * rh;
     var text = el.getAttribute("data-text") || el.textContent.trim();
+    var modEl = el.closest(".mod");
+    var sc = modEl ? (parseFloat(modEl.getAttribute("data-scale")) || 1) : 1;
 
     var fs = th / INK_H;
     var iw = measureW(el, text, fs);
-    /* 横向比例 sx = 目标宽 / 墨迹宽。
-       允许 0.7–1.2 的轻微压缩 / 拉伸（翻页钟本来就是横向压扁填满卡面的，
-       90JL2 §1.1 实测就是 0.78 的压缩）；超出这个范围才收字号，避免字被拉变形。 */
     var MIN_SX = 0.70, MAX_SX = 1.20;
     var sx = tw / iw;
     if (sx < MIN_SX){
@@ -805,12 +950,12 @@ html.nodata .p3 .ring{background:var(--line)}
       sx = MIN_SX;
     }
     if (sx > MAX_SX) sx = MAX_SX;
-    var dy = (0.5 - INK_CY) * fs;
 
+    fs *= sc;                       /* 字号缩放：只放大字形，不改框（协议口径） */
+    var dy = (0.5 - INK_CY) * fs;
     el.style.fontSize = fs.toFixed(2) + "px";
     el.style.transform = "translateY(" + dy.toFixed(2) + "px) scaleX(" + sx.toFixed(4) + ")";
-    var mod = el.closest(".mod");
-    if (mod) mod.style.setProperty("--df", fs.toFixed(1) + "px");
+    if (modEl) modEl.style.setProperty("--df", fs.toFixed(1) + "px");
   }
 
   function fitScope(scope){
@@ -818,7 +963,7 @@ html.nodata .p3 .ring{background:var(--line)}
   }
 
   /* ============================================================
-     4. 变体矩阵：6 行 × 3 列
+     3. 变体库：6 行 × 5 列（列宽随页面变化，字号按列宽换算）
      ============================================================ */
   function renderMatrix(){
     var html = "";
@@ -827,8 +972,7 @@ html.nodata .p3 .ring{background:var(--line)}
       VAR[row.id].forEach(function(v){
         html += '<figure class="cell">'
           + '<div class="cell-stage mod" data-id="' + row.id + '" data-var="' + v.v + '"'
-          +      ' data-label="' + row.id + '/' + v.v + '"'
-          +      ' style="font-size:' + v.cellFs + 'px">'
+          +      ' data-label="' + row.id + '/' + v.v + '" data-base="' + v.cellFs + '">'
           +   v.html()
           + '</div>'
           + '<figcaption><b>' + row.id + '/' + v.v + '</b><span>' + v.name + '</span></figcaption>'
@@ -836,254 +980,394 @@ html.nodata .p3 .ring{background:var(--line)}
       });
     });
     matrixEl.innerHTML = html;
-    fitScope(matrixEl); fitScope(matrixEl);
+    sizeCells();
   }
 
-  /* ============================================================
-     5. 舞台：把 4 套剧本都建出来，只显示当前一套
-     ============================================================ */
+  /* 小样字号按列宽等比换算（设计基准 320px 宽） */
+  function sizeCells(){
+    [].slice.call(matrixEl.querySelectorAll(".cell-stage")).forEach(function(el){
+      var w = el.clientWidth || 320;
+      var base = parseFloat(el.getAttribute("data-base")) || 20;
+      el.style.fontSize = (base * w / 320).toFixed(2) + "px";
+    });
+    fitScope(matrixEl);
+  }
+
   function vEntry(id, code){
     var list = VAR[id], i;
     for (i = 0; i < list.length; i++){ if (list[i].v === code) return list[i]; }
     return null;
   }
 
-  function modOf(sc, mid){
-    var i;
-    for (i = 0; i < sc.mods.length; i++){ if (sc.mods[i].id === mid) return sc.mods[i]; }
-    return null;
+  /* ============================================================
+     4. 自定义舞台：渲染 6 个模块
+     ============================================================ */
+  function modElOf(id){
+    return stage.querySelector('.mod[data-id="' + id + '"]');
+  }
+
+  function applyModule(id){
+    var m = W[id], el = modElOf(id);
+    if (!el) return;
+    el.style.left = m.l + "px";
+    el.style.top = m.t + "px";
+    el.style.width = m.w + "px";
+    el.style.height = m.h + "px";
+    el.style.zIndex = m.z;
+    el.style.fontSize = ((BASEFS[id] || 30) * m.scale).toFixed(2) + "px";
+    el.setAttribute("data-scale", m.scale);
+    el.setAttribute("data-vis", m.vis ? "1" : "0");
+    el.setAttribute("class", "mod" + (S.sel === id ? " sel" : ""));
+    el.setAttribute("data-label", id + "/" + m.v);
+    if (id === "time") fitScope(el);
   }
 
   function renderStage(){
     var html = "";
-    SC.forEach(function(sc){
-      html += '<div class="screen" data-screen="' + sc.id + '">';
-      MODORDER.forEach(function(mid){
-        var m = modOf(sc, mid);
-        if (!m) return;
-        var entry = vEntry(mid, m.var);
-        html += '<div class="mod" data-id="' + mid + '" data-var="' + m.var + '"'
-          + ' data-label="' + mid + '/' + m.var + '"'
-          + ' style="left:' + m.l + 'px;top:' + m.t + 'px;'
-          +        'width:' + m.w + 'px;height:' + m.h + 'px;'
-          +        'z-index:' + m.z + ';font-size:' + (m.fs || 40) + 'px">'
-          +   (entry ? entry.html() : "")
-          + '</div>';
-      });
-      html += '</div>';
+    ORDER.forEach(function(id){
+      var m = W[id];
+      var entry = vEntry(id, m.v);
+      html += '<div class="mod" data-id="' + id + '" data-var="' + m.v + '" data-label="' + id + '/' + m.v + '"'
+        + ' style="font-size:' + ((BASEFS[id] || 30) * m.scale).toFixed(2) + 'px">'
+        + (entry ? entry.html() : "")
+        + '<i class="handle" data-handle="1"></i>'
+        + '</div>';
     });
     stage.innerHTML = html;
+    ORDER.forEach(applyModule);
+  }
+
+  function setVariant(id, code){
+    var m = W[id];
+    m.v = code;
+    var el = modElOf(id);
+    if (el){
+      var entry = vEntry(id, code);
+      /* 只换内容，保留把手 */
+      el.innerHTML = (entry ? entry.html() : "") + '<i class="handle" data-handle="1"></i>';
+      /* 换个更"胖"的样式时，框不够大就把框撑开（只增不减，time 除外） */
+      if (id !== "time"){
+        var needW = el.scrollWidth, needH = el.scrollHeight;
+        if (needW > m.w + 2 || needH > m.h + 2){
+          var growW = Math.min(UW, Math.max(m.w, needW + 8));
+          var growH = Math.min(UH, Math.max(m.h, needH + 8));
+          /* 贴着右/下边缘时向左/向上长，别把框挤出可用区 */
+          if (m.l + growW > INSET + UW) m.l = Math.max(INSET, INSET + UW - growW);
+          if (m.t + growH > UH) m.t = Math.max(0, UH - growH);
+          m.w = growW; m.h = growH;
+          applyModule(id);
+        }
+      }
+      fitScope(el);
+    }
+    refreshPickers();
+    updateTable();
+  }
+
+  function setVisible(id, on){
+    W[id].vis = on;
+    applyModule(id);
+    refreshPickers();
+    updateTable();
+  }
+
+  function setScale(id, delta){
+    var m = W[id];
+    m.scale = Math.min(3, Math.max(0.5, Math.round((m.scale + delta) * 10) / 10));
+    applyModule(id);
+    refreshPickers();
+    updateTable();
   }
 
   /* ============================================================
-     6. 标签与参数区
+     5. 样式选择卡（6 张）
      ============================================================ */
-  function renderTabs(){
+  function renderPickers(){
     var html = "";
-    SC.forEach(function(sc){
-      html += '<button class="tab" data-go="' + sc.id + '" aria-selected="false">'
-        + '<b>' + sc.name.slice(0, 2) + '</b>' + sc.name.slice(3) + '</button>';
+    ORDER.forEach(function(id){
+      html += '<div class="pick" data-mod="' + id + '">'
+        + '<div class="pick-head"><b>' + id + '</b><span>' + ZH[id] + '</span>'
+        +   '<span class="stepper">'
+        +     '<button data-scale="-0.1" data-mod="' + id + '">−</button>'
+        +     '<b data-scalelab="' + id + '">1.0</b>'
+        +     '<button data-scale="0.1" data-mod="' + id + '">+</button>'
+        +   '</span>'
+        +   '<button class="eye" data-eye="' + id + '" aria-pressed="true">显示</button>'
+        + '</div>'
+        + '<div class="chips">';
+      VAR[id].forEach(function(v){
+        html += '<button class="vbtn" data-mod="' + id + '" data-var="' + v.v + '" aria-pressed="false">'
+          + v.v + '<em>' + v.name + '</em></button>';
+      });
+      html += '</div></div>';
     });
-    tabsEl.innerHTML = html;
+    pickersEl.innerHTML = html;
+    refreshPickers();
   }
 
-  /* 像素 → 归一化（相对可用区 2924×1440），4 位小数 */
+  function refreshPickers(){
+    [].slice.call(pickersEl.querySelectorAll(".vbtn")).forEach(function(b){
+      var id = b.getAttribute("data-mod");
+      b.setAttribute("aria-pressed", W[id].v === b.getAttribute("data-var") ? "true" : "false");
+    });
+    [].slice.call(pickersEl.querySelectorAll(".eye")).forEach(function(b){
+      var id = b.getAttribute("data-eye");
+      b.setAttribute("aria-pressed", W[id].vis ? "true" : "false");
+      b.textContent = W[id].vis ? "显示" : "隐藏";
+    });
+    [].slice.call(pickersEl.querySelectorAll("[data-scalelab]")).forEach(function(b){
+      b.textContent = W[b.getAttribute("data-scalelab")].scale.toFixed(1);
+    });
+  }
+
+  /* ============================================================
+     6. 坐标表与导出
+     ============================================================ */
   function nx(px){ return ((px - INSET) / UW).toFixed(4); }
   function nw(px){ return (px / UW).toFixed(4); }
   function ny(px){ return (px / UH).toFixed(4); }
 
-  function renderMeta(){
-    var sc = null, i;
-    for (i = 0; i < SC.length; i++){ if (SC[i].id === S.p) sc = SC[i]; }
-    if (!sc) return;
-
-    var rows = "";
-    MODORDER.forEach(function(mid){
-      var m = modOf(sc, mid);
-      if (!m) return;
-      var entry = vEntry(mid, m.var);
-      rows += '<tr class="' + (mid === sc.center ? "is-center" : "") + '">'
-        + '<td>' + mid + '</td>'
-        + '<td>' + m.var + '</td>'
-        + '<td>' + (entry ? entry.name : "") + '</td>'
-        + '<td>' + nx(m.l) + '</td>'
-        + '<td>' + ny(m.t) + '</td>'
-        + '<td>' + nw(m.w) + '</td>'
-        + '<td>' + ny(m.h) + '</td>'
-        + '<td>' + m.w + ' × ' + m.h + '</td>'
+  function updateTable(){
+    var html = "";
+    ORDER.forEach(function(id){
+      var m = W[id];
+      html += '<tr class="' + (S.sel === id ? "is-sel" : "") + '">'
+        + '<td>' + id + '</td><td>' + m.v + '</td><td>' + (m.vis ? "显示" : "隐藏") + '</td>'
+        + '<td>×' + m.scale.toFixed(1) + '</td>'
+        + '<td>' + nx(m.l) + '</td><td>' + ny(m.t) + '</td>'
+        + '<td>' + nw(m.w) + '</td><td>' + ny(m.h) + '</td>'
+        + '<td>' + Math.round(m.w) + ' × ' + Math.round(m.h) + '</td>'
         + '</tr>';
     });
+    tableEl.innerHTML = html;
+  }
 
-    var centerLabel = sc.center === "—" ? "无单一中心" : ("视觉中心 · " + sc.center);
-
-    metaEl.innerHTML =
-        '<div class="meta-head">'
-      +   '<span class="pill">' + centerLabel + '</span>'
-      +   '<div><h3>' + sc.name + '</h3><p>' + sc.lede + '</p></div>'
-      + '</div>'
-      + '<div class="meta-body">'
-      +   '<table class="coords">'
-      +     '<thead><tr><th>id</th><th>变体</th><th>样式</th><th>x</th><th>y</th><th>w</th><th>h</th><th>框（px）</th></tr></thead>'
-      +     '<tbody>' + rows + '</tbody>'
-      +   '</table>'
-      +   '<div class="meta-side">'
-      +     '<b>这套的利</b><ul><li>' + sc.pros + '</li></ul>'
-      +     '<b>这套的弊</b><ul><li>' + sc.cons + '</li></ul>'
-      +     '<b>回填口径</b><ul><li>x / w 除以 2924，y / h 除以 1440；与 90JL2 协议同一套基准。</li></ul>'
-      +   '</div>'
-      + '</div>'
-      + '<p class="meta-note">' + sc.note + '</p>';
+  function buildJSON(){
+    var mods = ORDER.map(function(id){
+      var m = W[id];
+      return {
+        id: id, kind: id, visible: !!m.vis,
+        x: +nx(m.l), y: +ny(m.t), w: +nw(m.w), h: +ny(m.h),
+        scale: +m.scale.toFixed(1), z: m.z
+      };
+    });
+    return JSON.stringify({ orientation: "landscape", modules: mods }, null, 2);
   }
 
   /* ============================================================
-     7. 舞台缩放与模块框标注
+     7. 舞台缩放
      ============================================================ */
   function layout(){
     var wrap = document.querySelector(".stagewrap");
     var aw = wrap.clientWidth;
-    var s = Math.min(aw / 3200, 1);
+    var s = Math.min(aw / SW, 1);
     scale = s;
-    stagebox.style.width = Math.round(3200 * s) + "px";
-    stagebox.style.height = Math.round(1440 * s) + "px";
+    stagebox.style.width = Math.round(SW * s) + "px";
+    stagebox.style.height = Math.round(SH * s) + "px";
     stage.style.transform = "scale(" + s + ")";
     stage.style.setProperty("--s", s);
     if (zoomout) zoomout.textContent = Math.round(s * 100) + "%";
-    paintBoxes();
-  }
-
-  function paintBoxes(){
-    boxlayer.innerHTML = "";
-    if (!S.boxes){ boxlayer.hidden = true; return; }
-    boxlayer.hidden = false;
-    var sc = stage.querySelector('.screen[data-screen="' + S.p + '"]');
-    if (!sc) return;
-    var mods = [].slice.call(sc.querySelectorAll(".mod"));
-    mods.sort(function(a, b){
-      return (parseInt(a.style.zIndex || "10", 10) - parseInt(b.style.zIndex || "10", 10));
-    });
-    mods.forEach(function(m){
-      var b = document.createElement("div");
-      b.className = "box";
-      b.style.left = (m.offsetLeft * scale) + "px";
-      b.style.top = (m.offsetTop * scale) + "px";
-      b.style.width = (m.offsetWidth * scale) + "px";
-      b.style.height = (m.offsetHeight * scale) + "px";
-      /* 贴顶的模块（秒线）把标签放进框里，否则标签会跑出舞台 */
-      if (m.offsetTop * scale < 16) b.classList.add("flat");
-      var tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = m.getAttribute("data-label");
-      b.appendChild(tag);
-      boxlayer.appendChild(b);
-    });
   }
 
   /* ============================================================
-     8. 切换与开关
+     8. 拖动与改大小
      ============================================================ */
-  function go(id){
-    var ok = false, i;
-    for (i = 0; i < SC.length; i++){ if (SC[i].id === id) ok = true; }
-    if (!ok) return;
-    S.p = id;
-    [].slice.call(stage.querySelectorAll(".screen")).forEach(function(el){
-      el.classList.toggle("on", el.getAttribute("data-screen") === id);
-    });
-    [].slice.call(tabsEl.querySelectorAll(".tab")).forEach(function(el){
-      el.setAttribute("aria-selected", el.getAttribute("data-go") === id ? "true" : "false");
-    });
-    var active = stage.querySelector('.screen[data-screen="' + id + '"]');
-    /* 连量两遍：第一遍写入 --df（分栏宽度、刻度间距都依赖它），
-       第二遍按更新后的框宽校横向比例。读 clientWidth 会强制同步布局，第二遍拿到的是新值。 */
-    if (active){ fitScope(active); fitScope(active); }
-    renderMeta();
-    paintBoxes();
+  var drag = null;
+
+  function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+
+  function snapVal(v, step){
+    if (!S.snap) return Math.round(v);
+    return Math.round(v / step) * step;
   }
 
+  function onDown(e){
+    var modEl = e.target.closest(".mod");
+    if (!modEl || !stage.contains(modEl)) return;
+    var id = modEl.getAttribute("data-id");
+    select(id);
+    var rect = stage.getBoundingClientRect();
+    var s = rect.width / SW || 1;
+    var m = W[id];
+    var isHandle = !!e.target.closest(".handle");
+    drag = {
+      id: id, mode: isHandle ? "size" : "move", s: s,
+      px: e.clientX, py: e.clientY,
+      l: m.l, t: m.t, w: m.w, h: m.h
+    };
+    if (stage.setPointerCapture) stage.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+
+  function onMove(e){
+    if (!drag) return;
+    var dx = (e.clientX - drag.px) / drag.s;
+    var dy = (e.clientY - drag.py) / drag.s;
+    var m = W[drag.id];
+    var stepX = UW / 8, stepY = UH / 8;   /* 1/8 吸附：按可用区切八份 */
+
+    if (drag.mode === "move"){
+      m.l = clamp(snapVal(drag.l + dx, stepX) , INSET, INSET + UW - m.w);
+      m.t = clamp(snapVal(drag.t + dy, stepY), 0, UH - m.h);
+    } else {
+      var minW = MIN[drag.id][0], minH = MIN[drag.id][1];
+      m.w = clamp(snapVal(drag.w + dx, stepX), minW, INSET + UW - m.l);
+      m.h = clamp(snapVal(drag.h + dy, stepY), minH, UH - m.t);
+    }
+    applyModule(drag.id);
+    updateTable();
+  }
+
+  function onUp(e){
+    if (!drag) return;
+    if (stage.releasePointerCapture && e.pointerId !== undefined){
+      try { stage.releasePointerCapture(e.pointerId); } catch (err) {}
+    }
+    drag = null;
+  }
+
+  function select(id){
+    S.sel = id;
+    ORDER.forEach(function(mid){
+      var el = modElOf(mid);
+      if (el) el.classList.toggle("sel", mid === id);
+    });
+    selnote.textContent = id ? ("已选中 " + id + "/" + W[id].v + " · 拖动改位置，右下角改大小") : "未选中模块";
+    updateTable();
+  }
+
+  /* ============================================================
+     9. 开关
+     ============================================================ */
   function setTheme(theme){
     S.theme = theme;
     root.setAttribute("data-theme", theme);
     document.getElementById("btn-dark").setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
     document.getElementById("btn-light").setAttribute("aria-pressed", theme === "light" ? "true" : "false");
   }
-
   function setBoxes(on){
     S.boxes = on;
     root.classList.toggle("show-boxes", on);
     document.getElementById("btn-boxes").setAttribute("aria-pressed", on ? "true" : "false");
-    paintBoxes();
   }
-
   function setNodata(on){
     S.nodata = on;
     root.classList.toggle("nodata", on);
     document.getElementById("btn-nodata").setAttribute("aria-pressed", on ? "true" : "false");
   }
+  function setSnap(on){
+    S.snap = on;
+    document.getElementById("btn-snap").setAttribute("aria-pressed", on ? "true" : "false");
+  }
 
   /* ============================================================
-     9. 事件
+     10. 事件
      ============================================================ */
-  tabsEl.addEventListener("click", function(e){
-    var t = e.target.closest(".tab");
-    if (t) go(t.getAttribute("data-go"));
+  stage.addEventListener("pointerdown", onDown);
+  stage.addEventListener("pointermove", onMove);
+  stage.addEventListener("pointerup", onUp);
+  stage.addEventListener("pointercancel", onUp);
+  stage.addEventListener("pointerdown", function(e){
+    if (!e.target.closest(".mod")) select(null);
+  });
+
+  pickersEl.addEventListener("click", function(e){
+    var vbtn = e.target.closest(".vbtn");
+    if (vbtn){ setVariant(vbtn.getAttribute("data-mod"), vbtn.getAttribute("data-var")); return; }
+    var eye = e.target.closest(".eye");
+    if (eye){ var id = eye.getAttribute("data-eye"); setVisible(id, !W[id].vis); return; }
+    var st = e.target.closest("[data-scale]");
+    if (st){ setScale(st.getAttribute("data-mod"), parseFloat(st.getAttribute("data-scale"))); return; }
   });
 
   document.getElementById("btn-boxes").addEventListener("click", function(){ setBoxes(!S.boxes); });
   document.getElementById("btn-nodata").addEventListener("click", function(){ setNodata(!S.nodata); });
+  document.getElementById("btn-snap").addEventListener("click", function(){ setSnap(!S.snap); });
   document.getElementById("btn-dark").addEventListener("click", function(){ setTheme("dark"); });
   document.getElementById("btn-light").addEventListener("click", function(){ setTheme("light"); });
 
+  document.getElementById("btn-reset").addEventListener("click", function(){
+    W = defaultLayout();
+    ORDER.forEach(function(id){
+      var el = modElOf(id);
+      var entry = vEntry(id, W[id].v);
+      if (el) el.innerHTML = (entry ? entry.html() : "") + '<i class="handle" data-handle="1"></i>';
+      applyModule(id);
+    });
+    refreshPickers();
+    updateTable();
+  });
+
+  document.getElementById("btn-showall").addEventListener("click", function(){
+    ORDER.forEach(function(id){ W[id].vis = true; applyModule(id); });
+    refreshPickers(); updateTable();
+  });
+  document.getElementById("btn-hideall").addEventListener("click", function(){
+    ORDER.forEach(function(id){ W[id].vis = false; applyModule(id); });
+    refreshPickers(); updateTable();
+  });
+
+  document.getElementById("btn-export").addEventListener("click", function(){
+    var on = !exportEl.classList.contains("on");
+    exportEl.classList.toggle("on", on);
+    if (on){
+      exportText.value = buildJSON();
+      exportText.focus();
+      exportText.select();
+    }
+  });
+
+  document.getElementById("btn-copy").addEventListener("click", function(){
+    var text = exportText.value || buildJSON();
+    var done = function(ok){
+      copyMsg.textContent = ok ? "已复制到剪贴板。" : "复制被浏览器拦了，已全选，按 Ctrl+C 即可。";
+      exportText.focus(); exportText.select();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+    } else {
+      done(false);
+    }
+  });
+
   document.addEventListener("keydown", function(e){
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    var k = e.key, idx = -1, i;
-    for (i = 0; i < SC.length; i++){ if (SC[i].id === S.p) idx = i; }
-    if (k >= "1" && k <= "4"){
-      var n = Number(k) - 1;
-      if (SC[n]) { go(SC[n].id); e.preventDefault(); }
-      return;
-    }
-    if (k === "ArrowRight"){ go(SC[(idx + 1) % SC.length].id); e.preventDefault(); return; }
-    if (k === "ArrowLeft"){ go(SC[(idx + SC.length - 1) % SC.length].id); e.preventDefault(); return; }
+    var k = e.key;
     if (k === "m" || k === "M"){ setBoxes(!S.boxes); return; }
     if (k === "d" || k === "D"){ setNodata(!S.nodata); return; }
     if (k === "t" || k === "T"){ setTheme(S.theme === "dark" ? "light" : "dark"); return; }
+    if (k === "s" || k === "S"){ setSnap(!S.snap); return; }
+    if (k === "Escape"){ select(null); return; }
   });
 
   var raf = 0;
-  function onResize(){
+  window.addEventListener("resize", function(){
     cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(layout);
-  }
-  window.addEventListener("resize", onResize);
+    raf = requestAnimationFrame(function(){ layout(); sizeCells(); });
+  });
 
   /* ============================================================
-     10. 启动
-         支持 ?p=p1..p4 & theme=dark|light & boxes=1 & nodata=1
-         （只给截图核对用，手工浏览不用管）
+     11. 启动（支持 ?theme=light &boxes=1 &nodata=1 &snap=1）
      ============================================================ */
   function boot(){
     renderMatrix();
     renderStage();
-    renderTabs();
+    renderPickers();
 
     var q = new URLSearchParams(location.search);
-    var p = (q.get("p") || "").toLowerCase();
-    var ok = false, i;
-    for (i = 0; i < SC.length; i++){ if (SC[i].id === p) ok = true; }
-    S.p = ok ? p : "p1";
-
     setTheme(q.get("theme") === "light" ? "light" : "dark");
     setNodata(q.get("nodata") === "1");
     setBoxes(q.get("boxes") === "1");
+    setSnap(q.get("snap") === "1");
 
     layout();
-    go(S.p);
+    updateTable();
+    select(null);
 
     if (document.fonts && document.fonts.ready){
-      document.fonts.ready.then(function(){ fitScope(document); layout(); });
+      document.fonts.ready.then(function(){ sizeCells(); fitScope(stage); layout(); });
     }
-    /* 首帧先量一次，字体就绪后再校一次 */
-    setTimeout(function(){ fitScope(document); layout(); }, 120);
+    setTimeout(function(){ sizeCells(); fitScope(stage); layout(); }, 120);
   }
 
   boot();
