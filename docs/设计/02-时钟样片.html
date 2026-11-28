@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MMMIKUUU · 时钟页视觉样片 · 36 变体 + 自定义排版</title>
+<title>MMMIKUUU · 时钟页视觉样片 · 33 变体 + 自定义排版</title>
 <!--
   90JL1 · 时钟页视觉样片（第三版：变体库 + 自定义工作台）
   单文件、零外部资源：没有 CDN、没有网络字体、没有图片、没有图标库。
@@ -22,6 +22,8 @@
 :root{
   --sans:"Segoe UI","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
   --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+  /* 数字专用：窄体（Bahnschrift 有 wdth 轴，Windows 上直接生效），没有就退回系统无衬线 */
+  --num:"Bahnschrift SemiCondensed","Bahnschrift","Arial Narrow","Segoe UI",system-ui,sans-serif;
   /* 当前缩放：舞台被 transform 缩小后，网格与扫描线要按「屏幕像素」保持 1px / 32px，
      所以统一除以 --s。变体库小样不缩放，--s 就是 1。 */
   --s:1;
@@ -121,11 +123,6 @@ main{max-width:1420px;margin:0 auto;padding:0 24px 40px}
 .sec{padding-top:34px}
 .sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
 .sec-head h2{margin:0;font-size:20px;font-weight:600;letter-spacing:.01em;display:flex;align-items:center;gap:10px}
-.sec-head h2 b{
-  display:inline-grid;place-items:center;width:24px;height:24px;
-  border:1px solid var(--accent);border-radius:4px;
-  font-family:var(--mono);font-size:11px;font-weight:400;color:var(--accent);
-}
 .sec-head p{margin:0;max-width:820px;font-size:13px;line-height:1.7;color:var(--ink3)}
 .sec-head code{font-family:var(--mono);font-size:12px;color:var(--ink2)}
 .legend{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
@@ -140,14 +137,10 @@ main{max-width:1420px;margin:0 auto;padding:0 24px 40px}
    二、变体库（6 行 × 5 列，小样随列宽等比缩放）
    ============================================================ */
 .matrix-scroll{overflow-x:auto;padding-bottom:6px}
-.matrix{
-  display:grid;
-  grid-template-columns:repeat(5,minmax(0,1fr));
-  gap:10px 12px;
-  min-width:1180px;
-}
+.matrix{display:flex;flex-direction:column;min-width:0}
+.vargrid{display:grid;grid-template-columns:repeat(var(--cols,5),minmax(0,1fr));gap:10px 12px;margin-bottom:16px}
+@media (max-width:900px){.vargrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .rowhead{
-  grid-column:1 / -1;
   display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
   margin-top:12px;padding-bottom:5px;
   border-bottom:1px solid var(--line);
@@ -330,72 +323,87 @@ table.ct tr.is-sel td{color:var(--accent)}
    ============================================================ */
 .v{width:100%;height:100%;display:flex;align-items:center;justify-content:center;position:relative}
 .fitbox{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:0}
-.fit{display:block;line-height:1;white-space:nowrap;font-weight:900;letter-spacing:-.05em;color:var(--ink);transform-origin:center center}
+/* 时间是「仪表的读数」：数字只用真实字宽（绝不横向拉伸），结构靠细线、方点冒号、小字层级。 */
+.fit{display:block;line-height:1;white-space:nowrap;font-family:var(--num);font-weight:600;
+  font-stretch:87.5%;font-variant-numeric:tabular-nums;letter-spacing:-.02em;
+  color:var(--ink);transform-origin:center center}
 
-/* —— time / T1 两张翻页卡 —— */
-.v.t1{align-items:stretch;gap:4.6%}
-.v.t1 .card{flex:1 1 0;background:var(--surface);border-radius:.55em;overflow:hidden}
-.v.t1 .fold{position:absolute;left:0;right:0;top:50%;height:.06em;margin-top:-.03em;background:var(--page)}
-/* —— time / T2 纯文字（无卡） —— */
-.v.t2 .fitbox{width:100%;height:100%}
-.v.t2 .fit{letter-spacing:-.045em}
-.v.t2 .fit b{color:var(--accent);font-weight:900}
-/* —— time / T3 分段式 —— */
-.v.t3{align-items:stretch;gap:0}
-.v.t3 .col{flex:1 1 0;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;height:100%}
-.v.t3 .fitbox{width:100%;height:100%}
-.v.t3 em{
-  position:absolute;left:0;right:0;bottom:calc(var(--df,40px)*.04);
-  font-style:normal;color:var(--ink3);text-align:center;
-  font-size:calc(var(--df,40px)*.2);letter-spacing:.36em;text-indent:.36em;
-}
-.v.t3 .sep{position:relative;flex:0 0 auto;width:calc(var(--df,40px)*.42)}
-.v.t3 .sep i{
-  position:absolute;left:50%;top:6%;bottom:6%;
-  width:calc(var(--df,40px)*.022);transform:translateX(-50%);
-  background:linear-gradient(180deg,transparent,var(--lineStrong) 12%,var(--lineStrong) 88%,transparent);
-}
-.v.t3 .sep i::before{
-  content:"";position:absolute;left:50%;top:0;bottom:0;
-  width:calc(var(--df,40px)*.42);transform:translateX(-50%);
-  background:repeating-linear-gradient(180deg,
-    transparent 0 calc(var(--df,40px)*.5),
-    var(--line) calc(var(--df,40px)*.5) calc(var(--df,40px)*.5 + 1px));
-}
-/* —— time / T4 单卡横排（一张卡装整组，中间一道切口） —— */
-.v.t4 .card{
-  display:flex;align-items:center;justify-content:center;
-  width:100%;height:100%;padding:0 3%;
-  background:var(--surface);border-radius:.55em;overflow:hidden;
-}
-.v.t4 .fitbox{flex:1 1 0;height:100%}
-.v.t4 .cut{flex:0 0 auto;width:.03em;height:64%;background:var(--page)}
-/* —— time / T5 描边大字（只描边、不填充） —— */
-.v.t5 .fitbox{width:100%;height:100%}
-.v.t5 .fit{color:transparent;-webkit-text-stroke:.014em var(--ink);letter-spacing:-.04em}
-@supports not ((-webkit-text-stroke:1px black)){.v.t5 .fit{color:var(--ink)}}
+/* —— T1 翻页卡：两块卡，中缝是 2px 暗缝 + 上下各 1px 细线 —— */
+.v.t1{align-items:stretch;gap:2.2%}
+.t1 .flap{flex:1 1 0;position:relative;display:flex;align-items:center;justify-content:center;
+  background:var(--surface);border-radius:.18em;overflow:hidden}
+.t1 .seam{position:absolute;left:0;right:0;top:50%;height:2px;margin-top:-1px;background:var(--page)}
+.t1 .seam::before,.t1 .seam::after{content:"";position:absolute;left:0;right:0;height:1px;background:var(--line)}
+.t1 .seam::before{top:-1px}
+.t1 .seam::after{bottom:-1px}
+.t1 .fit{font-weight:700}
 
-/* —— time / T6 竖排双列（个位十位上下叠） —— */
-.v.t6{align-items:stretch;gap:5%}
-.t6 .col{flex:1 1 0;display:flex;flex-direction:column;min-height:0}
-.t6 .fitbox{flex:1 1 0;width:100%;min-height:0}
-/* —— time / T7 四宫格（四个数字各占一格） —— */
-.v.t7{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1px;padding:1px;
-  background:var(--line);border:1px solid var(--line)}
-.t7 .fitbox{background:var(--page);width:100%;height:100%}
-/* —— time / T8 上下两行（21 在上、47 在下） —— */
-.v.t8{flex-direction:column;gap:2%;align-items:stretch}
-.t8 .row{flex:1 1 0;display:flex;min-height:0}
-.t8 .fitbox{width:100%;height:100%}
-/* —— time / T9 出血大字（数字故意超出模块框，由屏幕边缘裁） —— */
-.v.t9 .fitbox{width:142%;height:142%;flex:0 0 auto}
-/* —— time / T10 时间 + 日期同排 —— */
-.v.t10{gap:5%;justify-content:space-between}
-.t10 .fitbox{flex:2 1 0;height:100%}
-.t10 .dt{flex:0 1 auto;color:var(--ink3);font-family:var(--mono);
-  font-size:calc(var(--df,40px)*.12);line-height:1.6;text-align:right;white-space:nowrap}
-/* —— time / T11 竖排旋转（整串数字转 90°） —— */
-.v.t11 .fitbox{width:100%;height:100%}
+/* —— T2 读数板：上下细线 + 左对齐两组数字 + 方点冒号 + 右侧秒 —— */
+.v.t2{flex-direction:column;justify-content:center}
+.t2 .rule{width:100%;height:1px;background:var(--line);flex:0 0 auto}
+.t2 .read{display:flex;align-items:stretch;gap:calc(var(--df,80px)*.09);width:100%;
+  flex:1 1 auto;min-height:0;padding:calc(var(--df,80px)*.08) 3%}
+.t2 .grp{display:flex;flex-direction:column;flex:0 0 32%;min-width:0}
+.t2 .grp .fitbox{flex:1 1 auto;min-height:0}
+.t2 .grp em{flex:0 0 auto;font-style:normal;color:var(--ink3);line-height:1;
+  font-size:calc(var(--df,80px)*.10);letter-spacing:.08em;margin-top:calc(var(--df,80px)*.05)}
+.t2 .dots{align-self:center;display:flex;flex-direction:column;
+  gap:calc(var(--df,80px)*.13);padding-bottom:calc(var(--df,80px)*.18)}
+.t2 .dots b{width:calc(var(--df,80px)*.075);height:calc(var(--df,80px)*.075);background:var(--accent)}
+.t2 .side{margin-left:auto;align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end;
+  font-family:var(--mono);color:var(--ink2);line-height:1.1;font-size:calc(var(--df,80px)*.13)}
+.t2 .side em{font-style:normal;color:var(--ink3);font-size:.7em;margin-top:.35em;letter-spacing:.1em}
+
+/* —— T3 报头：顶部通栏细线，时间靠左、信息竖排在右 —— */
+.v.t3{flex-direction:column;justify-content:flex-end;gap:3%}
+.t3 .rule{width:100%;height:1px;background:var(--line);flex:0 0 auto}
+.t3 .mast{display:flex;align-items:flex-end;gap:4%;width:100%;flex:1 1 auto;min-height:0}
+.t3 .mast .fitbox{flex:1 1 auto;min-width:0;height:100%}
+.t3 .side{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:.35em;
+  font-family:var(--mono);color:var(--ink3);line-height:1.25;font-size:calc(var(--df,80px)*.11)}
+.t3 .side em{font-style:normal}
+.t3 .side b{color:var(--ink2);font-weight:400;font-size:1.3em;letter-spacing:.02em}
+
+/* —— T4 四格翻牌：四个数字各占一格，1px 细线分开 —— */
+.v.t4{display:grid;grid-template-columns:1fr 1fr .06fr 1fr 1fr;gap:1px;padding:1px;background:var(--line)}
+.t4 .tile{background:var(--surface);display:flex;align-items:center;justify-content:center;min-width:0}
+.t4 .gap{background:var(--page)}
+.t4 .fit{font-weight:700}
+
+/* —— T5 竖排时刻表：时 / 分各一列，数字上下叠，列头小字 —— */
+.v.t5{align-items:stretch;gap:4%;justify-content:center}
+.t5 .col{flex:0 1 26%;display:flex;flex-direction:column;min-width:0;position:relative;padding-top:12%}
+.t5 .col .fitbox{flex:1 1 0;width:100%;min-height:0}
+.t5 .col em{position:absolute;top:0;left:0;right:0;text-align:center;font-style:normal;
+  color:var(--ink3);line-height:1;font-size:calc(var(--df,80px)*.10);letter-spacing:.12em}
+.t5 .mid{flex:0 0 auto;width:1px;background:var(--line)}
+
+/* —— T6 日刻度：数字 + 半小时一格刻度尺 + 当前位置标记 —— */
+.v.t6{flex-direction:column;justify-content:center;gap:calc(var(--df,80px)*.07)}
+.t6 .head{flex:1 1 auto;width:100%;min-height:0;display:flex}
+.t6 .head .fitbox{flex:1 1 auto;height:100%}
+.t6 .scale{position:relative;flex:0 0 auto;width:100%;height:calc(var(--df,80px)*.055);
+  background:repeating-linear-gradient(90deg,var(--lineStrong) 0 1px,transparent 1px calc(100%/48))}
+.t6 .mark{position:absolute;top:-60%;bottom:-40%;width:1px;background:var(--accent)}
+.t6 .mark::before{content:"";position:absolute;left:0;top:0;width:calc(var(--df,80px)*.07);height:2px;background:var(--accent)}
+.t6 .ticks{display:flex;justify-content:space-between;width:100%;
+  font-family:var(--mono);color:var(--ink3);line-height:1;font-size:calc(var(--df,80px)*.075)}
+.t6 .ticks em{font-style:normal}
+
+/* —— T7 镂空：只描边，网格从字里透出来，背后一条实线 —— */
+.v.t7{justify-content:center}
+.t7 .strike{position:absolute;left:0;right:0;top:54%;height:1px;background:var(--lineStrong)}
+.t7 .fitbox{width:100%;height:100%}
+.t7 .hollow{color:transparent;-webkit-text-stroke:.022em var(--ink);letter-spacing:-.03em}
+@supports not ((-webkit-text-stroke:1px black)){.t7 .hollow{color:var(--ink)}}
+
+/* —— T8 终端：等宽两行，光标块收尾 —— */
+.v.t8{flex-direction:column;justify-content:center;align-items:flex-start;gap:.1em}
+.t8 .l1{display:flex;align-items:flex-end;gap:.05em;width:100%;flex:1 1 auto;min-height:0}
+.t8 .l1 .fitbox{flex:1 1 auto;height:100%}
+.t8 .caret{flex:0 0 auto;width:calc(var(--df,80px)*.09);height:calc(var(--df,80px)*.42);background:var(--accent)}
+.t8 .l2{flex:0 0 auto;font-family:var(--mono);font-size:calc(var(--df,80px)*.095);
+  letter-spacing:.14em;color:var(--ink3);line-height:1.2}
 
 /* —— seconds / S1 顶线 —— */
 .v.s1{align-items:flex-start}
@@ -615,7 +623,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     <span class="bar-mark">MMMIKUUU</span>
     <span class="bar-slash">/</span>
     <span class="bar-title">时钟页视觉样片</span>
-    <span class="bar-sub">90JL1 · 36 变体 · 自定义排版</span>
+    <span class="bar-sub">90JL1 · 33 变体 · 自定义排版</span>
   </div>
   <div class="bar-actions">
     <button class="switch" id="btn-boxes" aria-pressed="false">
@@ -636,8 +644,8 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   <!-- ======================= 一、变体库 ======================= -->
   <section class="sec" id="sec-matrix">
     <div class="sec-head">
-      <h2><b>1</b>变体库 · 36 格</h2>
-      <p>time 11 种排版 + 其余 5 个模块各 5 种样式。同一时间 <code>21:47</code>、同一份数据（性能读下面「性能指标」里的自定义内容），每格标 <code>id/变体</code>。</p>
+      <h2>变体库</h2>
+      <p>时间单独给 8 种排版（大格看细节），其余 5 个模块各 5 种。同一时间 <code>21:47</code>、同一份数据（性能读下面「性能指标」里的自定义内容），每格标 <code>id/变体</code>。</p>
     </div>
     <div class="legend">
       <span class="chip">网格 <b>1px / 32px</b> + 扫描线</span>
@@ -650,7 +658,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   <!-- ======================= 二、自定义 ======================= -->
   <section class="sec" id="sec-build">
     <div class="sec-head">
-      <h2><b>2</b>自定义排版</h2>
+      <h2>自定义排版</h2>
       <p>拖动模块改位置、拖右下角小方块改大小、点下方按钮换样式。坐标实时按 90JL2 口径换算，可一键导出 JSON 回填 <code>ClockLayout</code>。</p>
     </div>
 
@@ -750,80 +758,68 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   }
 
   var VAR = {
+    /* time 的 8 种是「排版不同」，不是换壳：翻页 / 读数板 / 报头 / 四格 / 竖排 / 日刻度 / 镂空 / 终端 */
     time: [
-      { v:"T1", name:"翻页卡", cellFs:28, html:function(){
+      { v:"T1", name:"翻页卡", cellFs:30, html:function(){
           return '<div class="v t1">'
-            + '<div class="fitbox card"><span class="fit" data-text="21" data-rw=".84" data-rh=".84">21</span><i class="fold"></i></div>'
-            + '<div class="fitbox card"><span class="fit" data-text="47" data-rw=".84" data-rh=".84">47</span><i class="fold"></i></div>'
+            + '<div class="flap"><div class="fitbox"><span class="fit" data-text="21" data-rw=".86" data-rh=".76">21</span></div><i class="seam"></i></div>'
+            + '<div class="flap"><div class="fitbox"><span class="fit" data-text="47" data-rw=".86" data-rh=".76">47</span></div><i class="seam"></i></div>'
             + '</div>';
         } },
-      { v:"T2", name:"纯文字", cellFs:28, html:function(){
-          return '<div class="v t2"><div class="fitbox">'
-            + '<span class="fit" data-text="21:47" data-rw=".96" data-rh=".9">21<b>:</b>47</span>'
+      { v:"T2", name:"读数板", cellFs:30, html:function(){
+          return '<div class="v t2"><i class="rule"></i>'
+            + '<div class="read">'
+            +   '<div class="grp"><div class="fitbox"><span class="fit" data-text="21" data-rw=".92" data-rh=".86">21</span></div><em>时</em></div>'
+            +   '<i class="dots"><b></b><b></b></i>'
+            +   '<div class="grp"><div class="fitbox"><span class="fit" data-text="47" data-rw=".92" data-rh=".86">47</span></div><em>分</em></div>'
+            +   '<div class="side">47<em>秒</em></div>'
+            + '</div><i class="rule"></i></div>';
+        } },
+      { v:"T3", name:"报头", cellFs:30, html:function(){
+          return '<div class="v t3"><i class="rule"></i>'
+            + '<div class="mast">'
+            +   '<div class="fitbox"><span class="fit" data-text="21:47" data-rw=".96" data-rh=".82">21:47</span></div>'
+            +   '<div class="side"><em>星期五</em><b>11.28</b><em>47 秒</em></div>'
             + '</div></div>';
         } },
-      { v:"T3", name:"分段式", cellFs:28, html:function(){
-          return '<div class="v t3">'
-            + '<div class="col"><div class="fitbox"><span class="fit" data-text="21" data-rw=".9" data-rh=".78">21</span></div><em>时</em></div>'
-            + '<div class="sep"><i></i></div>'
-            + '<div class="col"><div class="fitbox"><span class="fit" data-text="47" data-rw=".9" data-rh=".78">47</span></div><em>分</em></div>'
-            + '</div>';
-        } },
-      { v:"T4", name:"单卡横排", cellFs:28, html:function(){
-          return '<div class="v t4"><div class="card">'
-            + '<div class="fitbox"><span class="fit" data-text="21" data-rw=".88" data-rh=".82">21</span></div>'
-            + '<i class="cut"></i>'
-            + '<div class="fitbox"><span class="fit" data-text="47" data-rw=".88" data-rh=".82">47</span></div>'
-            + '</div></div>';
-        } },
-      { v:"T5", name:"描边大字", cellFs:28, html:function(){
-          return '<div class="v t5"><div class="fitbox">'
-            + '<span class="fit" data-text="21:47" data-rw=".96" data-rh=".92">21:47</span>'
-            + '</div></div>';
-        } },
-      { v:"T6", name:"竖排双列", cellFs:28, html:function(){
-          return '<div class="v t6">'
-            + '<div class="col">'
-            +   '<div class="fitbox"><span class="fit" data-text="2" data-rw=".8" data-rh=".84">2</span></div>'
-            +   '<div class="fitbox"><span class="fit" data-text="1" data-rw=".8" data-rh=".84">1</span></div>'
-            + '</div>'
-            + '<div class="col">'
-            +   '<div class="fitbox"><span class="fit" data-text="4" data-rw=".8" data-rh=".84">4</span></div>'
-            +   '<div class="fitbox"><span class="fit" data-text="7" data-rw=".8" data-rh=".84">7</span></div>'
-            + '</div>'
-            + '</div>';
-        } },
-      { v:"T7", name:"四宫格", cellFs:28, html:function(){
+      { v:"T4", name:"四格翻牌", cellFs:30, html:function(){
           var d = ["2","1","4","7"], out = "", i;
           for (i = 0; i < 4; i++){
-            out += '<div class="fitbox"><span class="fit" data-text="' + d[i] + '" data-rw=".8" data-rh=".78">' + d[i] + '</span></div>';
+            if (i === 2) out += '<i class="gap"></i>';
+            out += '<div class="tile"><div class="fitbox"><span class="fit" data-text="' + d[i] + '" data-rw=".82" data-rh=".8">' + d[i] + '</span></div></div>';
           }
-          return '<div class="v t7">' + out + '</div>';
+          return '<div class="v t4">' + out + '</div>';
         } },
-      { v:"T8", name:"上下两行", cellFs:28, html:function(){
+      { v:"T5", name:"竖排时刻表", cellFs:30, html:function(){
+          return '<div class="v t5">'
+            + '<div class="col"><em>时</em>'
+            +   '<div class="fitbox"><span class="fit" data-text="2" data-rw=".72" data-rh=".9">2</span></div>'
+            +   '<div class="fitbox"><span class="fit" data-text="1" data-rw=".72" data-rh=".9">1</span></div></div>'
+            + '<i class="mid"></i>'
+            + '<div class="col"><em>分</em>'
+            +   '<div class="fitbox"><span class="fit" data-text="4" data-rw=".72" data-rh=".9">4</span></div>'
+            +   '<div class="fitbox"><span class="fit" data-text="7" data-rw=".72" data-rh=".9">7</span></div></div>'
+            + '</div>';
+        } },
+      { v:"T6", name:"日刻度", cellFs:30, html:function(){
+          return '<div class="v t6">'
+            + '<div class="head"><div class="fitbox"><span class="fit" data-text="21:47" data-rw=".94" data-rh=".8">21:47</span></div></div>'
+            + '<div class="scale"><i class="mark" style="left:90.8%"></i></div>'
+            + '<div class="ticks"><em>00</em><em>06</em><em>12</em><em>18</em><em>24</em></div>'
+            + '</div>';
+        } },
+      { v:"T7", name:"镂空", cellFs:30, html:function(){
+          return '<div class="v t7"><i class="strike"></i>'
+            + '<div class="fitbox"><span class="fit hollow" data-text="21:47" data-rw=".98" data-rh=".86">21:47</span></div>'
+            + '</div>';
+        } },
+      { v:"T8", name:"终端", cellFs:30, html:function(){
           return '<div class="v t8">'
-            + '<div class="row"><div class="fitbox"><span class="fit" data-text="21" data-rw=".94" data-rh=".8">21</span></div></div>'
-            + '<div class="row"><div class="fitbox"><span class="fit" data-text="47" data-rw=".94" data-rh=".8">47</span></div></div>'
+            + '<div class="l1"><div class="fitbox"><span class="fit" data-text="21:47" data-rw=".9" data-rh=".82">21:47</span></div><i class="caret"></i></div>'
+            + '<div class="l2">FRI 11.28 · 47S</div>'
             + '</div>';
-        } },
-      { v:"T9", name:"出血大字", cellFs:28, html:function(){
-          return '<div class="v t9"><div class="fitbox">'
-            + '<span class="fit" data-text="21:47" data-rw="1" data-rh="1">21:47</span>'
-            + '</div></div>';
-        } },
-      { v:"T10", name:"时间+日期同排", cellFs:28, html:function(){
-          return '<div class="v t10">'
-            + '<div class="fitbox"><span class="fit" data-text="21:47" data-rw=".96" data-rh=".78">21:47</span></div>'
-            + '<div class="dt">11.28<br>星期六</div>'
-            + '</div>';
-        } },
-      { v:"T11", name:"竖排旋转", cellFs:28, html:function(){
-          return '<div class="v t11"><div class="fitbox">'
-            + '<span class="fit" data-text="21:47" data-swap="1" data-rw=".94" data-rh=".86">21:47</span>'
-            + '</div></div>';
         } }
     ],
-
     seconds: [
       { v:"S1", name:"顶线", cellFs:24, html:function(){
           return '<div class="v s1"><i class="trk"></i><i class="fil" style="width:80%"></i></div>';
@@ -994,7 +990,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   }
 
   var MATRIX = [
-    { id:"time",    zh:"时间",     desc:"卡 / 纯文字 / 分段 / 单卡 / 描边 / 竖排 / 四宫格 / 两行 / 出血 / 同排 / 旋转" },
+    { id:"time",    zh:"时间",     desc:"翻页 / 读数板 / 报头 / 四格 / 竖排 / 日刻度 / 镂空 / 终端" },
     { id:"seconds", zh:"秒",       desc:"顶线 / 圆环 / 数字 / 刻度条 / 竖条" },
     { id:"date",    zh:"日期",     desc:"单行 / 竖排 / 大字 / 胶囊 / 分栏" },
     { id:"status",  zh:"连接状态", desc:"圆点 / 文字行 / 信号条 / 环形灯 / 胶囊" },
@@ -1064,47 +1060,28 @@ html.nodata .s5 .rail b{background:var(--ink3)}
      ============================================================ */
   var INK_H = 0.723;
   var INK_CY = 0.556;
-  var mctx = document.createElement("canvas").getContext("2d");
-
-  function measureW(el, text, fontPx){
-    var cs = getComputedStyle(el);
-    mctx.font = cs.fontStyle + " " + cs.fontWeight + " " + fontPx + "px " + cs.fontFamily;
-    var m = mctx.measureText(text);
-    return Math.max(1, m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
-  }
-
   function fitOne(el){
     var box = el.closest(".fitbox");
     if (!box) return;
     var bw = box.clientWidth, bh = box.clientHeight;
     if (!bw || !bh) return;
-    /* T11：整串数字要转 90°，所以把长宽对调着算字号 */
-    var swap = el.getAttribute("data-swap") === "1";
-    if (swap){ var t0 = bw; bw = bh; bh = t0; }
     var rw = parseFloat(el.getAttribute("data-rw")) || .9;
     var rh = parseFloat(el.getAttribute("data-rh")) || .9;
     var tw = bw * rw, th = bh * rh;
     var text = el.getAttribute("data-text") || el.textContent.trim();
     var modEl = el.closest(".mod");
-    var sc = modEl ? (parseFloat(modEl.getAttribute("data-scale")) || 1) : 1;
 
+    /* 只用真实字宽：按高度定字号 → 量实际排布宽（含窄体与字距）→ 太宽就整号收小。
+       绝不 scaleX：横向拉伸的字一眼就假，这是上一版最大的问题。 */
     var fs = th / INK_H;
-    var iw = measureW(el, text, fs);
-    var MIN_SX = 0.70, MAX_SX = 1.20;
-    var sx = tw / iw;
-    if (sx < MIN_SX){
-      fs *= sx / MIN_SX;
-      iw = measureW(el, text, fs);
-      sx = MIN_SX;
-    }
-    if (sx > MAX_SX) sx = MAX_SX;
-
-    fs *= sc;                       /* 字号缩放：只放大字形，不改框（协议口径） */
-    var dy = (0.5 - INK_CY) * fs;
     el.style.fontSize = fs.toFixed(2) + "px";
-    el.style.transform = swap
-      ? ("rotate(-90deg) scaleX(" + sx.toFixed(4) + ")")
-      : ("translateY(" + dy.toFixed(2) + "px) scaleX(" + sx.toFixed(4) + ")");
+    var w = el.offsetWidth || 0;
+    if (w > tw && w > 0) {
+      fs *= tw / w;
+      el.style.fontSize = fs.toFixed(2) + "px";
+    }
+    var dy = (0.5 - INK_CY) * fs;
+    el.style.transform = "translateY(" + dy.toFixed(2) + "px)";
     if (modEl) modEl.style.setProperty("--df", fs.toFixed(1) + "px");
   }
 
@@ -1118,7 +1095,10 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   function renderMatrix(){
     var html = "";
     MATRIX.forEach(function(row){
-      html += '<div class="rowhead"><b>' + row.id + '</b><span>' + row.zh + ' · ' + row.desc + '</span></div>';
+      var cols = (row.id === "time") ? 3 : 5;   /* time 的排版要看细节，给 3 列大格 */
+      html += '<div class="mblock">'
+        + '<div class="rowhead"><b>' + row.id + '</b><span>' + row.zh + ' · ' + row.desc + '</span></div>'
+        + '<div class="vargrid" style="--cols:' + cols + '">';
       VAR[row.id].forEach(function(v){
         html += '<figure class="cell">'
           + '<div class="cell-stage mod" data-id="' + row.id + '" data-var="' + v.v + '"'
@@ -1128,6 +1108,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
           + '<figcaption><b>' + row.id + '/' + v.v + '</b><span>' + v.name + '</span></figcaption>'
           + '</figure>';
       });
+      html += '</div></div>';
     });
     matrixEl.innerHTML = html;
     sizeCells();
@@ -1140,6 +1121,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
       var base = parseFloat(el.getAttribute("data-base")) || 20;
       el.style.fontSize = (base * w / 320).toFixed(2) + "px";
     });
+    fitScope(matrixEl);
     fitScope(matrixEl);
   }
 
