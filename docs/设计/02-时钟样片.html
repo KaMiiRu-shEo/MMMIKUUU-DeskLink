@@ -140,7 +140,7 @@ main{max-width:1440px;margin:0 auto;padding:0 32px 64px}
    ============================================================ */
 .matrix-scroll{overflow-x:auto;padding-bottom:6px}
 .matrix{display:flex;flex-direction:column;min-width:0}
-.vargrid{display:grid;grid-template-columns:repeat(var(--cols,5),minmax(0,1fr));gap:10px 12px;margin-bottom:16px}
+.vargrid{display:grid;grid-template-columns:repeat(var(--cols,5),minmax(0,1fr));gap:14px 12px;margin-bottom:20px}
 @media (max-width:900px){.vargrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .rowhead{
   display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
@@ -150,7 +150,7 @@ main{max-width:1440px;margin:0 auto;padding:0 32px 64px}
 .rowhead:first-child{margin-top:0}
 .rowhead b{font-family:var(--mono);font-size:12px;color:var(--accent);font-weight:400;letter-spacing:.05em}
 .rowhead span{font-size:12px;color:var(--ink3)}
-.cell{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}
+.cell{margin:0;display:flex;flex-direction:column;gap:8px;min-width:0}
 .cell-stage{transition:border-color 120ms linear}
 .cell:hover .cell-stage{border-color:var(--lineStrong)}
 .cell-stage{
@@ -215,8 +215,7 @@ html.show-boxes .mod::before{
 .build-tools .tool-note{order:8;margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--ink3)}
 .build-tools .tool.primary{order:9}
 
-.build{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
-@media (max-width:1100px){.build{grid-template-columns:minmax(0,1fr)}}
+.build{display:flex;flex-direction:column;gap:16px;align-items:stretch}
 .stagewrap{display:flex;flex-direction:column;gap:8px;min-width:0}
 .stagebox{
   position:relative;
@@ -273,7 +272,7 @@ html.show-boxes .mod::before{
 .stagecap .sep{color:var(--lineStrong)}
 
 /* 样式选择卡：6 张，3 列 */
-.pickers{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+.pickers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;min-width:0}
 @media (max-width:1100px){.pickers{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:720px){.pickers{grid-template-columns:minmax(0,1fr)}}
 .pick{border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden}
@@ -353,7 +352,8 @@ table.ct tr.is-sel td{color:var(--accent)}
 /* —— T1 翻页卡：两块卡，中缝是 2px 暗缝 + 上下各 1px 细线 —— */
 .v.t1{align-items:stretch;gap:2.2%}
 .t1 .flap{flex:1 1 0;position:relative;display:flex;align-items:center;justify-content:center;
-  background:var(--surface);border-radius:.18em;overflow:hidden}
+  background:var(--surface);border:1px solid var(--line);border-radius:.18em;overflow:hidden}
+.t1 .fitbox{width:100%;height:100%}
 .t1 .seam{position:absolute;left:0;right:0;top:50%;height:2px;margin-top:-1px;background:var(--page)}
 .t1 .seam::before,.t1 .seam::after{content:"";position:absolute;left:0;right:0;height:1px;background:var(--line)}
 .t1 .seam::before{top:-1px}
@@ -379,7 +379,7 @@ table.ct tr.is-sel td{color:var(--accent)}
 /* —— T3 报头：顶部通栏细线，时间靠左、信息竖排在右 —— */
 .v.t3{flex-direction:column;justify-content:flex-end;gap:3%}
 .t3 .rule{width:100%;height:1px;background:var(--line);flex:0 0 auto}
-.t3 .mast{display:flex;align-items:flex-end;gap:4%;width:100%;flex:1 1 auto;min-height:0}
+.t3 .mast{display:flex;align-items:flex-end;gap:4%;width:100%;flex:1 1 auto;min-height:0;padding-right:1.2%}
 .t3 .mast .fitbox{flex:1 1 auto;min-width:0;height:100%}
 .t3 .side{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:.35em;
   font-family:var(--mono);color:var(--ink3);line-height:1.25;font-size:calc(var(--df,80px)*.11)}
@@ -387,8 +387,9 @@ table.ct tr.is-sel td{color:var(--accent)}
 .t3 .side b{color:var(--ink2);font-weight:400;font-size:1.3em;letter-spacing:.02em}
 
 /* —— T4 四格翻牌：四个数字各占一格，1px 细线分开 —— */
-.v.t4{display:grid;grid-template-columns:1fr 1fr .06fr 1fr 1fr;gap:1px;padding:1px;background:var(--line)}
+.v.t4{display:grid;grid-template-columns:1fr 1fr 6px 1fr 1fr;gap:1px;padding:1px;background:var(--line)}
 .t4 .tile{background:var(--surface);display:flex;align-items:center;justify-content:center;min-width:0}
+.t4 .fitbox{width:100%;height:100%}
 .t4 .gap{background:var(--page)}
 .t4 .fit{font-weight:700}
 
@@ -417,14 +418,14 @@ table.ct tr.is-sel td{color:var(--accent)}
 .v.t7{justify-content:center}
 .t7 .strike{position:absolute;left:0;right:0;top:54%;height:1px;background:var(--lineStrong)}
 .t7 .fitbox{width:100%;height:100%}
-.t7 .hollow{color:transparent;-webkit-text-stroke:.022em var(--ink);letter-spacing:-.03em}
+.t7 .hollow{color:transparent;-webkit-text-stroke:.018em var(--ink);letter-spacing:0}
 @supports not ((-webkit-text-stroke:1px black)){.t7 .hollow{color:var(--ink)}}
 
 /* —— T8 终端：等宽两行，光标块收尾 —— */
 .v.t8{flex-direction:column;justify-content:center;align-items:flex-start;gap:.1em}
 .t8 .l1{display:flex;align-items:flex-end;gap:.05em;width:100%;flex:1 1 auto;min-height:0}
 .t8 .l1 .fitbox{flex:1 1 auto;height:100%}
-.t8 .caret{flex:0 0 auto;width:calc(var(--df,80px)*.09);height:calc(var(--df,80px)*.42);background:var(--accent)}
+.t8 .caret{flex:0 0 auto;width:calc(var(--df,80px)*.07);height:calc(var(--df,80px)*.3);background:var(--accent)}
 .t8 .l2{flex:0 0 auto;font-family:var(--mono);font-size:calc(var(--df,80px)*.095);
   letter-spacing:.14em;color:var(--ink3);line-height:1.2}
 
@@ -606,6 +607,8 @@ table.ct tr.is-sel td{color:var(--accent)}
 .pe-head span{font-family:var(--mono);font-size:11px;color:var(--ink3)}
 .pe-head .tool{margin-left:auto;height:26px}
 .pe-rows{display:flex;flex-direction:column}
+.pe-head-row{font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:var(--ink3);background:var(--page)}
+.pe-head-row span{padding-left:2px}
 .pe-row{display:grid;grid-template-columns:1.4fr .8fr .6fr .9fr auto;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line)}
 .pe-in{height:30px;padding:0 8px;border:1px solid var(--line);border-radius:4px;background:var(--page);color:var(--ink);font-family:var(--mono);font-size:13px;min-width:0}
 .pe-in:focus{outline:none;border-color:var(--accent)}
@@ -675,7 +678,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   <section class="sec" id="sec-matrix">
     <div class="sec-head">
       <h2>变体库</h2>
-      <p>时间是主角，单独给 8 种排版、占大格；其余 5 个模块各 5 种。全部用同一时间 <code>21:47</code> 与同一份数据渲染，方便横向比。按 <code>M</code> 能看每格的模块边界。</p>
+      <p>时间单独给 8 种排版（大格），其余 5 个模块各 5 种；同一个 <code>21:47</code>、同一份数据。按 <code>M</code> 看模块边界。</p>
     </div>
     <div class="matrix-scroll"><div class="matrix" id="matrix"></div></div>
   </section>
@@ -717,6 +720,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
         <span>最多 6 条，P1–P5 共用这份数据</span>
         <button class="tool" id="btn-perf-add">+ 添加一条</button>
       </div>
+      <div class="pe-row pe-head-row" aria-hidden="true"><span>名称</span><span>数值</span><span>单位</span><span>百分比</span><span></span></div>
       <div class="pe-rows" id="perfRows"></div>
       <p class="pe-note">「百分比」只决定环 / 进度条的长度，不参与显示；数值和单位分开填（例如 37 / %），换成温度就填 62 / °C。</p>
     </div>
@@ -792,8 +796,8 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     time: [
       { v:"T1", name:"翻页卡", cellFs:30, html:function(){
           return '<div class="v t1">'
-            + '<div class="flap"><div class="fitbox"><span class="fit" data-text="21" data-rw=".86" data-rh=".76">21</span></div><i class="seam"></i></div>'
-            + '<div class="flap"><div class="fitbox"><span class="fit" data-text="47" data-rw=".86" data-rh=".76">47</span></div><i class="seam"></i></div>'
+            + '<div class="flap"><div class="fitbox"><span class="fit" data-text="21" data-rw=".86" data-rh=".74">21</span></div><i class="seam"></i></div>'
+            + '<div class="flap"><div class="fitbox"><span class="fit" data-text="47" data-rw=".86" data-rh=".74">47</span></div><i class="seam"></i></div>'
             + '</div>';
         } },
       { v:"T2", name:"读数板", cellFs:30, html:function(){
@@ -816,7 +820,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
           var d = ["2","1","4","7"], out = "", i;
           for (i = 0; i < 4; i++){
             if (i === 2) out += '<i class="gap"></i>';
-            out += '<div class="tile"><div class="fitbox"><span class="fit" data-text="' + d[i] + '" data-rw=".82" data-rh=".8">' + d[i] + '</span></div></div>';
+            out += '<div class="tile"><div class="fitbox"><span class="fit" data-text="' + d[i] + '" data-rw=".95" data-rh=".95">' + d[i] + '</span></div></div>';
           }
           return '<div class="v t4">' + out + '</div>';
         } },
@@ -840,12 +844,12 @@ html.nodata .s5 .rail b{background:var(--ink3)}
         } },
       { v:"T7", name:"镂空", cellFs:30, html:function(){
           return '<div class="v t7"><i class="strike"></i>'
-            + '<div class="fitbox"><span class="fit hollow" data-text="21:47" data-rw=".98" data-rh=".86">21:47</span></div>'
+            + '<div class="fitbox"><span class="fit hollow" data-text="21:47" data-rw=".86" data-rh=".72">21:47</span></div>'
             + '</div>';
         } },
       { v:"T8", name:"终端", cellFs:30, html:function(){
           return '<div class="v t8">'
-            + '<div class="l1"><div class="fitbox"><span class="fit" data-text="21:47" data-rw=".9" data-rh=".82">21:47</span></div><i class="caret"></i></div>'
+            + '<div class="l1"><i class="caret"></i><div class="fitbox"><span class="fit" data-text="21:47" data-rw=".9" data-rh=".82">21:47</span></div></div>'
             + '<div class="l2">FRI 11.28 · 47S</div>'
             + '</div>';
         } }
@@ -889,7 +893,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     ],
 
     status: [
-      { v:"C1", name:"圆点", cellFs:28, html:function(){
+      { v:"C1", name:"圆点", cellFs:48, html:function(){
           return '<div class="v c1"><i class="dot"></i></div>';
         } },
       { v:"C2", name:"文字行", cellFs:22, html:function(){
@@ -904,7 +908,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
             + '<em><PC_NAME></em>'
             + '</span></div>';
         } },
-      { v:"C4", name:"环形灯", cellFs:30, html:function(){
+      { v:"C4", name:"环形灯", cellFs:64, html:function(){
           return '<div class="v c4"><i class="ring"><b></b></i></div>';
         } },
       { v:"C5", name:"胶囊徽标", cellFs:24, html:function(){
@@ -1020,12 +1024,12 @@ html.nodata .s5 .rail b{background:var(--ink3)}
   }
 
   var MATRIX = [
-    { id:"time",    zh:"时间",     desc:"翻页 / 读数板 / 报头 / 四格 / 竖排 / 日刻度 / 镂空 / 终端" },
-    { id:"seconds", zh:"秒",       desc:"顶线 / 圆环 / 数字 / 刻度条 / 竖条" },
-    { id:"date",    zh:"日期",     desc:"单行 / 竖排 / 大字 / 胶囊 / 分栏" },
-    { id:"status",  zh:"连接状态", desc:"圆点 / 文字行 / 信号条 / 环形灯 / 胶囊" },
-    { id:"perf",    zh:"性能",     desc:"单行 / 三列 / 双环 / 横向条 / 单表盘" },
-    { id:"brand",   zh:"标识",     desc:"角落 / 居中 / 竖排 / 方块 / 标尺" }
+    { id:"time",    zh:"时间",     desc:"8 种排版" },
+    { id:"seconds", zh:"秒",       desc:"5 种" },
+    { id:"date",    zh:"日期",     desc:"5 种" },
+    { id:"status",  zh:"连接状态", desc:"5 种" },
+    { id:"perf",    zh:"性能",     desc:"5 种排法，内容可编辑" },
+    { id:"brand",   zh:"标识",     desc:"5 种" }
   ];
 
   var ORDER = ["time","seconds","date","status","perf","brand"];
@@ -1105,12 +1109,14 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     /* 只用真实字宽：按高度定字号 → 量实际排布宽（含窄体与字距）→ 太宽就整号收小。
        绝不 scaleX：横向拉伸的字一眼就假，这是上一版最大的问题。 */
     var fs = th / INK_H;
-    el.style.fontSize = fs.toFixed(2) + "px";
-    var w = el.offsetWidth || 0;
-    if (w > tw && w > 0) {
-      fs *= tw / w;
+    var i, w;
+    for (i = 0; i < 4; i++){
       el.style.fontSize = fs.toFixed(2) + "px";
+      w = Math.max(el.offsetWidth || 0, el.scrollWidth || 0);
+      if (!w || w <= tw) break;
+      fs = Math.max(8, fs * tw / w);
     }
+    el.style.fontSize = fs.toFixed(2) + "px";
     var dy = (0.5 - INK_CY) * fs;
     el.style.transform = "translateY(" + dy.toFixed(2) + "px)";
     if (modEl) modEl.style.setProperty("--df", fs.toFixed(1) + "px");
@@ -1128,7 +1134,7 @@ html.nodata .s5 .rail b{background:var(--ink3)}
     MATRIX.forEach(function(row){
       var cols = (row.id === "time") ? 3 : 5;   /* time 的排版要看细节，给 3 列大格 */
       html += '<div class="mblock">'
-        + '<div class="rowhead"><b>' + row.id + '</b><span>' + row.zh + ' · ' + row.desc + '</span></div>'
+        + '<div class="rowhead"><b>' + row.id + '</b><span>' + row.zh + '，' + row.desc + '</span></div>'
         + '<div class="vargrid" style="--cols:' + cols + '">';
       VAR[row.id].forEach(function(v){
         html += '<figure class="cell">'
