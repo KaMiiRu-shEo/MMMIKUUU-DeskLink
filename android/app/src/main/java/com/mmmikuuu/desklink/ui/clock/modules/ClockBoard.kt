@@ -52,6 +52,8 @@ internal fun ClockBoard(
     dimAlpha: Float,
     driftX: Dp = 0.dp,
     driftY: Dp = 0.dp,
+    /** 是否铺网格 + 扫描线底纹（来自 AppearanceConfig.clockBackdrop，默认开启）。 */
+    backdropOn: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // 只允许走这一个入口拿布局（协议 §5.3：别直接读配置字段）
@@ -63,8 +65,8 @@ internal fun ClockBoard(
         val areaH = with(density) { maxHeight.toPx() }
         val slots = ClockLayoutMath.slots(layout, areaW, areaH)
 
-        // 底纹在模块下面；关掉时是个空 Composable，不产生任何绘制
-        ClockBackdrop()
+        // 底纹在模块下面；关掉时是一个直接 return 的 Composable，不产生任何绘制
+        ClockBackdrop(enabled = backdropOn)
 
         // 按 z 升序铺开：后面的自然压在前面的上面（= 先画的在下层）
         slots.forEach { slot ->

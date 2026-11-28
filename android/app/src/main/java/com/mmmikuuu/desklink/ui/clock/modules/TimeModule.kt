@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -318,38 +319,27 @@ private fun DayDialTime(
         density = density
     )
 
-    val rowH: Dp = with(density) { (dfPx * LINE_H_RATIO).toDp() }
-    val topGapH: Dp = with(density) { (dfPx * TOP_GAP_RATIO).toDp() }
-    val midGapH: Dp = with(density) { (dfPx * MID_GAP_RATIO).toDp() }
     val railH: Dp = with(density) { (dfPx * RAIL_H_RATIO).toDp() }.coerceAtLeast(1.dp)
     val ticksH: Dp = with(density) { (dfPx * TICKS_RATIO).toDp() }
 
     val minutesOfDay = tick.hour * 60 + tick.minute
     val pointerFraction = (minutesOfDay / 1440f).coerceIn(0f, 1f)
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        // 不用 Arrangement.Center：那会把"数字盒里的留白"和"盒外行距"叠在一起，
-        // 结果是上面离日期老远、下面贴着刻度尺。改成显式给两段行距：
-        // 上边距小（贴着日期）、下边距大（数字与刻度尺之间留出呼吸）。
-        verticalArrangement = Arrangement.Top,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // ① 顶部留白
-        Box(modifier = Modifier.height(topGapH))
+    // 整块表盘：数字居中、刻度尺贴底（两块独立摆放，互不挤占）。
+    //
+    // **为什么改成"数字自己居中"而不是"整列居中"**（使用者 2026-11-28 的要求）：
+    // 整列居中是「数字 + 刻度尺 + 标签」三块作为一个整体居中，
+    // 结果这一列的重心被下面两块往下拉，数字本身落到了画面上半部
+    // （实测数字墨迹中心 534.5px，而屏幕中心是 720px，偏上了 186px）。
+    // 现在把数字按**自己的墨迹中心**对到框中心（框中心 = 屏中心 720px），
+    // 刻度尺与标签仍然贴底 —— 两者在框内各自成立，不再互相牵制。
+    Box(modifier = modifier.fillMaxSize()) {
 
-        // ② 数字：用 Canvas + drawText 直接画，**不用 Text()**。
-        //
-        // 为什么不用 Text()：Text 会把内容裁在自己的布局边界里，而数字要"顶满"这个格子，
-        // 字形的墨迹正好压在边界上 —— 真机实测墨迹下沿 826px、行框下沿 826.4px，
-        // 差不到 1px，于是底部那一条被切平（放大 3 倍能直接看到笔画被削掉）。
-        // Canvas 的 drawText 不受布局边界约束，只按 baseline 落笔，字形永远完整。
+        // ① 数字：墨迹的中心正好落在框的正中。
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(rowH)
+                .fillMaxSize()
                 .drawBehind {
-                    // 用同一份 style 量一次，拿到行框宽与 baseline，再按 baseline 落笔。
                     val layout = measurer.measure(
                         text = text,
                         style = digitTextStyle(dfPx, density),
@@ -359,82 +349,99 @@ private fun DayDialTime(
                     val textW = layout.size.width.toFloat()
                     val firstBaseline = layout.firstBaseline
 
-                    // 目标 baseline：让"字形墨迹块"在行框里垂直居中，再整体上移 rise。
+                    // 字形墨迹在行框里不是垂直居中的（上方留白比下方大），
+                    // 所以要按"墨迹中心"来算，而不是按"行框中心"。
+                    // 实测占位：墨迹顶 ≈ baseline − 0.86×字号，墨迹高 ≈ 0.72×字号。
                     val glyphH = dfPx * INK_HEIGHT_RATIO
-                    val centerBaseline = (size.height - glyphH) / 2f + glyphH
-                    val targetBaseline = centerBaseline - dfPx * DIGIT_RISE_RATIO
+                    // 让墨迹中心 = 框中心（size.height / 2），再补一个实测小偏差。
+                    //
+                    // 为什么要补：INK_HEIGHT_RATIO（0.72）是"字形墨迹占字号"的近似值，
+                    // 用它的**一半**去反推中心，估算误差会被放大到位置误差上。
+                    // 真机实测：不补时数字中心 705.5px、屏幕中心 720px（偏上 14.5px）；
+                    // 14.5 / 字号(≈792) ≈ 0.018，所以往下补 0.018 × 字号 正好对中。
+                    val targetBaseline = size.height / 2f + glyphH / 2f + dfPx * DIGIT_CENTER_FIX_RATIO
 
-                    // drawText 的 topLeft 是"行框左上角"，所以要把 baseline 差补回去：
-                    // topLeft.y + firstBaseline = targetBaseline
                     drawText(
                         textLayoutResult = layout,
                         color = t.ink.copy(alpha = dimAlpha),
                         topLeft = Offset(
                             x = (size.width - textW) / 2f,
+                            // drawText 的 topLeft 是"行框左上角"，补回 baseline 差
                             y = targetBaseline - firstBaseline
                         )
                     )
                 }
         )
 
-        // 数字与刻度尺之间的行距（比顶部留白大）
-        Box(modifier = Modifier.height(midGapH))
-
-        // ② 刻度尺：48 格 + 指针（全部 drawBehind 画，不用图片）
-        Box(
+        // ② 刻度尺 + ③ 标签：贴框底，并再往下落一小段。
+        //
+        // 为什么还要"落下"：模块框的底边在 y=1199（h=0.6646），而屏幕高 1440 —— 框以下还有 241px。
+        // 使用者 2026-11-28 说「刻度再往下挪一些」，指的就是这 241px 里明明有地方、
+        // 刻度却停在框底（视觉上贴得太靠上）。
+        // 落下的量用「字号的倍数」表达（RAIL_DROP_RATIO），换分辨率时按比例跟着变。
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(railH)
-                .drawBehind {
-                    val lineColor = t.lineStrong.copy(alpha = dimAlpha)
-                    // 每格 1px 竖线：i / 48 是格子的左边缘，最后一格贴着右边界
-                    for (i in 0 until TICK_COUNT) {
-                        val x = size.width * (i.toFloat() / TICK_COUNT)
+                .align(Alignment.BottomCenter)
+                .offset(y = with(density) { (dfPx * RAIL_DROP_RATIO).toDp() })
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // 刻度尺：48 格 + 指针（全部 drawBehind 画，不用图片）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(railH)
+                    .drawBehind {
+                        val lineColor = t.lineStrong.copy(alpha = dimAlpha)
+                        // 每格 1px 竖线：i / 48 是格子的左边缘，最后一格贴着右边界
+                        for (i in 0 until TICK_COUNT) {
+                            val x = size.width * (i.toFloat() / TICK_COUNT)
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
+                                strokeWidth = 1f
+                            )
+                        }
+                        // 指针：一条贯穿刻度尺的 accent 细线 + 顶部一小段帽
+                        val px = size.width * pointerFraction
+                        val accent = t.accent.copy(alpha = dimAlpha)
                         drawLine(
-                            color = lineColor,
-                            start = Offset(x, 0f),
-                            end = Offset(x, size.height),
+                            color = accent,
+                            start = Offset(px, -size.height * 0.6f),
+                            end = Offset(px, size.height * 1.4f),
                             strokeWidth = 1f
                         )
-                    }
-                    // 指针：一条贯穿刻度尺的 accent 细线 + 顶部一小段帽
-                    val px = size.width * pointerFraction
-                    val accent = t.accent.copy(alpha = dimAlpha)
-                    drawLine(
-                        color = accent,
-                        start = Offset(px, -size.height * 0.6f),
-                        end = Offset(px, size.height * 1.4f),
-                        strokeWidth = 1f
-                    )
-                    drawRect(
-                        color = accent,
-                        topLeft = Offset(px, -size.height * 0.6f),
-                        size = Size(
-                            width = (dfPx * POINTER_CAP_RATIO).coerceAtLeast(1f),
-                            height = 2f.coerceAtLeast(size.height * 0.06f)
+                        drawRect(
+                            color = accent,
+                            topLeft = Offset(px, -size.height * 0.6f),
+                            size = Size(
+                                width = (dfPx * POINTER_CAP_RATIO).coerceAtLeast(1f),
+                                height = 2f.coerceAtLeast(size.height * 0.06f)
+                            )
                         )
+                    }
+            )
+
+            // ③ 刻度标签：两端顶格（spaceBetween），与样片的 justify-content: space-between 一致
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(ticksH),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TICK_LABELS.forEach { label ->
+                    Text(
+                        text = label,
+                        color = t.inkTertiary.copy(alpha = dimAlpha),
+                        fontSize = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
+                        lineHeight = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
                     )
                 }
-        )
-
-        // ③ 刻度标签：两端顶格（spaceBetween），与样片的 justify-content:space-between 一致
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(ticksH),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TICK_LABELS.forEach { label ->
-                Text(
-                    text = label,
-                    color = t.inkTertiary.copy(alpha = dimAlpha),
-                    fontSize = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
-                    lineHeight = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
-                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1
-                )
             }
         }
     }
@@ -543,6 +550,24 @@ private const val MID_GAP_RATIO: Float = 0.16f
 /** T6：刻度尺高 = 0.055 × 数字字号（样片 .t6 .scale height）。 */
 private const val RAIL_H_RATIO: Float = 0.055f
 
+/**
+ * T6：刻度尺 + 标签整体**向下落**的量 = 0.16 × 数字字号。
+ *
+ * 模块框底边在 y=1199，屏幕高 1440，框以下还有 241px 没被用上；
+ * 刻度一直贴着框底会显得"吊在半空"。这个量让它往屏幕底部再靠一些，
+ * 用「字号的倍数」表达，换分辨率时按比例缩放。
+ * **取值口径（使用者 2026-11-28）**：刻度尺要落在「数字下沿」与「屏幕底端」的正中间。
+ *
+ * 推导（基准设备，数字下沿 1003、屏幕底 1439）：
+ * 目标中心 = (1003 + 1439) / 2 = **1221**。
+ * 而刻度尺中心 = 框底(1199) − (尺高 + 标签高) + 标签高… 化简后 = 1117.8 + 下落量，
+ * 所以下落量 = 1221 − 1117.8 ≈ **103px**，除字号 792 ≈ **0.13**。
+ *
+ * 走过的弯路（记下来免得再试）：0.38 会把刻度尺整个推出屏幕；
+ * 0.20 时刻度尺中心约 1270，比目标低约 50px。
+ */
+private const val RAIL_DROP_RATIO: Float = 0.13f
+
 /** T6：刻度标签行高 = 0.075 × 数字字号（样片 .t6 .ticks font-size）。 */
 private const val TICKS_RATIO: Float = 0.075f
 
@@ -569,6 +594,16 @@ private const val LINE_H_RATIO: Float = 1.00f
  * 只影响 baseline 落在第几行，不影响字号。
  */
 private const val INK_HEIGHT_RATIO: Float = 0.72f
+
+/**
+ * 「数字墨迹居中」的实测微调量 = 0.018 × 字号（往下）。
+ *
+ * 上面那个 0.72 只是近似值，用它的一半反推中心会有半量级的误差。
+ * 真机实测：不补时数字中心 705.5px、屏幕中心 720px（偏上 14.5px）；
+ * 14.5 / 字号(约 792px) ≈ 0.018。校准一次即可，与分辨率无关
+ * （因为它是"字号的倍数"，换屏后按比例缩放）。
+ */
+private const val DIGIT_CENTER_FIX_RATIO: Float = 0.018f
 
 /** 等宽数字的 OpenType 特性名（tabular numerals）。 */
 private const val FONT_FEATURE_TABULAR: String = "tnum"

@@ -292,6 +292,9 @@
     <string name="settings_theme_dark">深色</string>
     <string name="settings_reduce_motion_title">减少动效</string>
     <string name="settings_reduce_motion_note">关闭列表项进场等装饰动画；过渡动画页的功能时长不受影响。</string>
+    <!-- 任务 90JL3：时钟页底纹（网格 + 扫描线）开关，默认开启 -->
+    <string name="settings_clock_backdrop_title">时钟页底纹</string>
+    <string name="settings_clock_backdrop_note">在时钟页铺一层极暗的网格与扫描线（纯绘制，不用图片）。关掉就是纯色底。</string>
     <string name="settings_background_title_main">主面板背景图</string>
     <string name="settings_background_title_panel">悬浮面板背景图</string>
     <string name="settings_background_title_transition">过渡页背景图</string>

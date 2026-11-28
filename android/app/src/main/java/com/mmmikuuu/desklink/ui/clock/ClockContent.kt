@@ -49,11 +49,13 @@ import java.time.LocalDateTime
  *
  * @param reduceMotion 「减少动效」开关：打开时翻页与漂移一律瞬时到位、不发生位移
  * @param layout 配置里存的布局；**null = 用默认布局**（老配置走这条，与改造前完全一致）
+ * @param backdrop 是否铺网格 + 扫描线底纹（设置项，默认开启）
  */
 @Composable
 internal fun ClockScreen(
     reduceMotion: Boolean,
-    layout: ClockLayout? = null
+    layout: ClockLayout? = null,
+    backdrop: Boolean = true
 ) {
     val t = LocalTokens.current
     val clock = rememberSecondTick()
@@ -83,7 +85,8 @@ internal fun ClockScreen(
             status = status,
             reduceMotion = reduceMotion,
             dimAlpha = dim,
-            drift = drift
+            drift = drift,
+            backdrop = backdrop
         )
     }
 }
@@ -103,7 +106,8 @@ private fun ClockBoardWithDrift(
     status: ClockLogic.StatusLine,
     reduceMotion: Boolean,
     dimAlpha: Float,
-    drift: DriftOffset
+    drift: DriftOffset,
+    backdrop: Boolean
 ) {
     ClockBoard(
         storedLayout = layout,
@@ -113,6 +117,7 @@ private fun ClockBoardWithDrift(
         dimAlpha = dimAlpha,
         driftX = drift.x,
         driftY = drift.y,
+        backdropOn = backdrop,
         modifier = Modifier.fillMaxSize()
     )
 }

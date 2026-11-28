@@ -117,7 +117,19 @@ data class AppearanceConfig(
     /** 过渡页背景图 URI；v1 迁移时会自动接上 TransitionConfig.imageUri。 */
     val transitionBackgroundUri: String? = null,
     /** 背景图上的蒙层强度，百分比 0–80；默认 40（用户在任务 21 收尾时拍板）。 */
-    val scrimPercent: Int = 40
+    val scrimPercent: Int = 40,
+    /**
+     * 时钟页是否显示网格 + 扫描线底纹（任务 90JL3；使用者 2026-11-28 拍板**默认开启**）。
+     *
+     * 为什么放在 appearance 而不是 clockLayout 里：它**不是布局数据**——
+     * 布局协议（docs/设计/03-表盘模块协议.md）只描述模块的摆放，
+     * 加一个视觉开关进去会破坏「布局可导出、可在样片工作台里复现」这条性质。
+     * 它和主题、减少动效是同一类东西。
+     *
+     * 默认 true：新装与老配置都会看到底纹（老配置没有这个键，读出默认值即 true），
+     * 不需要迁移、也不升 schemaVersion（理由同 90JL2A：新字段可空 / 有默认值）。
+     */
+    val clockBackdrop: Boolean = true
 ) {
 
     /**

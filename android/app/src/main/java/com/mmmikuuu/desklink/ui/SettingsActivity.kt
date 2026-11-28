@@ -908,6 +908,20 @@ class SettingsActivity : ComponentActivity() {
                 }
             )
             ListRowDivider()
+            // 任务 90JL3：时钟页底纹开关。放在外观区（它属于观感，不属于表盘布局数据）。
+            ListSwitchRow(
+                title = stringResource(R.string.settings_clock_backdrop_title),
+                subtitle = stringResource(R.string.settings_clock_backdrop_note),
+                checked = appearance.clockBackdrop,
+                onCheckedChange = { show ->
+                    form.commit(
+                        form.settings.copy(
+                            appearance = form.settings.appearance.copy(clockBackdrop = show)
+                        )
+                    )
+                }
+            )
+            ListRowDivider()
             ListImageRow(
                 title = stringResource(R.string.settings_background_title_main),
                 selected = !appearance.mainBackgroundUri.isNullOrBlank(),

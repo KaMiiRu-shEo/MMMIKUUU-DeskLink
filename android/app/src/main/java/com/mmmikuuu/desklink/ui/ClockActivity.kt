@@ -91,7 +91,9 @@ class ClockActivity : ComponentActivity() {
                 // 越界坐标的钳制在 ClockLayoutMath.layoutFor 里做，本页不判断合法性。
                 ClockScreen(
                     reduceMotion = settings.appearance.reduceMotion,
-                    layout = settings.clockLayout
+                    layout = settings.clockLayout,
+                    // 底纹开关（设置 → 外观 → 时钟页底纹）；默认开启
+                    backdrop = settings.appearance.clockBackdrop
                 )
             }
         }

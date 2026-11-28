@@ -19,16 +19,15 @@ import com.mmmikuuu.desklink.ui.theme.LocalTokens
  * - 扫描线：每 4dp 里 1px 的 page 色压暗（样片 rgba(11,11,16,.20)），
  *   比网格更淡，远看几乎没有，凑近才看得到那层"CRT"质地。
  *
- * **为什么默认是关闭的（[CLOCK_SHOW_BACKDROP] = false）**：
- * 任务硬性要求「默认布局与改造前一致」，而改造前的时钟页是纯色底、没有这两层。
- * 打开它会让第一眼就与对照截图不同 —— 那是产品决定，不是实现决定，
- * 所以做成一个常量 + 收尾时问使用者，代码先写好、默认不生效。
+ * **它现在是一个设置项**（设置 → 外观 → 时钟页底纹），默认开启；
+ * 使用者 2026-11-28 拍板「扫描线默认开着、并给一个开关」。关闭时本 Composable
+ * 直接 return，一笔都不画（零开销），底色仍是 LocalTokens.page 的纯色。
  */
 
-/**
- * 是否显示底纹。改这一个常量即可全局切换（**默认 false = 与改造前一致**）。
+/*
+ * 底纹开关**不再是一个常量**：它已经变成用户设置（AppearanceConfig.clockBackdrop，
+ * 默认 true）。常量只保留为"默认值"，真正的取值来自设置，见 ClockBoard 的 backdropOn 参数。
  */
-internal const val CLOCK_SHOW_BACKDROP: Boolean = true
 
 /** 网格格边长：32dp（样片 .cell-stage 的 32px 是在 2924px 宽的舞台上，换算到 dp 同量级）。 */
 private val GridCell: Dp = 32.dp
@@ -51,7 +50,7 @@ private const val SCAN_ALPHA: Float = 0.20f
  * @param enabled 关掉时什么都不画（连 drawBehind 都不挂），保证零开销
  */
 @Composable
-internal fun ClockBackdrop(enabled: Boolean = CLOCK_SHOW_BACKDROP) {
+internal fun ClockBackdrop(enabled: Boolean) {
     if (!enabled) return
     val t = LocalTokens.current
     val density = LocalDensity.current
