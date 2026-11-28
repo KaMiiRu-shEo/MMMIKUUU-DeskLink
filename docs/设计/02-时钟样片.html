@@ -297,22 +297,22 @@ main{
 }
 .box.inside .box-id{top:1px;left:1px}
 
-/* 时间：数字用「量墨迹再缩放」定位，见文件末尾的 fitDigits() */
+/* 时间：数字由浏览器居中（flex），JS 只负责定字号与统一横向缩放，见 fitScreen()。
+   不再手工算墨迹中心——那套算法依赖字体度量，一换字体就歪。 */
 .digits{
-  position:absolute;left:0;top:0;
-  width:max-content;
+  display:block;
   font-family:var(--sans);
   font-weight:900;
   letter-spacing:-.05em;
   line-height:1;
-  font-variant-numeric:tabular-nums;
   color:var(--ink);
   white-space:nowrap;
-  will-change:transform;
+  transform-origin:center center;
 }
 /* 卡片（第 0 / B 张） */
 .card{
   position:relative;
+  display:flex;align-items:center;justify-content:center;
   overflow:hidden;
   border-radius:56px;                    /* Radius.lg 16dp = 56px */
   background:var(--surface);
@@ -353,8 +353,7 @@ main{
 .s0 .card{width:1053px;height:957px}
 
 /* ---------- A：网格 HUD（无卡片）---------- */
-.s-a .m-time{left:665px;top:369px;width:1870px;height:662px}
-.s-a .digits{font-size:600px}   /* 会被 fitDigits 覆盖，这里只是首帧 */
+.s-a .m-time{left:665px;top:369px;width:1870px;height:662px;display:flex;align-items:center;justify-content:center}
 .s-a .hud-rule{position:absolute;left:160px;width:2880px;height:var(--hair);background:var(--line)}
 .s-a .hud-rule.top{top:344px}
 .s-a .hud-rule.bot{top:1056px}
@@ -389,7 +388,7 @@ main{
   border:1px solid var(--glass-line);
   /* 不叠模糊、不加高光：DESIGN.md §七.2 / §七.4 */
 }
-.s-c .m-time{left:498px;top:329px;width:2204px;height:782px}
+.s-c .m-time{left:498px;top:329px;width:2204px;height:782px;display:flex;align-items:center;justify-content:center}
 
 /* ---------- 数据缺失态：性能与状态换占位符 ---------- */
 .none{display:none}
@@ -786,60 +785,51 @@ table.coords tr.diff td{color:var(--accent)}
         再把字号定到目标高度、用 scaleX 补足目标宽度，最后把墨迹中心
         对齐到卡片（或模块框）中心。这样与具体字体族无关。
      ------------------------------------------------------------ */
+  /* 版面口径：字号定高度、scaleX 定宽度、浏览器负责居中。
+     - INK_H_RATIO：墨迹高 / 字号，从真实渲染里量（同一字体下恒定）
+     - INK_CY_RATIO：墨迹中心相对行盒顶的位置（行盒中心是 0.5，高出 0.06 所以上移）
+     宽度按「每张卡自己的墨迹宽」归一化，两块卡才会一样满——用文字排布宽去归一化不行，
+     因为等宽数字的排布宽相同、墨迹宽差很多（「1」比「4」窄得多），两张卡会一大一小。 */
+  var INK_H_RATIO = 0.723;
+  var INK_CY_RATIO = 0.556;
+  /* canvas 量到的墨迹宽比实际渲染宽约 2%（canvas 与页面选字形略有差异），补回来 */
+  var W_CORR = 1.021;
   var mctx = document.createElement("canvas").getContext("2d");
 
-  function inkMetrics(el, text, fontPx){
+  /* 用 canvas 量墨迹宽（只需宽度：高度由字号管，字号与字体无关地按比例定） */
+  function inkWidth(el, text, fontPx){
     var cs = getComputedStyle(el);
-    var font = cs.fontStyle + " " + cs.fontWeight + " " + fontPx + "px " + cs.fontFamily;
-    mctx.font = font;
-    /* letter-spacing 在 canvas 里是较新的属性，取不到就不设，误差 <1% */
-    try { mctx.letterSpacing = cs.letterSpacing; } catch (e) {}
+    var base = parseFloat(cs.fontSize) || 100;
+    var ls = parseFloat(cs.letterSpacing) || 0;
+    mctx.font = cs.fontStyle + " " + cs.fontWeight + " " + fontPx + "px " + cs.fontFamily;
+    try { mctx.letterSpacing = (ls * fontPx / base) + "px"; } catch (e) {}
     var m = mctx.measureText(text);
-    var fa = m.fontBoundingBoxAscent, fd = m.fontBoundingBoxDescent;
-    if (typeof fa !== "number" || typeof fd !== "number") { fa = fontPx * 0.8; fd = fontPx * 0.2; }
-    return {
-      w: m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
-      h: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
-      left: m.actualBoundingBoxLeft,
-      right: m.actualBoundingBoxRight,
-      asc: m.actualBoundingBoxAscent,
-      desc: m.actualBoundingBoxDescent,
-      /* 行高 1 时，基线在行盒里的位置 = 半行距 + 字体上沿 */
-      baseline: (fontPx - (fa + fd)) / 2 + fa
-    };
+    return m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
   }
 
-  function fitDigits(el){
-    var host = el.offsetParent || el.parentElement;
-    var tw = parseFloat(el.getAttribute("data-w"));
-    var th = parseFloat(el.getAttribute("data-h"));
-    var text = el.textContent.trim();
-    if (!host || !tw || !th) return;
+  /* 一张画面：字号统一（高度一致），每张卡按自己的墨迹宽归一化（宽度一致） */
+  function fitScreen(screen){
+    var els = [].slice.call(screen.querySelectorAll(".digits"));
+    if (!els.length) return;
+    var tw = parseFloat(els[0].getAttribute("data-w"));
+    var th = parseFloat(els[0].getAttribute("data-h"));
+    if (!tw || !th) return;
 
-    el.style.transform = "none";
-    el.style.fontSize = "100px";
-    var m0 = inkMetrics(el, text, 100);
-    if (!m0.h) return;
+    var fontPx = th / INK_H_RATIO;
+    var dy = (0.5 - INK_CY_RATIO) * fontPx;
 
-    /* 高度决定字号：墨迹高 = 目标高 */
-    var fontPx = 100 * th / m0.h;
-    el.style.fontSize = fontPx + "px";
-    var m = inkMetrics(el, text, fontPx);
-    if (!m.w) return;
-
-    /* 宽度用 scaleX 补齐；居中靠把墨迹中心对到容器中心 */
-    var sx = tw / m.w;
-    var cx = (m.right - m.left) / 2;
-    var cy = m.baseline - (m.asc - m.desc) / 2;
-
-    el.style.left = (host.clientWidth / 2 - cx) + "px";
-    el.style.top = (host.clientHeight / 2 - cy) + "px";
-    el.style.transformOrigin = cx + "px " + cy + "px";
-    el.style.transform = "scaleX(" + sx + ")";
+    els.forEach(function(el){
+      var text = el.textContent.trim();
+      el.style.fontSize = fontPx + "px";
+      var iw = inkWidth(el, text, fontPx);
+      var sx = iw ? (tw / iw) * W_CORR : 1;
+      el.style.transform = "translateY(" + dy.toFixed(2) + "px) scaleX(" + sx.toFixed(4) + ")";
+    });
   }
 
   function fitAll(){
-    [].slice.call(document.querySelectorAll(".digits")).forEach(fitDigits);
+    /* 只量舞台里的原画面：缩略图是它们的副本，别把副本按副本的缩放再量一遍 */
+    [].slice.call(stage.querySelectorAll(".screen")).forEach(fitScreen);
   }
 
   /* ------------------------------------------------------------
@@ -885,7 +875,7 @@ table.coords tr.diff td{color:var(--accent)}
     boxlayer.innerHTML = "";
     if (!state.boxes) { boxlayer.hidden = true; return; }
     boxlayer.hidden = false;
-    var screen = document.querySelector('.screen[data-screen="' + state.id + '"]');
+    var screen = stage.querySelector('.screen[data-screen="' + state.id + '"]');
     if (!screen) return;
     [].slice.call(screen.querySelectorAll(".mod")).forEach(function(mod){
       var box = document.createElement("div");
@@ -922,7 +912,7 @@ table.coords tr.diff td{color:var(--accent)}
 
       var mini = document.createElement("div");
       mini.className = "mini";
-      var src = document.querySelector('.screen[data-screen="' + id + '"]');
+      var src = stage.querySelector('.screen[data-screen="' + id + '"]');
       var copy = src.cloneNode(true);
       copy.classList.add("on");
       copy.style.position = "absolute";
