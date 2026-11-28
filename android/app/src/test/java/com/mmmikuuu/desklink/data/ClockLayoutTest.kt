@@ -161,17 +161,21 @@ class ClockLayoutTest {
     }
 
     /**
-     * 默认布局与现状等价的「防回退」断言。
+     * 默认布局的「防回退」断言（**90JL2A 已按使用者导出的 JSON 更新期望值**）。
      *
-     * 数字来源：真机 3200×1440、左右各 138px 刘海安全区 → 可用区域 2924×1440；
-     * 截图上量得卡片区 x 491–2709、y 242–1198，换算后就是下面这些值。
+     * 数据来源变了，口径也要跟着写清楚：
+     * - 90JL2 那版是从真机截图逐像素换算的（与 90JL 第三轮现状等价）；
+     * - 90JL2A 之后是**使用者 2026-11-28 在样片工作台里亲自摆的**，导出 JSON 后原样落地。
+     *
+     * 所以这条用例现在守的是「别把使用者摆好的布局改回旧值」，而不是「等价于某张截图」。
+     * 基准设备仍是 3200×1440、左右各 138px 刘海 → 可用区域 2924×1440。
      */
     @Test
     fun defaultLayoutMatchesCurrentClockPage() {
         val time = DEFAULT_CLOCK_LAYOUT.module("time")!!
         assertEquals(0.1207f, time.x, 0.0001f)
         assertEquals(0.1681f, time.y, 0.0001f)
-        assertEquals(0.7586f, time.w, 0.0001f)
+        assertEquals("使用者 11-28 微调过宽度（0.7586 → 0.7585）", 0.7585f, time.w, 0.0001f)
         assertEquals(0.6646f, time.h, 0.0001f)
         assertTrue("时间必须显示", time.visible)
 
@@ -179,22 +183,50 @@ class ClockLayoutTest {
         assertEquals("秒线贴屏幕上沿", 0f, seconds.x, 0.0001f)
         assertEquals(0f, seconds.y, 0.0001f)
         assertEquals("秒线横框吃满可用宽度", 1f, seconds.w, 0.0001f)
+        assertEquals("h 只是命中区（线本身 3dp）", 0.0403f, seconds.h, 0.0001f)
 
         val date = DEFAULT_CLOCK_LAYOUT.module("date")!!
-        assertEquals("日期在秒线正下方", 0.0267f, date.y, 0.0001f)
+        assertEquals("日期贴可用区域顶部", 0f, date.y, 0.0001f)
         assertEquals(1f, date.w, 0.0001f)
+        assertEquals(0.125f, date.h, 0.0001f)
 
         val status = DEFAULT_CLOCK_LAYOUT.module("status")!!
-        assertEquals("状态点在右上角", 0.9761f, status.x, 0.0001f)
-        assertEquals(0.0292f, status.y, 0.0001f)
-        assertEquals("8dp 圆点的宽 = 28px / 2924px", 0.0096f, status.w, 0.0001f)
+        assertEquals("状态点在左上角（90JL2A 拍板从右上角搬过来）", 0f, status.x, 0.0001f)
+        assertEquals(0f, status.y, 0.0001f)
+        assertEquals("框比 8dp 圆点大得多，为将来的胶囊变体留位", 0.0961f, status.w, 0.0001f)
+        assertEquals(0.0625f, status.h, 0.0001f)
+        assertTrue("状态必须显示", status.visible)
+
+        val perf = DEFAULT_CLOCK_LAYOUT.module("perf")!!
+        assertFalse("perf 仍默认隐藏（本期没有数据）", perf.visible)
+        assertEquals(0f, perf.x, 0.0001f)
 
         val brand = DEFAULT_CLOCK_LAYOUT.module("brand")!!
-        assertFalse("brand 默认隐藏，才与现状一致", brand.visible)
-        assertTrue("brand 放在右下角", brand.x > 0.8f && brand.y > 0.9f)
+        assertTrue("brand 在 90JL2A 改为默认显示", brand.visible)
+        assertTrue("brand 仍在右下角", brand.x > 0.8f && brand.y > 0.8f)
 
         // 默认布局必须已经是合法值：一个坐标都不该被钳制
         assertEquals(DEFAULT_CLOCK_LAYOUT, resolveClockLayout(null))
         assertEquals(DEFAULT_CLOCK_LAYOUT, resolveClockLayout(DEFAULT_CLOCK_LAYOUT))
+    }
+
+    /**
+     * 90JL2A 新增：默认布局里三个顶部模块的**已知重叠**必须如实存在，不许被谁"顺手"挪开。
+     *
+     * 使用者导出的坐标让 seconds / date / status 都以 y = 0 起框，视觉上互相覆盖；
+     * 重叠由 z 决定先后（status 50 > seconds 40 > date 35）。这条用例的作用是：
+     * 将来谁想"修正"这个重叠，会先让这条红，从而被迫回来看这里为什么允许重叠。
+     */
+    @Test
+    fun topModulesAreIntentionallyOverlapping() {
+        val seconds = DEFAULT_CLOCK_LAYOUT.module("seconds")!!
+        val date = DEFAULT_CLOCK_LAYOUT.module("date")!!
+        val status = DEFAULT_CLOCK_LAYOUT.module("status")!!
+
+        assertEquals("三个模块都贴顶", 0f, seconds.y, 0.0001f)
+        assertEquals(0f, date.y, 0.0001f)
+        assertEquals(0f, status.y, 0.0001f)
+
+        assertTrue("层级必须 status > seconds > date", status.z > seconds.z && seconds.z > date.z)
     }
 }
