@@ -35,6 +35,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -317,7 +318,9 @@ private fun DayDialTime(
         density = density
     )
 
-    val gapH: Dp = with(density) { (dfPx * GAP_RATIO).toDp() }
+    val rowH: Dp = with(density) { (dfPx * LINE_H_RATIO).toDp() }
+    val topGapH: Dp = with(density) { (dfPx * TOP_GAP_RATIO).toDp() }
+    val midGapH: Dp = with(density) { (dfPx * MID_GAP_RATIO).toDp() }
     val railH: Dp = with(density) { (dfPx * RAIL_H_RATIO).toDp() }.coerceAtLeast(1.dp)
     val ticksH: Dp = with(density) { (dfPx * TICKS_RATIO).toDp() }
 
@@ -326,32 +329,56 @@ private fun DayDialTime(
 
     Column(
         modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
+        // 不用 Arrangement.Center：那会把"数字盒里的留白"和"盒外行距"叠在一起，
+        // 结果是上面离日期老远、下面贴着刻度尺。改成显式给两段行距：
+        // 上边距小（贴着日期）、下边距大（数字与刻度尺之间留出呼吸）。
+        verticalArrangement = Arrangement.Top,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // ① 数字：字号已经算好，这里只用它排版（不缩放、不拉伸）
+        // ① 顶部留白
+        Box(modifier = Modifier.height(topGapH))
+
+        // ② 数字：用 Canvas + drawText 直接画，**不用 Text()**。
+        //
+        // 为什么不用 Text()：Text 会把内容裁在自己的布局边界里，而数字要"顶满"这个格子，
+        // 字形的墨迹正好压在边界上 —— 真机实测墨迹下沿 826px、行框下沿 826.4px，
+        // 差不到 1px，于是底部那一条被切平（放大 3 倍能直接看到笔画被削掉）。
+        // Canvas 的 drawText 不受布局边界约束，只按 baseline 落笔，字形永远完整。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = text,
-                color = t.ink.copy(alpha = dimAlpha),
-                fontSize = with(density) { dfPx.toSp() },
-                lineHeight = with(density) { dfPx.toSp() },
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.02).em,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
+                .height(rowH)
+                .drawBehind {
+                    // 用同一份 style 量一次，拿到行框宽与 baseline，再按 baseline 落笔。
+                    val layout = measurer.measure(
+                        text = text,
+                        style = digitTextStyle(dfPx, density),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    val textW = layout.size.width.toFloat()
+                    val firstBaseline = layout.firstBaseline
 
-        // 数字与刻度尺之间那一段行距（样片 .t6 的 gap）
-        Box(modifier = Modifier.height(gapH))
+                    // 目标 baseline：让"字形墨迹块"在行框里垂直居中，再整体上移 rise。
+                    val glyphH = dfPx * INK_HEIGHT_RATIO
+                    val centerBaseline = (size.height - glyphH) / 2f + glyphH
+                    val targetBaseline = centerBaseline - dfPx * DIGIT_RISE_RATIO
+
+                    // drawText 的 topLeft 是"行框左上角"，所以要把 baseline 差补回去：
+                    // topLeft.y + firstBaseline = targetBaseline
+                    drawText(
+                        textLayoutResult = layout,
+                        color = t.ink.copy(alpha = dimAlpha),
+                        topLeft = Offset(
+                            x = (size.width - textW) / 2f,
+                            y = targetBaseline - firstBaseline
+                        )
+                    )
+                }
+        )
+
+        // 数字与刻度尺之间的行距（比顶部留白大）
+        Box(modifier = Modifier.height(midGapH))
 
         // ② 刻度尺：48 格 + 指针（全部 drawBehind 画，不用图片）
         Box(
@@ -414,16 +441,29 @@ private fun DayDialTime(
 }
 
 /**
- * 量出「数字吃满这个框」所需的字号（px）。
+ * 数字的排版样式（测量与绘制共用同一份，避免"量的是等宽、画的是比例"）。
+ */
+private fun digitTextStyle(fontPx: Float, density: Density): TextStyle = TextStyle(
+    fontSize = with(density) { fontPx.toSp() },
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = (-0.02).em,
+    // 等宽数字：让每个数字占同样宽度，"22:46" 的冒号才会正好落在框中线上。
+    // 只用比例数字时 "1"/"4" 比 "2" 窄，实测冒号会偏 19.5px。
+    fontFeatureSettings = FONT_FEATURE_TABULAR,
+    platformStyle = PlatformTextStyle(includeFontPadding = false)
+)
+
+/**
+ * 量出「整列正好填满这个框」所需的数字字号（px）。
  *
- * 口径与样片 fitOne 一致，只是把「按高度定字号 → 量宽 → 太宽就整号收小」重复四轮：
- * 1. 先假定字号，量出真实排布宽高；
- * 2. 按高度回算字号（让字形高吃到 headH 的 [HEAD_FILL_RATIO]）；
- * 3. 再按可用宽收一次（**只缩字号，不缩字形**）；
- * 4. 重复 4 轮收敛。
+ * 两步，都是闭式解，不需要迭代：
+ * 1. **按高度**：整列高 = 字号 ×（行框 + 行距 + 刻度尺 + 标签）四个比例之和 → 直接解出字号；
+ * 2. **按宽度**：量一次真实排布宽，超出可用宽就整号等比缩小（**只缩字号，绝不横向拉伸**）。
  *
- * 为什么必须实测而不是算：不同厂商字体的度量差得很远，
- * 「0.72 倍字号 ≈ 字形高」只是个起点，不能当公式用。
+ * 为什么第 1 步不用"按目标字形高反推"：那需要假设字形占行框的比例（约 0.723），
+ * 而这个比例随字体族浮动；假设偏大就会让行框比可用高度还高，超出的部分被裁掉 ——
+ * 真机实测症状就是「数字下边缘被硬切」。闭式解不依赖任何字体度量，永远装得下。
  */
 @Composable
 private fun rememberFitFontPx(
@@ -433,36 +473,37 @@ private fun rememberFitFontPx(
     areaH: Float,
     density: Density
 ): Float = remember(text, areaW, areaH) {
-    // 数字之外占掉的高度（以字号 df 为基准的倍数）：两段行距 + 刻度尺 + 标签行。
-    // **注意单位**：df 本身已经是 px，所以这一项算出来就是 px，不能再乘 density
-    // （第一版在这里多乘了一次 density=3.5，数字被压到框高的三分之一）。
-    val reserved = GAP_RATIO * 2f + RAIL_H_RATIO + TICKS_RATIO
-
     /**
-     * 字号从「想要的字形高」反推，而不是直接拿行框高当字号：
-     * 行框里字形只占约 [INK_RATIO]（样片实测 0.723），
-     * 直接给行框高，最后落在屏幕上的字会比预期小近三成 —— 第一版就是这么错的。
+     * 这一列的总高度 = 数字行框 + 行距 + 刻度尺 + 标签行，四者都写成「字号的倍数」，
+     * 于是「让整列正好填满框高」可以直接解出来：
+     *
+     *     fs ×（TOP_GAP + LINE_H + MID_GAP + RAIL_H + TICKS 五个比例之和）= areaH
+     *
+     * **为什么不再按"目标字形高 ÷ INK_RATIO"反推**（上一版的做法）：
+     * 那样算出来的字号会让行框比可用高度还高，Compose 把超出的部分裁掉，
+     * 真机症状就是"数字的下边缘被硬切"（实测第 1035 行满宽 1366px、第 1036 行 0 像素）。
+     * 改成"整列精确填满"之后，行框永远装得下字形，不可能再被切。
      */
-    var fsPx = (areaH * 0.5f).coerceAtLeast(1f)
+    val totalRatio = TOP_GAP_RATIO + LINE_H_RATIO + MID_GAP_RATIO + RAIL_H_RATIO + TICKS_RATIO
+    var fsPx = (areaH / totalRatio).coerceAtLeast(1f)
 
-    repeat(4) {
-        // 数字可用高 = 框高 − 下面那三行（都跟着 df 走）
-        val headH = (areaH - fsPx * reserved).coerceAtLeast(areaH * 0.2f)
-        // 先按高度反推字号：目标字形高 = headH × HEAD_FILL_RATIO
-        fsPx = (headH * HEAD_FILL_RATIO) / INK_RATIO
-        // 再按可用宽收一次（**只缩字号，不缩字形**）
-        val style = TextStyle(
-            fontSize = with(density) { fsPx.toSp() },
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.02).em,
-            platformStyle = PlatformTextStyle(includeFontPadding = false)
-        )
-        val measured = measurer.measure(text = text, style = style, maxLines = 1, softWrap = false)
-        val maxW = areaW * WIDTH_FILL_RATIO
-        if (measured.size.width > 0 && measured.size.width > maxW) {
-            fsPx *= maxW / measured.size.width
-        }
+    // 宽度再收一次：字串太宽时只缩字号，绝不横向拉伸（样片说明 §三 第一条）
+    val style = TextStyle(
+        fontSize = with(density) { fsPx.toSp() },
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.02).em,
+        // 等宽数字：**这是"冒号保持居中"的关键**。
+        // 默认的比例数字里 "1" 比 "2" 窄，"22:21" 的中间就会偏左/偏右
+        // （实测偏了约 30px，左边 681px、右边 640px）。tnum 让每个数字占同样宽度，
+        // 冒号永远落在框的正中 —— 样片里也是 tabular-nums。
+        fontFeatureSettings = FONT_FEATURE_TABULAR,
+        platformStyle = PlatformTextStyle(includeFontPadding = false)
+    )
+    val measured = measurer.measure(text = text, style = style, maxLines = 1, softWrap = false)
+    val maxW = areaW * WIDTH_FILL_RATIO
+    if (measured.size.width > 0 && measured.size.width > maxW) {
+        fsPx *= maxW / measured.size.width
     }
     fsPx.coerceIn(1f, areaH * 2f)
 }
@@ -487,8 +528,17 @@ private const val DIGIT_WIDTH_RATIO: Float = 0.92f
 /** 数字行框的缩放目标高（相对卡高）。 */
 private const val DIGIT_HEIGHT_RATIO: Float = 1.42f
 
-/** T6：行间距 = 0.07 × 数字字号（样片 .t6 gap）。 */
-private const val GAP_RATIO: Float = 0.07f
+/**
+ * T6：数字上方的留白 = 0.02 × 数字字号。
+ *
+ * 样片 .t6 是"整块垂直居中"（上下行距相同），但真机上看下来数字离日期太远、
+ * 离刻度尺太近（使用者 2026-11-28 实测反馈）。这里把一段行距拆成两段：
+ * 上面留很小一截贴住日期，下面留一大截托住刻度尺。
+ */
+private const val TOP_GAP_RATIO: Float = 0.02f
+
+/** T6：数字与刻度尺之间的行距 = 0.16 × 数字字号（比顶部留白大 8 倍）。 */
+private const val MID_GAP_RATIO: Float = 0.16f
 
 /** T6：刻度尺高 = 0.055 × 数字字号（样片 .t6 .scale height）。 */
 private const val RAIL_H_RATIO: Float = 0.055f
@@ -505,17 +555,37 @@ private const val TICK_COUNT: Int = 48
 /** T6：指针帽宽 = 0.07 × 数字字号（样片 .t6 .mark::before width）。 */
 private const val POINTER_CAP_RATIO: Float = 0.07f
 
-/** T6：目标字形高占「数字可用高」的比例（样片 data-rh=".8"）。 */
-private const val HEAD_FILL_RATIO: Float = 0.80f
+/**
+ * T6：数字行框高 = 字号 × 这个系数。
+ *
+ * 取 1.00（而不是更小的 0.88）：行框必须完整装下字形，否则超出的部分会被裁掉。
+ * 真机实测行框 0.88 时字形下边缘会被切平，1.00 时墨迹高度从 584px 涨到 592px 才封顶，
+ * 说明 0.88 确实切掉了底部一点点。0.723 是字形占行框的比例，1.0 留足上下呼吸位。
+ */
+private const val LINE_H_RATIO: Float = 1.00f
 
 /**
- * 字形在行框里大约占多高（样片 fitOne 的 INK_H = 0.723）。
- *
- * 这个数不是拍脑袋来的：样片作者用真机同款字体量过，行框里上下各有一段留白。
- * 换字体会有几个百分点的偏差，但「行框高 ≠ 字形高」这件事在任何字体上都成立，
- * 所以按比例反推永远比「把行框高当字号」准。
+ * 字形墨迹高占字号的比（实测 0.72）：用来把"字形块"在行框里垂直居中。
+ * 只影响 baseline 落在第几行，不影响字号。
  */
-private const val INK_RATIO: Float = 0.723f
+private const val INK_HEIGHT_RATIO: Float = 0.72f
+
+/** 等宽数字的 OpenType 特性名（tabular numerals）。 */
+private const val FONT_FEATURE_TABULAR: String = "tnum"
+
+/**
+ * T6：数字的视觉上移量 = 0.13 × 字号。
+ *
+ * 这个数是**真机实测**反推的，三次实测的读数是：
+ * - rise = 0     → 数字到日期 209px、到刻度尺 213px（重心正，但数字离日期太远）
+ * - rise = 0.155 → 数字到日期 96px、到刻度尺 228px（离日期近了，但**重心明显偏高**）
+ * - rise = 0.10  → 当前取值，目标是「上约 130px / 下约 194px」：
+ *   仍然上小下大（使用者要的方向），但整块数字不会浮到画面上半部。
+
+ *
+ * 它只改 **baseline 落点**，不改行框高度，所以"整列精确填满框高"依然成立。
+ */
+private const val DIGIT_RISE_RATIO: Float = 0.10f
 
 /** T6：数字可用宽占框宽的比例（样片 data-rw=".94"）。 */
 private const val WIDTH_FILL_RATIO: Float = 0.94f

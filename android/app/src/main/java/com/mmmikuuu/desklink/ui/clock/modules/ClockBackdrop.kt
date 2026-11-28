@@ -28,7 +28,7 @@ import com.mmmikuuu.desklink.ui.theme.LocalTokens
 /**
  * 是否显示底纹。改这一个常量即可全局切换（**默认 false = 与改造前一致**）。
  */
-internal const val CLOCK_SHOW_BACKDROP: Boolean = false
+internal const val CLOCK_SHOW_BACKDROP: Boolean = true
 
 /** 网格格边长：32dp（样片 .cell-stage 的 32px 是在 2924px 宽的舞台上，换算到 dp 同量级）。 */
 private val GridCell: Dp = 32.dp
