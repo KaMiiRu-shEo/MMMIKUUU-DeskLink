@@ -2,6 +2,8 @@ package com.mmmikuuu.desklink.ui.clock.edit
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.ClockLayout
 import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockPreset
@@ -17,6 +19,10 @@ import kotlin.math.roundToInt
  * 只有断言靠得住（与 90JL3 的 ModuleGeometry 同一个理由）。
  *
  * 90JL4（第一半）**只做位置**：不改 w / h / scale / visible / style / z。
+ *
+ * 90JL5（本卡）再叠加第四件事：**右下角一个拖拽把手**（单手、比双指更精确）。
+ * 把手同样只乘 [ClockModule.scale]，并且**自成一条命中通道**（先判把手、再判模块体），
+ * 与拖动、双指捏合互不干扰 —— 见 [resizeHandleRect] / [scaledByDrag]。
  *
  * 90JL4A（本卡）在同一套纯函数上**叠加**三件事，位置逻辑一行没改：
  * 1. 双指缩放：只乘 [ClockModule.scale]（钳制 [ClockModule.SCALE_MIN]–[ClockModule.SCALE_MAX]），
@@ -184,9 +190,176 @@ internal object ClockEditLogic {
         )
     }
 
+    /** 显隐方块的边长：16dp。与 [com.mmmikuuu.desklink.ui.clock.edit.ClockEditOverlay] 的同名常量一值。 */
+    const val TOGGLE_DP: Int = 16
+
+    /** 显隐方块相对模块框右上角向外的让位：4dp（不压住模块内容）。 */
+    const val TOGGLE_OUT_DP: Int = 4
+
     /** 手指按在哪个显隐方块上（没有就是 null）。**只认方块本身**，不认模块框。 */
     fun toggleAt(buttons: List<ClockEditToggle>, position: Offset): ClockEditToggle? =
         buttons.firstOrNull { it.rect.contains(position) }
+
+    /* ============================================================
+     * 90JL5 新增：右下角拖拽把手（只改 scale，只做右下角一个）
+     * ============================================================ */
+
+    /** 把手热区的边长：20dp（任务卡指定）。比显隐方块（16dp）大一点，因为它是连续拖拽。 */
+    const val HANDLE_TOUCH_DP: Int = 20
+
+    /** 把手视觉点的边长：8dp（任务卡指定的「8dp 实心点」）。 */
+    const val HANDLE_DOT_DP: Int = 8
+
+    /**
+     * 把手相对模块框右下角**向内**的让位：4dp。
+     *
+     * 为什么往内而不是往外：往外会和右上角的显隐方块在视觉上挤到一起，
+     * 更重要的是贴在屏边的模块会把把手整个推出屏幕 —— 往内缩永远在模块框里，
+     * 而模块框本身一定在可用区域内（[clampStart] 保证 x + w <= 1）。
+     */
+    const val HANDLE_INSET_DP: Int = 4
+
+    /**
+     * 拖拽把手时：**纵向拖满一个可用区高 = 缩放系数变化 1.0**（往上拖 = 放大）。
+     *
+     * 为什么按「可用区高」而不是固定 dp：屏幕大小、横竖都不一样，
+     * 用屏高比例做基准，手感在任何设备上都一致（从底部拖到顶部恰好 +1.0 倍）。
+     * 换算里用到的像素量与屏幕密度由调用方按当前屏幕传进来，本文件不写死任何像素。
+     */
+    const val SCALE_PER_SCREEN_HEIGHT: Float = 1f
+
+    /**
+     * 「贴边」判定用的容差（归一化坐标）：0.5%。
+     *
+     * 为什么不用精确的 == 1f：拖到边上松手会被 [clampStart] 钳成 1 - w，
+     * 浮点算下来是 0.99999994 这种值，用等号会漏判 —— 漏判的后果是把手有一半在屏幕外。
+     */
+    const val EDGE_EPSILON: Float = 0.005f
+
+    /**
+     * 算出一个模块**右下角拖拽把手**的热区矩形（任务卡第 1 条要求的纯函数）。
+     *
+     * 四条口径：
+     * 1. **只做右下角一个**：四角把手更容易误触、视觉也更乱（硬性要求 1）；
+     * 2. 热区 20dp 见方，整体**缩在模块框里侧**（右下角往内让 [HANDLE_INSET_DP]），
+     *    所以它天然与右上角 16dp 的显隐方块分居两个角，热区不重叠（硬性要求 4）；
+     * 3. **尺寸按屏幕 dp 算、不乘 scale**：缩小字号时把手不会跟着缩没（任务卡常见问题第 3 条）；
+     * 4. 贴边时往左 / 上偏移，再把结果整体推回可用区域，
+     *    保证整个热区在屏内可点（任务卡第 4 条、验收目标 4）。
+     *
+     * 第 5 条（实测发现、必须处理）：「满宽的薄模块」上两块热区会撞车。
+     * 例如默认布局的秒线是 `1.0 × 0.0403`（基准设备只有 58px 高），
+     * 显隐方块 56px、把手 70px，两块都比模块本身高，贴着同一条右边时必然重叠。
+     * 所以这里额外接受自己的显隐方块矩形：**一旦重叠，就把把手整体往左挪到方块左侧**。
+     * 挪的位置是确定的（方块左边再留 [HANDLE_GAP_DP]），不是"大概错开"。
+     *
+     * @param target 编辑目标（用它的模块坐标）
+     * @param areaWidth 可用区域宽（px）
+     * @param areaHeight 可用区域高（px）
+     * @param density 当前屏幕密度（dp 与 px 的换算）
+     * @param toggleRect 同一模块右上角显隐方块的热区；null = 不避让（只用在一明确没有方块的场合）
+     */
+    fun resizeHandleRect(
+        target: ClockEditTarget,
+        areaWidth: Float,
+        areaHeight: Float,
+        density: Density,
+        toggleRect: Rect? = null
+    ): Rect {
+        val module = target.module
+        // 热区边长与向内让位：都按屏幕 dp 算，与模块的 scale 无关
+        val size = with(density) { HANDLE_TOUCH_DP.dp.toPx() }
+        val inset = with(density) { HANDLE_INSET_DP.dp.toPx() }
+
+        val box = pixelRectOf(module, areaWidth, areaHeight)
+
+        // 贴边判断用的是归一化边界（任务卡原话「x + w 或 y + h 接近 1 时向左 / 上偏移」）。
+        // 推回屏内那一步是硬保险：无论模块在哪，出来的热区一定完整落在可用区域内。
+        val huggingRight = module.x + module.w >= 1f - EDGE_EPSILON
+        val huggingBottom = module.y + module.h >= 1f - EDGE_EPSILON
+
+        // 默认贴模块框右下角（向内让 inset）；贴边时改用「右下角 - 热区边长」，
+        // 也就是往左 / 上偏移，让整个热区都还在屏幕里。
+        val left = if (huggingRight) box.right - size else box.right - inset - size
+        val top = if (huggingBottom) box.bottom - size else box.bottom - inset - size
+
+        // 硬保险之一：整体推回可用区域（贴边、或模块框比热区还小时都会走到这一步）
+        val safeTop = top.coerceIn(0f, (areaHeight - size).coerceAtLeast(0f))
+        var safeLeft = left.coerceIn(0f, (areaWidth - size).coerceAtLeast(0f))
+        var rect = Rect(safeLeft, safeTop, safeLeft + size, safeTop + size)
+
+        // 硬性要求 4 的落地：与自己的显隐方块**不许重叠**。
+        // 满宽的薄模块（秒线 58px 高）上两块热区都比模块本身高，贴同一条右边必然撞，
+        // 所以一旦撞上就把把手整个挪到方块左侧，中间再留 4dp。
+        if (toggleRect != null && rect.overlaps(toggleRect)) {
+            val gap = with(density) { HANDLE_GAP_DP.dp.toPx() }
+            val shiftedRight = toggleRect.left - gap
+            val shiftedLeft = (shiftedRight - size).coerceAtLeast(0f)
+            safeLeft = shiftedLeft
+            rect = Rect(safeLeft, safeTop, safeLeft + size, safeTop + size)
+        }
+        return rect
+    }
+
+    /** 把手与显隐方块之间的最小间隙：4dp（撞车时用来错开，不参与别的计算）。 */
+    const val HANDLE_GAP_DP: Int = 4
+
+    /**
+     * 拖拽把手时：由屏幕位移换算出的**新 scale**（钳制在 0.5-3.0）。
+     *
+     * 与 [scaled]（双指捏合，乘倍数）的区别只在入参口径上：
+     * 捏合给的是「相对倍数」，把手给的是「手指在屏幕上移动了多少像素」——
+     * 后者更直观、也更精确（同样的手指移动量在任何屏幕上效果一致），
+     * 这正是任务卡「让缩放更精确、单手也能调」的由来。
+     *
+     * 三个要点：
+     * 1. **只算 scale**，w / h / x / y 一个字节不动（硬性要求 5）；
+     * 2. 钳制沿用 [ClockModule.SCALE_MIN]-[ClockModule.SCALE_MAX]（0.5-3.0），
+     *    与双指缩放**同一个口径**，不会出现「把手能缩到 0.2、捏合只能到 0.5」这种不一致；
+     * 3. 非法位移（NaN / 无穷）当作「不变」，不抛异常、也不把 scale 抹成 0。
+     *
+     * 换算规则（[SCALE_PER_SCREEN_HEIGHT]）：**往上拖 = 放大**，
+     * 纵向拖满一个可用区高 = 系数变化 1.0。横向位移不参与 —— 只有一个把手，
+     * 斜着拖也只看纵向，避免两个方向同时生效让手感飘忽。
+     * 每帧都从 startScale 重新算（不是一帧一帧往上累加），手抖也不会把误差滚成雪球。
+     *
+     * 为什么位移要先换成 dp 再相除：任务卡要求「按位移换算倍数」，而像素密度因机而异
+     * （基准机 560dpi 下 1dp = 3.5px）；先把两个长度都换成 dp，
+     * 「拖了一屏高」在任何屏幕上说的就是同一件事，不会出现小屏要拖两倍的情况。
+     *
+     * @param startScale 按下把手那一刻的 scale
+     * @param deltaPx 从按下到现在的**累计纵向位移**（px；屏幕坐标 y 向下为正，所以往上拖是负数）
+     * @param density 当前屏幕密度（dp 与 px 的换算，同时兜底"坏参数不崩"）
+     * @param areaHeight 可用区域高（px），换算基准
+     */
+    fun scaledByDrag(
+        startScale: Float,
+        deltaPx: Float,
+        density: Density,
+        areaHeight: Float
+    ): Float {
+        // 换算基准不合法（负数 / 0 / 非数）就直接原样返回，不抛异常
+        if (!areaHeight.isFinite() || areaHeight <= 0f) return startScale
+        if (!deltaPx.isFinite()) return startScale
+        // 屏幕密度必须为正（理论上一定成立，这里只是让"坏参数不崩"这条口径保持一致）
+        if (!density.density.isFinite() || density.density <= 0f) return startScale
+        // 位移与基准都先换成 dp 再相除：比例与直接用像素相除完全一致，
+        // 但读代码的人一眼就能看出「拖了一屏高 = 涨 1.0 倍」这个口径。
+        val deltaDp = deltaPx / density.density
+        val areaHeightDp = areaHeight / density.density
+        // 往上拖时 deltaDp 是负数，而往上拖应该放大，所以这里取负号
+        val delta = -deltaDp / areaHeightDp * SCALE_PER_SCREEN_HEIGHT
+        return (startScale + delta).coerceIn(ClockModule.SCALE_MIN, ClockModule.SCALE_MAX)
+    }
+
+    /**
+     * 点是否落在把手上（命中分流的第一道判断）。
+     *
+     * 为什么单独一个函数：「**先判把手、再判模块体**，两者不许同时触发」是本卡的核心约束，
+     * 写成纯函数后单测能直接断言「同一坐标只会命中一边」，不必去真机上试手感。
+     */
+    fun handleAt(target: ClockEditTarget, position: Offset): Boolean =
+        target.handleRect?.contains(position) == true
 
     /* ============================================================
      * 90JL4A 新增：预设套用（只改草稿，不动快照）
@@ -278,18 +451,65 @@ internal object ClockEditLogic {
      *   这一条由 [ClockEditTarget.hidden] 表达，界面层据此跳过拖动层。
      *
      * 查看态（editing = false）永远返回空列表，这一条没有变。
+     *
+     * **90JL5**：每个目标多带一个 [ClockEditTarget.handleRect]（右下角 20dp 拖拽把手的热区）。
+     * 只在编辑态、且模块可见、且调用方给了尺寸与密度时才有值，其余一律 null ——
+     * 这样「查看态没有把手」不靠界面层的 if，而是纯数据上就没有。
+     *
+     * @param layout 当前布局（编辑态的草稿）
+     * @param editing 是否编辑态；false 一律返回空列表
+     * @param showHidden 是否把隐藏模块也收进来（只用来画显隐方块）
+     * @param areaWidth 可用区域宽（px）；与 [areaHeight]、[density] 一起决定把手位置
+     * @param areaHeight 可用区域高（px）
+     * @param density 屏幕密度；为 null 时不计算 [ClockEditTarget.handleRect]
      */
     fun editTargets(
         layout: ClockLayout,
         editing: Boolean,
-        showHidden: Boolean = false
+        showHidden: Boolean = false,
+        areaWidth: Float = 0f,
+        areaHeight: Float = 0f,
+        density: Density? = null
     ): List<ClockEditTarget> =
         if (!editing) {
             emptyList()
         } else {
+            // 显隐方块先算一遍：把手要**避开**同一模块的方块（硬性要求 4）。
+            // 两套位置都走纯函数，所以"不重叠"这条能在单测里断言，而不是靠真机看图。
+            val togglePx = if (density != null) with(density) { TOGGLE_DP.dp.toPx() } else 0f
+            val toggleOutPx = if (density != null) with(density) { TOGGLE_OUT_DP.dp.toPx() } else 0f
+            val toggles = if (density != null && areaWidth > 0f && areaHeight > 0f) {
+                toggleButtons(layout, areaWidth, areaHeight, togglePx, toggleOutPx).associateBy { it.id }
+            } else {
+                emptyMap()
+            }
+
             layout.modules
                 .filter { showHidden || it.visible }
-                .map { ClockEditTarget(id = it.id, module = it, hidden = !it.visible) }
+                .map { module ->
+                    val target = ClockEditTarget(
+                        id = module.id,
+                        module = module,
+                        hidden = !module.visible
+                    )
+                    // 90JL5：**只给可见模块**算右下角把手（隐藏模块连框都不画，更不该有把手）。
+                    // 尺寸或密度没给（老调用点、单测只关心 id 与 hidden）时保持 null ——
+                    // 查看态也一定走不到这里（上面已经返回空列表），所以「查看态 handleRect 为空」是结构保证。
+                    val handle = if (
+                        target.hidden || density == null || areaWidth <= 0f || areaHeight <= 0f
+                    ) {
+                        null
+                    } else {
+                        resizeHandleRect(
+                            target = target,
+                            areaWidth = areaWidth,
+                            areaHeight = areaHeight,
+                            density = density,
+                            toggleRect = toggles[module.id]?.rect
+                        )
+                    }
+                    target.copy(handleRect = handle)
+                }
         }
 }
 
@@ -310,7 +530,15 @@ internal data class ClockEditTarget(
      * 隐藏模块只会以「一个显隐小方块」的形式出现在编辑态：画框与拖动热区都必须跳过它，
      * 否则用户会拖到一块看不见的内容（那是 90JL4 明确不做的「隐藏模块不参与编辑」）。
      */
-    val hidden: Boolean = !module.visible
+    val hidden: Boolean = !module.visible,
+    /**
+     * 右下角**拖拽把手**的热区（90JL5）。null = 这个目标没有把手。
+     *
+     * 三种情况一定是 null：① 查看态（[ClockEditLogic.editTargets] 直接返回空列表，根本走不到这里）；
+     * ② 隐藏模块（连框都不画，更不该有把手）；③ 调用方没给尺寸 / 密度。
+     * 有值时它的位置由 [ClockEditLogic.resizeHandleRect] 算，尺寸恒为 20dp（**不乘 scale**）。
+     */
+    val handleRect: Rect? = null
 )
 
 /**
@@ -381,6 +609,31 @@ internal data class ClockEditSession(
     fun settleScale(id: String): ClockEditSession {
         val target = draft.modules.firstOrNull { it.id == id } ?: return this
         return withModule(ClockEditLogic.settleScale(target))
+    }
+    /**
+     * 拖拽右下角把手：按「按下时的 scale + 累计位移」算出新 scale，**只改 scale**（90JL5）。
+     *
+     * 与 [scaleBy]（双指捏合）并存、互不影响：两条通道各自算各自的，
+     * 谁先按下谁接管这一次手势（界面层按「先判把手、再判模块体」分流）。
+     *
+     * 走 [withModule] 这唯一入口，所以「保存 / 取消」的快照语义自动继承 ——
+     * 拖完点「取消」仍然逐字段回到进入编辑那一刻。
+     *
+     * @param startScale 按下把手那一刻的 scale（每帧都从它重算，不滚雪球）
+     * @param deltaPx 累计纵向位移（px）
+     * @param density 当前屏幕密度
+     * @param areaHeight 可用区域高（px）
+     */
+    fun resizeBy(
+        id: String,
+        startScale: Float,
+        deltaPx: Float,
+        density: Density,
+        areaHeight: Float
+    ): ClockEditSession {
+        val target = draft.modules.firstOrNull { it.id == id } ?: return this
+        val next = ClockEditLogic.scaledByDrag(startScale, deltaPx, density, areaHeight)
+        return withModule(target.copy(scale = next))
     }
 
     /** 显隐小方块被点：**只翻 visible**，其余字段一个字都不动。 */

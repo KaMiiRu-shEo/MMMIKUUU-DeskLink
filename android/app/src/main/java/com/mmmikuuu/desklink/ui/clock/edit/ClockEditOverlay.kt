@@ -25,8 +25,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -53,6 +55,10 @@ import kotlin.math.roundToInt
  *    拖谁就是谁，模块之间互不干涉。
  * 4. **缩放只乘字号系数**：本文件调的是 ClockEditSession.scaleBy → ClockEditLogic.scaled，
  *    w / h 一个字节都不会动（90JL4A 硬性要求 2）。这里不写任何尺寸换算逻辑。
+ * 5. **90JL5 的把手自成一条通道**：每个可见模块右下角一个 20dp 热区 / 8dp 视觉点的拖拽把手。
+ *    命中分流是「**先判把手、再判模块体**」，落在把手上走缩放、其余走拖动，两者不许同时触发。
+ *    把手尺寸按屏幕 dp 算、**不乘 scale**（缩小字号时把手不会跟着缩没），
+ *    位置由 ClockEditLogic.resizeHandleRect 算（贴边时会被推回屏内、可测）。
  */
 
 /**
@@ -68,6 +74,12 @@ import kotlin.math.roundToInt
  * @param onScale 双指捏合：给的是**相对倍数**（1.02 = 放大 2%），只看 zoom、不看位移
  * @param onScaleEnd 双指松开：上层据此把 scale 钳一次（不吸附坐标）
  * @param onToggleVisible 点了某个模块的显隐小方块
+ * @param onResizeStart 90JL5：把手按下那一刻。上层在这里记下「起手 scale」——
+ *   为什么不在本文件里记：pointerInput 的代码块只在 key 变化时重建，会一直持有
+ *   创建那一刻的 target 快照；而 scale 是会变的，拿旧快照当起点会算错。
+ * @param onResize 拖右下角把手：给的是**累计纵向位移 px**（不是倍数——倍数那是 [onScale] 的口径），
+ *   上层配合记好的起手 scale 算新 scale（换算与钳制都在 ClockEditLogic.scaledByDrag 里，可单测）
+ * @param onResizeEnd 松手：**只做收尾，不吸附**（把手缩放不引入吸附，任务卡原话）
  */
 @Composable
 internal fun ClockEditOverlay(
@@ -80,18 +92,32 @@ internal fun ClockEditOverlay(
     onScale: (id: String, factor: Float) -> Unit,
     onScaleEnd: (id: String) -> Unit,
     onToggleVisible: (id: String) -> Unit,
+    onResizeStart: (id: String) -> Unit,
+    onResize: (id: String, deltaPx: Float) -> Unit,
+    onResizeEnd: (id: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     // 唯一的开关：查看态在这里就结束，后面一行代码都不执行。
     // 这不是"画了但透明"——是**根本没进入组合**，因此不存在任何触摸副作用。
     //
-    // 90JL4A：编辑态多收一份「隐藏模块」，只为给它们画显隐小方块（否则关掉就点不回来）。
-    val targets = ClockEditLogic.editTargets(layout, editing, showHidden = true)
-    if (targets.isEmpty()) return
+    // 唯一的开关先判一次：查看态 / 尺寸没量到时什么都不做（后面连密度都不用取）。
+    if (!editing) return
     if (areaWidthPx <= 0f || areaHeightPx <= 0f) return
 
     val t = LocalTokens.current
     val density = LocalDensity.current
+
+    // 90JL4A：编辑态多收一份「隐藏模块」，只为给它们画显隐小方块（否则关掉就点不回来）。
+    // 90JL5：顺带把尺寸与密度传下去，让每个可见目标自带右下角把手热区（handleRect）。
+    val targets = ClockEditLogic.editTargets(
+        layout = layout,
+        editing = true,
+        showHidden = true,
+        areaWidth = areaWidthPx,
+        areaHeight = areaHeightPx,
+        density = density
+    )
+    if (targets.isEmpty()) return
     val minTouchPx = with(density) { EDIT_MIN_TOUCH_DP.toPx() }
     val togglePx = with(density) { EDIT_TOGGLE_DP.toPx() }
     val toggleOutPx = with(density) { EDIT_TOGGLE_OUT_DP.toPx() }
@@ -147,8 +173,20 @@ internal fun ClockEditOverlay(
                     // 拖动先把位移消费掉，缩放就收不到；反过来缩放先收敛，拖动又永远不动。
                     // 所以用同一个循环：Compose 按当前指针数给出 pan（单指 = 位移）
                     // 与 zoom（双指 = 捏合），两者天然共存（见 detectTransformWithEnd 的注释）。
-                    .pointerInput(target.id, areaWidthPx, areaHeightPx) {
+                    // 90JL5 命中分流的**第一道**：按下点若落在右下角把手上，本层直接让位。
+                    // 把手 Box 画在这一层**之上**并自己消费事件，本来就不会漏下来；
+                    // 这里再判一次是「先判把手、再判模块体」在代码里的明文表达 ——
+                    // 两道加起来保证两者不可能同时触发（任务卡硬性要求）。
+                    .pointerInput(target.id, areaWidthPx, areaHeightPx, target.handleRect) {
+                        // 手势给的坐标是相对"本热区左上角"的，先换成可用区域坐标再判
+                        val toArea: (Offset) -> Offset = { local ->
+                            Offset(touch.left + local.x, touch.top + local.y)
+                        }
                         detectTransformWithEnd(
+                            shouldIgnoreAt = { local ->
+                                target.handleRect != null &&
+                                    ClockEditLogic.handleAt(target, toArea(local))
+                            },
                             onGesture = { pan, zoom ->
                                 // 双指：zoom 才是我们要的；单指时 zoom 恒为 1f。
                                 // **只动 scale**（→ ClockEditSession.scaleBy），不改 w / h。
@@ -174,7 +212,46 @@ internal fun ClockEditOverlay(
             )
         }
 
-        // ④ 显隐小方块：**每个模块都有**（含隐藏的），画在框与热区之上，最后绘制所以在最上层。
+        // ④ 90JL5 拖拽把手：**只给可见模块**画，右下角 20dp 热区里放一个 8dp 实心点。
+        //    只有 handleRect 非空的才画 —— 隐藏模块没有 handleRect，所以天然不会出现在这里。
+        //    画在拖动热区**之后**（后绘制的在上），且自己消费事件 ——
+        //    于是「落在把手上」永远不会同时触发模块拖动（硬性要求 4：两者不许同时触发）。
+        targets.forEach { target ->
+            val handle: Rect = target.handleRect ?: return@forEach
+            val dotSizePx = with(density) { ClockEditLogic.HANDLE_DOT_DP.dp.toPx() }
+            // 视觉点在热区里居中：热区比点大，是为了"点得中"，不是为了"看着大"
+            val dotOffsetX = ((handle.width - dotSizePx) / 2f).roundToInt()
+            val dotOffsetY = ((handle.height - dotSizePx) / 2f).roundToInt()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(handle.left.roundToInt(), handle.top.roundToInt()) }
+                    .size(ClockEditLogic.HANDLE_TOUCH_DP.dp)
+                    .pointerInput(target.id, handle) {
+                        // 这里只负责两件事：告诉上层"按下了"、以及每帧报"累计拖了多少像素"。
+                        // 起手 scale 由上层记（原因见函数头 @param onResizeStart 的说明）；
+                        // 位移换算成 scale 的活全在纯函数里（可单测）。
+                        detectHandleDrag(
+                            onStart = { onResizeStart(target.id) },
+                            onDelta = { deltaPx -> onResize(target.id, deltaPx) },
+                            onEnd = { onResizeEnd(target.id) }
+                        )
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(dotOffsetX, dotOffsetY) }
+                        .size(ClockEditLogic.HANDLE_DOT_DP.dp)
+                        .background(t.accent)
+                        .border(
+                            width = EDIT_BORDER_DP,
+                            color = t.lineStrong,
+                            shape = RoundedCornerShape(0.dp)
+                        )
+                )
+            }
+        }
+
+        // ⑤ 显隐小方块：**每个模块都有**（含隐藏的），画在框与热区之上，最后绘制所以在最上层。
         //    可见 = 实心（accent 填充）；隐藏 = 空心（只有描边）。
         toggles.forEach { toggle ->
             Box(
@@ -209,11 +286,15 @@ internal fun ClockEditOverlay(
  * 3. [onEnd] 的参数 `zoomed` 表示本次手势里发生过捏合 —— 决定收尾走缩放还是拖动。
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTransformWithEnd(
+    shouldIgnoreAt: (local: Offset) -> Boolean = { false },
     onGesture: (pan: Offset, zoom: Float) -> Unit,
     onEnd: (zoomed: Boolean) -> Unit
 ) {
     awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false)
+        val down = awaitFirstDown(requireUnconsumed = false)
+        // 90JL5：按在把手上就让位（90JL4A 的拖动 / 双指行为一点没动 —— 默认参数恒为 false）。
+        // 这里**不消费**事件：让上面的把手层照常接管，本层这一轮什么都不做。
+        if (shouldIgnoreAt(down.position)) return@awaitEachGesture
         var zoomed = false
         var pressed: Boolean
         do {
@@ -228,6 +309,56 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTr
             pressed = event.changes.any { it.pressed }
         } while (pressed)
         onEnd(zoomed)
+    }
+}
+
+/**
+ * 拖拽把手的手势循环（任务 90JL5）。
+ *
+ * 为什么单独写一个、并且**只用纵向位移**：
+ * 1. 把手只有右下角一个，斜着拖时如果横纵都算，手感会飘忽（同一只手势在两个方向上互相抵消）；
+ * 2. 它必须**独占**这次手势 —— 每个事件都 `consume()`，
+ *    这样底下的拖动热区就收不到任何位移，「拖把手」与「拖模块」在事件层面就不可能同时发生
+ *    （任务卡硬性要求 4 的落地方式，不是靠判断顺序"尽量"错开）；
+ * 3. 往上拖 = 放大，累计位移是**从按下那一刻算起的总和**，不是每帧增量 ——
+ *    配合 ClockEditLogic.scaledByDrag 的"从 startScale 重算"，越界后回拖不会迟滞。
+ *
+ * 三个回调：
+ * - [onStart]：手按下的那一刻（上层据此记下起手 scale）；
+ * - [onDelta]：手在动（给的是**累计纵向位移 px**，向上为负）；
+ * - [onEnd]：松手（**只收尾，不吸附** —— 把手缩放不引入吸附）。
+ */
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectHandleDrag(
+    onStart: () -> Unit,
+    onDelta: (deltaPx: Float) -> Unit,
+    onEnd: () -> Unit
+) {
+    awaitEachGesture {
+        // 把手在拖动热区**之上**，按下就必须吃掉，否则事件会漏到底下的拖动层
+        val down = awaitFirstDown(requireUnconsumed = false)
+        down.consume()
+        onStart()
+
+        var accumulated = 0f
+        var pressed: Boolean
+        do {
+            val event = awaitPointerEvent()
+            // 只取第一根手指：只有一个把手，多指同时落在同一个把手上的情况不该出现，
+            // 真出现也只认第一根，避免两指位移叠加成两倍速。
+            val change = event.changes.firstOrNull()
+            if (change != null) {
+                val dy = change.positionChange().y
+                if (dy != 0f) {
+                    accumulated += dy
+                    onDelta(accumulated)
+                }
+                // 无论有没有动都消费：这次手势归把手所有，下面那层一个像素都不许拿
+                change.consume()
+            }
+            pressed = event.changes.any { it.pressed }
+        } while (pressed)
+
+        onEnd()
     }
 }
 
