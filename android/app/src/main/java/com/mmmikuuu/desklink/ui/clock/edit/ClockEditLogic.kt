@@ -305,30 +305,14 @@ internal object ClockEditLogic {
     const val HANDLE_GAP_DP: Int = 4
 
     /**
-     * 拖拽把手时：由屏幕位移换算出的**新 scale**（钳制在 0.5-3.0）。
-     *
-     * 与 [scaled]（双指捏合，乘倍数）的区别只在入参口径上：
-     * 捏合给的是「相对倍数」，把手给的是「手指在屏幕上移动了多少像素」——
-     * 后者更直观、也更精确（同样的手指移动量在任何屏幕上效果一致），
-     * 这正是任务卡「让缩放更精确、单手也能调」的由来。
-     *
-     * 三个要点：
-     * 1. **只算 scale**，w / h / x / y 一个字节不动（硬性要求 5）；
-     * 2. 钳制沿用 [ClockModule.SCALE_MIN]-[ClockModule.SCALE_MAX]（0.5-3.0），
-     *    与双指缩放**同一个口径**，不会出现「把手能缩到 0.2、捏合只能到 0.5」这种不一致；
-     * 3. 非法位移（NaN / 无穷）当作「不变」，不抛异常、也不把 scale 抹成 0。
+     * 拖拽把手时的**新 scale**（钳制在 0.5-3.0）—— 90JL5 原始换算口径，保留给纯逻辑单测与对外口径。
      *
      * 换算规则（[SCALE_PER_SCREEN_HEIGHT]）：**往上拖 = 放大**，
-     * 纵向拖满一个可用区高 = 系数变化 1.0。横向位移不参与 —— 只有一个把手，
-     * 斜着拖也只看纵向，避免两个方向同时生效让手感飘忽。
-     * 每帧都从 startScale 重新算（不是一帧一帧往上累加），手抖也不会把误差滚成雪球。
-     *
-     * 为什么位移要先换成 dp 再相除：任务卡要求「按位移换算倍数」，而像素密度因机而异
-     * （基准机 560dpi 下 1dp = 3.5px）；先把两个长度都换成 dp，
-     * 「拖了一屏高」在任何屏幕上说的就是同一件事，不会出现小屏要拖两倍的情况。
+     * 纵向拖满一个可用区高 = 系数变化 1.0。
+     * 每帧都从 startScale 重新算（不是逐帧累加），手抖也不会把误差滚成雪球。
      *
      * @param startScale 按下把手那一刻的 scale
-     * @param deltaPx 从按下到现在的**累计纵向位移**（px；屏幕坐标 y 向下为正，所以往上拖是负数）
+     * @param deltaPx **累计纵向位移**（px；屏幕坐标 y 向下为正，所以往上拖是负数）
      * @param density 当前屏幕密度（dp 与 px 的换算，同时兜底"坏参数不崩"）
      * @param areaHeight 可用区域高（px），换算基准
      */
@@ -341,15 +325,86 @@ internal object ClockEditLogic {
         // 换算基准不合法（负数 / 0 / 非数）就直接原样返回，不抛异常
         if (!areaHeight.isFinite() || areaHeight <= 0f) return startScale
         if (!deltaPx.isFinite()) return startScale
-        // 屏幕密度必须为正（理论上一定成立，这里只是让"坏参数不崩"这条口径保持一致）
         if (!density.density.isFinite() || density.density <= 0f) return startScale
-        // 位移与基准都先换成 dp 再相除：比例与直接用像素相除完全一致，
-        // 但读代码的人一眼就能看出「拖了一屏高 = 涨 1.0 倍」这个口径。
         val deltaDp = deltaPx / density.density
         val areaHeightDp = areaHeight / density.density
         // 往上拖时 deltaDp 是负数，而往上拖应该放大，所以这里取负号
         val delta = -deltaDp / areaHeightDp * SCALE_PER_SCREEN_HEIGHT
         return (startScale + delta).coerceIn(ClockModule.SCALE_MIN, ClockModule.SCALE_MAX)
+    }
+
+    /* ---------- 90JL5 修订（2026-11-29 使用者反馈）：把手改为「缩框 + 缩字」 ---------- */
+
+    /**
+     * 拖把手时**框的新尺寸**（归一化 w / h），以及随之得到的 scale。
+     *
+     * 为什么改成这个口径（使用者 2026-11-29 反馈「缩放应该随框拖动」）：
+     * 上一版只改字号、框一动不动，看起来像"字在框里乱涨"，与"拖角缩放"的直觉不符。
+     * 现在按住右下角把手拖动 = **从右下角把框拉大 / 缩小**，字号按框高同比跟着变。
+     *
+     * 四条硬约束（都对应任务卡的不可退让项）：
+     * 1. **右下角固定、只动右上角那条对角**：x / y 不变，只有 w / h 变（拖角缩放的标准手感）；
+     * 2. **等比**：宽高按同一个系数缩放，模块不会变形（字形因此也不会被横向拉扁）；
+     * 3. **scale 与框同比例**：`scale = startScale × k`，框大一分字大一分，视觉上"整块变大了"；
+     * 4. **双向钳制**：框不许小于 [ClockModule.MIN_SIZE]，scale 钳在 0.5–3.0；
+     *    缩放系数取两者允许范围的**交集**，所以无论从哪一头先顶住，结果都合法且不变形。
+     *
+     * @param module 按下那一刻的模块（**必须是原始模块**，不是每帧的最新值 —— 否则会滚雪球）
+     * @param dx 从按下到现在的累计横向位移（px，向右为正）
+     * @param dy 从按下到现在的累计纵向位移（px，向下为正）
+     * @param areaWidth 可用区域宽（px）
+     * @param areaHeight 可用区域高（px）
+     * @return 新模块；参数非法时原样返回（不抛异常）
+     */
+    fun resizedByHandle(
+        module: ClockModule,
+        dx: Float,
+        dy: Float,
+        areaWidth: Float,
+        areaHeight: Float
+    ): ClockModule {
+        if (!dx.isFinite() || !dy.isFinite()) return module
+        if (!areaWidth.isFinite() || areaWidth <= 0f) return module
+        if (!areaHeight.isFinite() || areaHeight <= 0f) return module
+
+        // ① 屏幕位移 → 归一化位移（框的宽高都是归一化量，所以必须除以可用区域）
+        val dw = dx / areaWidth
+        val dh = dy / areaHeight
+
+        // ② 等比系数：横向与纵向各算一个，取**较小**的那个
+        //    （取大的那个，另一边就会顶出屏幕）。w0 / h0 为 0 时该方向不参与，避免除零。
+        val kx = if (module.w > 0f) (module.w + dw) / module.w else Float.POSITIVE_INFINITY
+        val ky = if (module.h > 0f) (module.h + dh) / module.h else Float.POSITIVE_INFINITY
+        var k = minOf(kx, ky)
+        if (!k.isFinite()) k = 1f
+
+        // ③ 下限一：框不许小于协议下限（按当前框能被缩到多小换算成系数）
+        val minKByBox = maxOf(
+            if (module.w > 0f) ClockModule.MIN_SIZE / module.w else 0f,
+            if (module.h > 0f) ClockModule.MIN_SIZE / module.h else 0f
+        )
+
+        // ④ 下限二 / 上限：scale 与框同比例，所以把 scale 的 0.5–3.0 也换算成系数范围
+        val scaleMinK = if (module.scale > 0f) ClockModule.SCALE_MIN / module.scale else 1f
+        val scaleMaxK = if (module.scale > 0f) ClockModule.SCALE_MAX / module.scale else 1f
+
+        // ⑤ 取交集。下限取两者较大值（两个下限都必须满足），上限取 scale 的上限；
+        //    若两者矛盾（不可能满足），以"不变形 + 不越界"为准，直接钉在可用下限上。
+        val lower = maxOf(minKByBox, scaleMinK)
+        val upper = maxOf(scaleMaxK, lower)
+        k = k.coerceIn(lower, upper)
+
+        // ⑥ 右 / 下边不许越出可用区域：x / y 不动，只把 w / h 压回 1 - x / 1 - y
+        //    （模块原本贴着右边时放大就会顶出去，这一道是硬保险）
+        val maxW = (1f - module.x).coerceAtLeast(ClockModule.MIN_SIZE)
+        val maxH = (1f - module.y).coerceAtLeast(ClockModule.MIN_SIZE)
+        val newW = (module.w * k).coerceIn(ClockModule.MIN_SIZE, maxW)
+        val newH = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH)
+
+        // ⑦ 字号跟着框走，但仍然钳在 0.5–3.0
+        val newScale = (module.scale * k).coerceIn(ClockModule.SCALE_MIN, ClockModule.SCALE_MAX)
+
+        return module.copy(w = newW, h = newH, scale = newScale)
     }
 
     /**
@@ -611,7 +666,36 @@ internal data class ClockEditSession(
         return withModule(ClockEditLogic.settleScale(target))
     }
     /**
-     * 拖拽右下角把手：按「按下时的 scale + 累计位移」算出新 scale，**只改 scale**（90JL5）。
+     * 拖拽右下角把手（2026-11-29 修订版）：从**按下时的模块快照**重算框与字号。
+     *
+     * 与 [resizeBy] 的区别：那个是旧口径（只改 scale），这个会同时改 w / h ——
+     * 因为使用者要求「缩放应该随框拖动」，只改字号会让框纹丝不动、看起来像字在框里乱涨。
+     *
+     * 每帧都从 [startModule] 重算（不是拿当前值累加），所以：
+     * 1. 拖到 3.0 上限后往回拖，立刻开始变小（不迟滞）；
+     * 2. 中途经过的任何钳制都不会把误差留在结果里。
+     *
+     * @param startModule 按下把手那一刻的模块
+     * @param dx 累计横向位移（px，向右为正）
+     * @param dy 累计纵向位移（px，向下为正）
+     */
+    fun resizeTo(
+        id: String,
+        startModule: ClockModule,
+        dx: Float,
+        dy: Float,
+        areaWidth: Float,
+        areaHeight: Float
+    ): ClockEditSession {
+        // 只处理"拖动中的那个模块"：id 对不上说明手势已经换了目标，直接忽略
+        if (startModule.id != id) return this
+        if (draft.modules.none { it.id == id }) return this
+        val resized = ClockEditLogic.resizedByHandle(startModule, dx, dy, areaWidth, areaHeight)
+        return withModule(resized)
+    }
+
+    /**
+     * 拖拽右下角把手（旧口径，保留）：按「按下时的 scale + 累计位移」算出新 scale，**只改 scale**（90JL5）。
      *
      * 与 [scaleBy]（双指捏合）并存、互不影响：两条通道各自算各自的，
      * 谁先按下谁接管这一次手势（界面层按「先判把手、再判模块体」分流）。

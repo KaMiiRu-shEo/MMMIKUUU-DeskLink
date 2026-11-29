@@ -573,7 +573,15 @@
     <string name="clock_brand_text">MMMIKUUU v%1$s</string>
     <!-- ============ 任务 90JL4：表盘编辑模式（只做位置） ============ -->
     <!-- 顶部提示条：一句话说清现在能做什么、怎么退出 -->
-    <string name="clock_edit_hint">拖动摆放 · 双指缩放 · 点右上角方格显隐</string>
+    <string name="clock_edit_hint">拖动摆放 · 双指缩放 · 右下角圆点拖拽缩放 · 点右上角方格显隐</string>
+    <!-- T5 竖排时刻表的列头（2026-11-29） -->
+    <string name="clock_t5_hour">时</string>
+    <string name="clock_t5_minute">分</string>
+    <!-- D2 竖排日期（2026-11-29） -->
+    <string name="clock_d2_year">%1$d</string>
+    <string name="clock_d2_month_day">%1$d 月 %2$d 日</string>
+    <!-- B3 竖排侧标（2026-11-29）：产品名单独一条，逐字竖排用 -->
+    <string name="clock_brand_name">MMMIKUUU</string>
     <string name="clock_edit_save">保存</string>
     <string name="clock_edit_cancel">取消</string>
     <!-- ============ 任务 90JL4A：缩放 / 显隐 / 预设 / 模板 / 30 秒自动退出 ============ -->

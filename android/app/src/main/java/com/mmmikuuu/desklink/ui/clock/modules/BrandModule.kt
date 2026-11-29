@@ -1,6 +1,8 @@
 package com.mmmikuuu.desklink.ui.clock.modules
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +45,15 @@ internal fun BrandModule(
     val fontPx = with(density) { Tokens.Font.caption.toPx() } * slot.scale
     val font = with(density) { fontPx.toSp() }
 
+    // B3 竖排侧标（2026-11-29 新增）：逐字竖排，贴右边缘。
+    // 为什么必须补：`ClockPresets.VERTICAL` 给 brand 的是 0.05 × 0.16 的窄高框，
+    // 而 B3 之前回落到 B1 的单行小字 —— 一行「MMMIKUUU v0.13.0」在 0.05 宽的框里
+    // 会被省略成「MM…」，这就是「预设3 布局异常」的第四处。
+    if (slot.variant.style == "B3") {
+        VerticalBrand(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
+        return
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         // 右下角对齐：样片 .b1 的 justify-content:flex-end
@@ -55,5 +66,40 @@ internal fun BrandModule(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * B3 竖排侧标：产品名逐字竖排，版本号单独一行放最下面。
+ *
+ * 为什么拆成「名字竖排 + 版本一行」：版本号里有数字和小数点，逐字竖排会读不出来；
+ * 而侧标本来就是装饰性的，版本号能辨认即可。
+ */
+@Composable
+private fun VerticalBrand(
+    slot: ModuleSlot,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    val density = LocalDensity.current
+    // 竖排时字号按**框宽**收：一行一个字的宽度就是框宽
+    val fontPx = (slot.width * 0.72f).coerceAtLeast(1f)
+    val name = stringResource(R.string.clock_brand_name)
+
+    Column(
+        modifier = modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        name.forEach { ch ->
+            Text(
+                text = ch.toString(),
+                color = t.inkTertiary.copy(alpha = dimAlpha * BRAND_ALPHA),
+                fontSize = with(density) { fontPx.toSp() },
+                lineHeight = with(density) { fontPx.toSp() },
+                maxLines = 1
+            )
+        }
     }
 }

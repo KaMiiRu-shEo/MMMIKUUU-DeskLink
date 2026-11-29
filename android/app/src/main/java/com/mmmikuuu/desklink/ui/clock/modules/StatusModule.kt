@@ -1,6 +1,9 @@
 package com.mmmikuuu.desklink.ui.clock.modules
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -56,6 +59,8 @@ internal fun StatusModule(
 ) {
     when (slot.variant.style) {
         "C2" -> StatusTextLine(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
+        // C5 胶囊徽标（2026-11-29 新增）：竖构时刻表预设用它
+        "C5" -> StatusCapsule(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
         else -> StatusDotOnly(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
     }
 }
@@ -147,6 +152,80 @@ private fun StatusTextLine(
         }
     }
 }
+
+/**
+ * C5 胶囊徽标：点 + 在线态 + 电脑名，装在一个圆角胶囊里。
+ *
+ * 为什么必须补：`ClockPresets.VERTICAL` 给 status 的是 0.26 × 0.05 的扁条，
+ * 而 C5 之前回落到 C1（**只有一个点**）—— 用户套用「竖构时刻表」后底部只剩一个小圆点，
+ * 看不出在线还是离线，这就是「预设3 布局异常」的第三处。
+ *
+ * 口径按协议 C5：胶囊描边 1dp + 内部点 8dp × scale + 文案 Font.body × scale；
+ * 空间不够时电脑名省略，但「在线 / 离线」四个字永远留着（它是判读的主体）。
+ */
+@Composable
+private fun StatusCapsule(
+    slot: ModuleSlot,
+    status: ClockLogic.StatusLine,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    val density = LocalDensity.current
+    val dotColor = colorOf(status.kind)
+    val label = stringResource(statusTextResOf(status.kind))
+    val spoken = if (status.showPcName) label + " · " + status.pcName else label
+
+    val dot = (DotSize * slot.scale).coerceAtLeast(1.dp)
+    val fontPx = with(density) { Tokens.Font.body.toPx() } * slot.scale
+    val namePx = with(density) { Tokens.Font.caption.toPx() } * slot.scale
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .semantics { contentDescription = spoken },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(CapsuleRadius))
+                .border(
+                    width = 1.dp,
+                    color = t.lineStrong.copy(alpha = dimAlpha),
+                    shape = RoundedCornerShape(CapsuleRadius)
+                )
+                .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(dot)
+                    .clip(CircleShape)
+                    .background(dotColor.copy(alpha = dimAlpha))
+            )
+            Text(
+                text = label,
+                color = t.ink.copy(alpha = dimAlpha),
+                fontSize = with(density) { fontPx.toSp() },
+                maxLines = 1
+            )
+            if (status.showPcName) {
+                Text(
+                    text = status.pcName,
+                    color = t.inkTertiary.copy(alpha = dimAlpha),
+                    fontSize = with(density) { namePx.toSp() },
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/** 胶囊圆角：取「大圆角」而不是正圆，扁条上正圆会显得像药丸压扁。 */
+private val CapsuleRadius = Tokens.Radius.lg
 
 /** C1 圆点：框的正中一个点，文字只进无障碍语义。 */
 @Composable

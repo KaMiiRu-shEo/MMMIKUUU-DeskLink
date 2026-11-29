@@ -13,6 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +37,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -46,6 +54,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockTick
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
@@ -81,7 +90,11 @@ internal fun TimeModule(
     when (slot.variant.style) {
         // 日刻度：数字 + 48 格刻度尺 + 当前位置指针（默认布局用这个）
         "T6" -> DayDialTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
-        // T1 翻页卡；T2 / T5 本期未单独实现，暂时共用 T1 的形态
+        // 竖排时刻表：时 / 分各一列（「竖构时刻表」预设用的就是它）
+        "T5" -> StackedTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // 读数板：上下通栏细线 + 大号数字 + 右侧秒数（「仪表读数」预设用）
+        "T2" -> ReadoutTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // T1 翻页卡（默认变体）
         else -> FlipCardTime(
             slot = slot,
             hour = tick.hour,
@@ -281,6 +294,234 @@ private fun DigitText(value: Int, cardW: Dp, cardH: Dp, dimAlpha: Float) {
 }
 
 /* ============================================================================
+ * T5 竖排时刻表（2026-11-29 新增：修「预设3 布局异常」）
+ *
+ * 为什么必须补这个实现：`ClockPresets.VERTICAL`（竖构时刻表）给 time 的是
+ * 0.22 × 0.62 的**窄高框**，而 T5 之前没有实现、回落到了 T1 的双翻页卡 ——
+ * 两张卡在 0.22 宽的框里每张只剩 0.11，卡宽按高度反算又远超框宽，
+ * 结果就是溢出 / 重叠 / 糊成一团，用户看到的就是「预设3 布局异常」。
+ *
+ * 结构照协议 §4.3 与样片 .t5：「时」「分」各一列，列头是小字，中间一道细线。
+ * 字号按**列宽与行高两者取小**来定，所以窄框里不会溢出去。
+ * ========================================================================== */
+
+@Composable
+private fun StackedTime(
+    slot: ModuleSlot,
+    tick: ClockTick,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+
+    // 两列 + 中间一道分割线；列宽 = 框宽扣掉分割线再二等分
+    val divider: Dp = 1.dp
+    val colWidthPx = ((slot.width - with(density) { divider.toPx() }) / 2f)
+        .coerceAtLeast(1f)
+
+    // 字号：既要能被列宽装下（两位数字），也不许高过一半框高太多
+    val hourText = ClockLogic.pad2(tick.hour)
+    val minuteText = ClockLogic.pad2(tick.minute)
+    val labelSizePx = with(density) { Tokens.Font.caption.toPx() } * slot.scale
+
+    // 每列可用高 = 框高 - 列头 - 间距；数字字号取列宽/列高能容纳的较小值
+    val labelH = labelSizePx * 1.4f
+    val gap = slot.height * 0.04f
+    val numberAreaH = (slot.height - labelH * 2 - gap * 2).coerceAtLeast(1f)
+
+    val fontPx = remember(hourText, colWidthPx, numberAreaH, slot.scale) {
+        // 先按列宽套一版，再按高度收一次 —— 两个方向都不许溢出
+        val byWidth = measureFittingFont(measurer, hourText, colWidthPx * 0.92f, density, numberAreaH)
+        byWidth.coerceAtLeast(1f)
+    }
+
+    Row(
+        modifier = modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 时
+        StackedColumn(
+            label = stringResource(R.string.clock_t5_hour),
+            value = hourText,
+            fontPx = fontPx,
+            labelSizePx = labelSizePx,
+            colWidth = with(density) { colWidthPx.toDp() },
+            dimAlpha = dimAlpha,
+            modifier = Modifier.weight(1f)
+        )
+        // 中间分割线：竖排时刻表的结构件，不是装饰
+        Box(
+            modifier = Modifier
+                .width(divider)
+                .fillMaxHeight()
+                .padding(vertical = Tokens.Space.lg)
+                .background(t.line.copy(alpha = dimAlpha))
+        )
+        // 分
+        StackedColumn(
+            label = stringResource(R.string.clock_t5_minute),
+            value = minuteText,
+            fontPx = fontPx,
+            labelSizePx = labelSizePx,
+            colWidth = with(density) { colWidthPx.toDp() },
+            dimAlpha = dimAlpha,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+/** T5 的一列：小字列头 + 大号数字。 */
+@Composable
+private fun StackedColumn(
+    label: String,
+    value: String,
+    fontPx: Float,
+    labelSizePx: Float,
+    colWidth: Dp,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    val density = LocalDensity.current
+    Column(
+        modifier = modifier.fillMaxHeight(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = label,
+            color = t.inkTertiary.copy(alpha = dimAlpha),
+            fontSize = with(density) { labelSizePx.toSp() },
+            maxLines = 1
+        )
+        // fontFeatureSettings 不是 Text 的参数，必须走 style（TextStyle 才有这个字段）
+        Text(
+            text = value,
+            color = t.ink.copy(alpha = dimAlpha),
+            style = TextStyle(
+                fontSize = with(density) { fontPx.toSp() },
+                lineHeight = with(density) { fontPx.toSp() },
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = FONT_FEATURE_TABULAR,
+                platformStyle = PlatformTextStyle(includeFontPadding = false)
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/* ============================================================================
+ * T2 读数板（2026-11-29 新增：「仪表读数」预设用）
+ * ========================================================================== */
+
+@Composable
+private fun ReadoutTime(
+    slot: ModuleSlot,
+    tick: ClockTick,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val text = ClockLogic.formatHourMinute(tick.hour, tick.minute)
+
+    // 上下通栏细线占掉一小截，剩给数字
+    val ruleGap = slot.height * 0.14f
+    val numberAreaH = (slot.height - ruleGap * 2).coerceAtLeast(1f)
+    val fontPx = remember(text, slot.width, numberAreaH) {
+        measureFittingFont(measurer, text, slot.width * 0.86f, density, numberAreaH)
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // 上细线
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(t.line.copy(alpha = dimAlpha))
+        )
+        // 数字
+        Text(
+            text = text,
+            modifier = Modifier.align(Alignment.Center),
+            color = t.ink.copy(alpha = dimAlpha),
+            style = TextStyle(
+                fontSize = with(density) { fontPx.toSp() },
+                lineHeight = with(density) { fontPx.toSp() },
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = FONT_FEATURE_TABULAR,
+                letterSpacing = (-0.02).em,
+                platformStyle = PlatformTextStyle(includeFontPadding = false)
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+        // 下细线
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(t.line.copy(alpha = dimAlpha))
+        )
+        // 右侧秒数（T2 的特征：秒并入读数板，所以秒线模块在预设里是隐藏的）
+        Text(
+            text = ClockLogic.pad2(tick.second),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = Tokens.Space.sm, bottom = Tokens.Space.xs),
+            color = t.accent.copy(alpha = dimAlpha),
+            fontSize = with(density) { (fontPx * 0.16f).toSp() },
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * 量出「这段文字能在给定宽高里放下」的最大字号（px）。
+ *
+ * 两步闭式解，不迭代：先按**宽**量一次真实的排版宽度，再按**高**收一次，取较小者。
+ * 为什么不假设字形占行框的比例：那个比例随字体族浮动，估偏就会溢出或被裁。
+ */
+private fun measureFittingFont(
+    measurer: TextMeasurer,
+    text: String,
+    maxWidthPx: Float,
+    density: Density,
+    maxHeightPx: Float
+): Float {
+    if (maxWidthPx <= 0f || maxHeightPx <= 0f) return 1f
+    // 先用一个基准字号量出"单位字号的宽高"，再按比例缩到目标框
+    val probePx = 100f
+    val probe = measurer.measure(
+        text = text,
+        style = TextStyle(
+            fontSize = with(density) { probePx.toSp() },
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = FONT_FEATURE_TABULAR,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        ),
+        maxLines = 1,
+        softWrap = false
+    )
+    val w = probe.size.width.toFloat()
+    val h = probe.size.height.toFloat()
+    if (w <= 0f || h <= 0f) return 1f
+    return minOf(maxWidthPx / w, maxHeightPx / h) * probePx
+}
+
+
+/* ============================================================================
  * T6 日刻度（本期新增；与 02-时钟样片.html 的 .t6 结构一一对应）
  * ========================================================================== */
 
@@ -437,8 +678,7 @@ private fun DayDialTime(
                         color = t.inkTertiary.copy(alpha = dimAlpha),
                         fontSize = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
                         lineHeight = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        fontFamily = FontFamily.Monospace,
+                                    fontFamily = FontFamily.Monospace,
                         maxLines = 1
                     )
                 }

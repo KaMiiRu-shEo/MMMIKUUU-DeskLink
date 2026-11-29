@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,6 +18,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.ClockLayout
+import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockPreset
 import com.mmmikuuu.desklink.data.ClockTemplates
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
@@ -99,11 +99,12 @@ internal fun ClockEditHost(
     // 不重启协程；下面那个 while 循环每次醒来重新读一次它，自然就是「交互 → 重新数 30 秒」。
     var lastInteractionAt by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
 
-    // 90JL5：拖右下角把手时的「起手 scale」。
-    // 为什么放在这一层而不是 Overlay 里：Overlay 的 pointerInput 代码块只在 key 变化时重建，
-    // 会把创建那一刻的 target 快照一直握在手里；scale 是每帧都在变的，
-    // 用旧快照当起点会让"拖到一半松手再拖"从错误的基准重新开始。
-    var handleStartScale by remember { mutableFloatStateOf(1f) }
+    // 90JL5：拖右下角把手时，按下那一刻的**模块快照**（框 + 字号都在里面）。
+    //
+    // 为什么要快照而不是逐帧累加：累加会把每帧的舍入误差、以及被 0.5/3.0 钳制掉的部分
+    // 一起滚进结果里，表现就是"拖到边界再往回拖，前半段没反应"。
+    // 每帧都从这份快照重算，越界后回拖立刻有响应。
+    var handleStartModule by remember { mutableStateOf<ClockModule?>(null) }
 
     // 模板的本地镜像：另存 / 删除之后立刻反映到面板上，不等 500ms 防抖 + 落盘回来。
     var localTemplates by remember { mutableStateOf(templates) }
@@ -217,29 +218,32 @@ internal fun ClockEditHost(
                     session = session?.toggleVisible(id)
                 },
                 onResizeStart = { id ->
-                    // 90JL5：把手按下那一刻把「起手 scale」记进状态。
+                    // 按下那一刻记下整份模块快照（框 + 字号）。
                     // 为什么不在 Overlay 里用局部变量记：它的 pointerInput 代码块会一直持有
-                    // 创建那一刻的 target 快照，scale 变了也读不到新值 —— 起点会算错。
+                    // 创建那一刻的 target 快照，值变了也读不到 —— 起点会算错。
                     touch()
-                    handleStartScale = session?.draft?.modules?.firstOrNull { it.id == id }?.scale ?: 1f
+                    handleStartModule = session?.draft?.modules?.firstOrNull { it.id == id }
                 },
-                onResize = { id, deltaPx ->
-                    // 90JL5 拖右下角把手：**只改 scale**（w / h 一个字节不动）。
-                    // 换算与钳制都在 ClockEditLogic.scaledByDrag 里，这里只负责转交；
-                    // 与双指捏合走的是同一条 withModule 入口，所以「取消」语义自动继承。
+                onResize = { id, dx, dy ->
+                    // 90JL5（2026-11-29 修订）：拖右下角把手 = **从右下角把框拉大 / 缩小**，
+                    // 字号随框同比变化（使用者反馈「缩放应该随框拖动」）。
+                    // 每帧都从按下时的快照重算，不做累加 —— 越界回拖立刻有响应。
+                    val start = handleStartModule ?: return@ClockEditOverlay
                     touch()
-                    session = session?.resizeBy(
+                    session = session?.resizeTo(
                         id = id,
-                        startScale = handleStartScale,
-                        deltaPx = deltaPx,
-                        density = density,
+                        startModule = start,
+                        dx = dx,
+                        dy = dy,
+                        areaWidth = areaW,
                         areaHeight = areaH
                     )
                 },
                 onResizeEnd = { id ->
-                    // 松手：只把 scale 钳一次（settleScale 原本就不吸附坐标）——
+                    // 松手收尾：只把 scale 钳一次（settleScale 原本就不吸附坐标）。
                     // **把手缩放不引入吸附**，这一条与双指捏合完全一致。
                     touch()
+                    handleStartModule = null
                     session = session?.settleScale(id)
                 }
             )
@@ -319,6 +323,9 @@ internal fun ClockEditHost(
                     presetOpen = false
                     // 进入编辑的那一刻就算一次交互（30 秒从这一刻开始数）
                     touch()
+                    // 操作说明只在进程内弹一次：常驻文字会一直挡着表盘
+                    //（使用者 2026-11-29 反馈「编辑模式的提示框遮挡画面」）
+                    showEditHintOnce(context)
                 }
             )
         }

@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -77,8 +79,10 @@ import kotlin.math.roundToInt
  * @param onResizeStart 90JL5：把手按下那一刻。上层在这里记下「起手 scale」——
  *   为什么不在本文件里记：pointerInput 的代码块只在 key 变化时重建，会一直持有
  *   创建那一刻的 target 快照；而 scale 是会变的，拿旧快照当起点会算错。
- * @param onResize 拖右下角把手：给的是**累计纵向位移 px**（不是倍数——倍数那是 [onScale] 的口径），
- *   上层配合记好的起手 scale 算新 scale（换算与钳制都在 ClockEditLogic.scaledByDrag 里，可单测）
+ * @param onResize 拖右下角把手：给的是**累计屏幕位移 dx / dy（px，从按下那一刻算起）**。
+ *   上层配合按下时记下的模块快照，算「框的新尺寸 + 新字号」
+ *   （换算与钳制都在 ClockEditLogic.resizedByHandle 里，可单测）。
+ *   注意这不是"倍数"——倍数那是 [onScale] 的口径，两者不要混。
  * @param onResizeEnd 松手：**只做收尾，不吸附**（把手缩放不引入吸附，任务卡原话）
  */
 @Composable
@@ -93,7 +97,7 @@ internal fun ClockEditOverlay(
     onScaleEnd: (id: String) -> Unit,
     onToggleVisible: (id: String) -> Unit,
     onResizeStart: (id: String) -> Unit,
-    onResize: (id: String, deltaPx: Float) -> Unit,
+    onResize: (id: String, dx: Float, dy: Float) -> Unit,
     onResizeEnd: (id: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -177,15 +181,20 @@ internal fun ClockEditOverlay(
                     // 把手 Box 画在这一层**之上**并自己消费事件，本来就不会漏下来；
                     // 这里再判一次是「先判把手、再判模块体」在代码里的明文表达 ——
                     // 两道加起来保证两者不可能同时触发（任务卡硬性要求）。
-                    .pointerInput(target.id, areaWidthPx, areaHeightPx, target.handleRect) {
-                        // 手势给的坐标是相对"本热区左上角"的，先换成可用区域坐标再判
+                    // ⚠ 这里的 key **不许**包含任何随手指变化的值（例如 handleRect）。
+                    // pointerInput 的 key 一变，整个手势协程会被重启 —— 表现就是拖动一顿一顿、
+                    // 手指底下模块跟不上（2026-11-29 实测反馈「位置拖动卡顿不跟手」就是这个）。
+                    // 所以只用「谁的、多大区域」这两类稳定值做 key。
+                    .pointerInput(target.id, areaWidthPx, areaHeightPx) {
+                        // 手势给的坐标是相对"本热区左上角"的，先换成可用区域坐标再判。
+                        // handleRect 在按下那一刻读一次即可：它只用来判断"这次是不是按在把手上"，
+                        // 而把手层自己消费了事件，本来也走不到这里。
                         val toArea: (Offset) -> Offset = { local ->
                             Offset(touch.left + local.x, touch.top + local.y)
                         }
                         detectTransformWithEnd(
                             shouldIgnoreAt = { local ->
-                                target.handleRect != null &&
-                                    ClockEditLogic.handleAt(target, toArea(local))
+                                ClockEditLogic.handleAt(target, toArea(local))
                             },
                             onGesture = { pan, zoom ->
                                 // 双指：zoom 才是我们要的；单指时 zoom 恒为 1f。
@@ -226,13 +235,14 @@ internal fun ClockEditOverlay(
                 modifier = Modifier
                     .offset { IntOffset(handle.left.roundToInt(), handle.top.roundToInt()) }
                     .size(ClockEditLogic.HANDLE_TOUCH_DP.dp)
-                    .pointerInput(target.id, handle) {
-                        // 这里只负责两件事：告诉上层"按下了"、以及每帧报"累计拖了多少像素"。
-                        // 起手 scale 由上层记（原因见函数头 @param onResizeStart 的说明）；
-                        // 位移换算成 scale 的活全在纯函数里（可单测）。
+                    // ⚠ 同样不许把 handle（每帧都会变）放进 key，否则拖动中手势协程被反复重启。
+                    .pointerInput(target.id) {
+                        // 这里只负责两件事：告诉上层"按下了"、以及每帧报"累计位移"。
+                        // 起手状态由上层记（原因见函数头 @param onResizeStart 的说明）；
+                        // 位移换算的活全在纯函数里（可单测）。
                         detectHandleDrag(
                             onStart = { onResizeStart(target.id) },
-                            onDelta = { deltaPx -> onResize(target.id, deltaPx) },
+                            onDelta = { dx, dy -> onResize(target.id, dx, dy) },
                             onEnd = { onResizeEnd(target.id) }
                         )
                     }
@@ -313,24 +323,25 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTr
 }
 
 /**
- * 拖拽把手的手势循环（任务 90JL5）。
+ * 拖拽把手的手势循环（任务 90JL5；2026-11-29 改为双轴）。
  *
- * 为什么单独写一个、并且**只用纵向位移**：
- * 1. 把手只有右下角一个，斜着拖时如果横纵都算，手感会飘忽（同一只手势在两个方向上互相抵消）；
- * 2. 它必须**独占**这次手势 —— 每个事件都 `consume()`，
- *    这样底下的拖动热区就收不到任何位移，「拖把手」与「拖模块」在事件层面就不可能同时发生
- *    （任务卡硬性要求 4 的落地方式，不是靠判断顺序"尽量"错开）；
- * 3. 往上拖 = 放大，累计位移是**从按下那一刻算起的总和**，不是每帧增量 ——
- *    配合 ClockEditLogic.scaledByDrag 的"从 startScale 重算"，越界后回拖不会迟滞。
+ * 三条要点：
+ * 1. **双轴都报**：把手现在是把框从右下角拉开 / 收拢（使用者要求「缩放应该随框拖动」），
+ *    所以横向纵向都要给；换算成"框放大多少"的逻辑全在 ClockEditLogic.resizedByHandle。
+ * 2. **独占这次手势**：每个事件都 `consume()`，于是底下的拖动热区收不到任何位移，
+ *    「拖把手」与「拖模块」在事件层面就不可能同时发生
+ *    （任务卡硬性要求 4 的落地方式，不是靠判断顺序"尽量"错开）。
+ * 3. 累计位移是**从按下那一刻算起的总和**，不是每帧增量 ——
+ *    配合 resizedByHandle 的"从快照重算"，越界后回拖不会迟滞。
  *
  * 三个回调：
- * - [onStart]：手按下的那一刻（上层据此记下起手 scale）；
- * - [onDelta]：手在动（给的是**累计纵向位移 px**，向上为负）；
+ * - [onStart]：手按下的那一刻（上层据此记下模块快照）；
+ * - [onDelta]：手在动（给的是**累计位移 dx / dy（px）**，右 / 下为正）；
  * - [onEnd]：松手（**只收尾，不吸附** —— 把手缩放不引入吸附）。
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectHandleDrag(
     onStart: () -> Unit,
-    onDelta: (deltaPx: Float) -> Unit,
+    onDelta: (dx: Float, dy: Float) -> Unit,
     onEnd: () -> Unit
 ) {
     awaitEachGesture {
@@ -339,7 +350,8 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectHa
         down.consume()
         onStart()
 
-        var accumulated = 0f
+        var accX = 0f
+        var accY = 0f
         var pressed: Boolean
         do {
             val event = awaitPointerEvent()
@@ -347,10 +359,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectHa
             // 真出现也只认第一根，避免两指位移叠加成两倍速。
             val change = event.changes.firstOrNull()
             if (change != null) {
-                val dy = change.positionChange().y
-                if (dy != 0f) {
-                    accumulated += dy
-                    onDelta(accumulated)
+                val d = change.positionChange()
+                if (d.x != 0f || d.y != 0f) {
+                    accX += d.x
+                    accY += d.y
+                    onDelta(accX, accY)
                 }
                 // 无论有没有动都消费：这次手势归把手所有，下面那层一个像素都不许拿
                 change.consume()
@@ -396,12 +409,24 @@ private const val EDIT_MASK_ALPHA = 0.08f
 private val EDIT_MIN_TOUCH_DP = 48.dp
 
 /**
- * 顶部提示条：「拖动 / 双指缩放 · 预设 · 保存 / 取消」+ 三个文字按钮。
+ * 编辑态的操作条（2026-11-29 重做：**不再横贯整屏、不再遮挡表盘**）。
  *
- * 极简口径（任务卡原话）：一条半透明底 + 一行小字 + 几个按钮；
- * 不放图标、不放返回箭头 —— **系统返回键就是取消**。
+ * 上一版的问题（使用者反馈「编辑模式的提示框遮挡画面」）：
+ * 它是一条满宽、90% 不透明、还带一段说明文字的横条，压在画面最上沿 ——
+ * 而表盘的日期 / 秒线 / 状态三个模块恰好都在顶部，等于把要编辑的东西盖住了。
+ *
+ * 这一版的三条改法：
+ * 1. **只占右侧一小块**（`wrapContentWidth` + 右对齐），把左侧的日期 / 状态让出来；
+ * 2. **不再放说明文字**，只留三个按钮（预设 / 取消 / 保存）——
+ *    说明文字在首次进入时用一次 Toast 说清就够了，不该常驻挡住画面；
+ * 3. **底色降到 72%**，透出一点表盘，视觉上更像一层浮在画面上的工具条。
+ *
+ * 为什么仍然放在顶部：底部留给刻度尺与 brand，中间是主视觉数字，
+ * 顶部右侧是唯一"本来就空着"的位置（status 在左上、date 横贯但文字居中）。
  *
  * @param onPreset 点「预设」：打开预设面板（套用 / 另存为 / 删除）
+ * @param onSave 点「保存」：写盘退出编辑
+ * @param onCancel 点「取消」：丢弃草稿退出编辑
  */
 @Composable
 internal fun ClockEditHintBar(
@@ -418,11 +443,14 @@ internal fun ClockEditHintBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(statusBarPadding)
-            .padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm)
+            // 右侧留出呼吸位；左侧**不铺底色**，让状态与日期露出来
+            .padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm),
+        contentAlignment = Alignment.TopEnd
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                // 只包住按钮本身：wrapContentWidth 让这条工具条尽可能窄
+                .wrapContentWidth()
                 .background(
                     color = t.page.copy(alpha = HINT_BAR_BG_ALPHA),
                     shape = RoundedCornerShape(Tokens.Radius.sm)
@@ -432,54 +460,69 @@ internal fun ClockEditHintBar(
                     color = t.line,
                     shape = RoundedCornerShape(Tokens.Radius.sm)
                 )
-                .padding(start = Tokens.Space.md, end = Tokens.Space.xs),
+                .padding(horizontal = Tokens.Space.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // 提示语与按钮同排会把横屏宽度吃满（基准设备 2924px 只够一行），
-            // 所以给文字 weight(1f) + 单行 + 省略，按钮永远完整可见。
-            Text(
-                text = stringResource(R.string.clock_edit_hint),
-                color = t.inkSecondary,
-                fontSize = Tokens.Font.body,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)
-            ) {
-                TextButton(onClick = onPreset) {
-                    Text(
-                        text = stringResource(R.string.clock_edit_preset),
-                        color = t.inkSecondary,
-                        fontSize = Tokens.Font.body
-                    )
-                }
-                TextButton(onClick = onCancel) {
-                    Text(
-                        text = stringResource(R.string.clock_edit_cancel),
-                        color = t.inkSecondary,
-                        fontSize = Tokens.Font.body
-                    )
-                }
-                TextButton(onClick = onSave) {
-                    Text(
-                        text = stringResource(R.string.clock_edit_save),
-                        color = t.accent,
-                        fontSize = Tokens.Font.body
-                    )
-                }
+            TextButton(onClick = onPreset, contentPadding = HINT_BUTTON_PADDING) {
+                Text(
+                    text = stringResource(R.string.clock_edit_preset),
+                    color = t.inkSecondary,
+                    fontSize = Tokens.Font.body
+                )
+            }
+            TextButton(onClick = onCancel, contentPadding = HINT_BUTTON_PADDING) {
+                Text(
+                    text = stringResource(R.string.clock_edit_cancel),
+                    color = t.inkSecondary,
+                    fontSize = Tokens.Font.body
+                )
+            }
+            TextButton(onClick = onSave, contentPadding = HINT_BUTTON_PADDING) {
+                Text(
+                    text = stringResource(R.string.clock_edit_save),
+                    color = t.accent,
+                    fontSize = Tokens.Font.body
+                )
             }
         }
     }
 }
 
 /**
- * 提示条底色透明度：90%。
+ * 操作条按钮的内边距：比 Material 默认值小一圈。
  *
- * 再透就会让下面的时间数字干扰文字；再实就会把表盘切掉一条。
- * 90% 下深底 + 次文字（inkSecondary）的对比度仍远高于 4.5:1。
+ * 默认 TextButton 左右各 24dp，三个按钮加起来能占掉大半个屏幕宽度，
+ * 那正是"遮挡画面"的来源之一。收到 12dp 后整条工具条只有约 240dp 宽。
  */
-private const val HINT_BAR_BG_ALPHA = 0.9f
+private val HINT_BUTTON_PADDING = PaddingValues(horizontal = Tokens.Space.sm)
+
+/** 编辑态是否已经提示过「怎么用」（进程内只提示一次，避免每次进编辑都弹）。 */
+private var hintToastShown: Boolean = false
+
+/**
+ * 首次进入编辑态时用 Toast 说一次操作方式（替代原来常驻的说明文字）。
+ *
+ * 为什么用 Toast 而不是常驻文字：说明文字只在**第一次**有用，
+ * 之后它每一帧都在挡着表盘 —— 这正是使用者反馈的「提示框遮挡画面」。
+ * Toast 不占布局、几秒后自己消失，信息传达到了，画面也保住了。
+ *
+ * @return true = 这次调用把提示弹出来了（调用方不用再做什么）
+ */
+internal fun showEditHintOnce(context: android.content.Context) {
+    if (hintToastShown) return
+    hintToastShown = true
+    android.widget.Toast.makeText(
+        context,
+        context.getString(R.string.clock_edit_hint),
+        android.widget.Toast.LENGTH_LONG
+    ).show()
+}
+/**
+ * 工具条底色透明度：72%（2026-11-29 从 90% 降下来）。
+ *
+ * 上一版 90% 几乎是一块实心板子，压在表盘上很抢眼。72% 仍能保证按钮文字
+ * （inkSecondary / accent）在深底上的对比度，同时透出一点底下的画面，
+ * 让人一眼看出"这是一层浮在表盘上的工具条"，而不是画面的一部分。
+ */
+private const val HINT_BAR_BG_ALPHA = 0.72f

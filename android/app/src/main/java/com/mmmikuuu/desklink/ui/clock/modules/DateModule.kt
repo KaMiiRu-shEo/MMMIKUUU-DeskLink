@@ -1,10 +1,15 @@
 package com.mmmikuuu.desklink.ui.clock.modules
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +52,15 @@ internal fun DateModule(
     val t = LocalTokens.current
     val density = LocalDensity.current
 
+    // D2 竖排（2026-11-29 新增）：年 / 月 / 日 / 星期各一行。
+    // 为什么必须补：`ClockPresets.VERTICAL` 给 date 的是 0.12 × 0.24 的窄高框，
+    // 而 D2 之前没有实现、回落到了 D1 的单行长句 —— 在 0.12 宽的框里必然被省略成
+    // 「2026 年 11…」，这就是「预设3 布局异常」的第二处。
+    if (slot.variant.style == "D2") {
+        StackedDate(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        return
+    }
+
     // 字号 = 令牌档 × 最终系数（含 module.scale 与 fitScale，见 ClockLayoutMath.fontScaleOf）
     val fontPx = with(density) { Tokens.Font.bodyLarge.toPx() } * slot.scale
     val font = with(density) { fontPx.toSp() }
@@ -75,6 +89,71 @@ internal fun DateModule(
             // 协议要求：超出框宽时末尾省略号，而不是把字压扁
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * D2 竖排：年 / 月 / 日 / 星期各一行，整列居中。
+ *
+ * 字号按「一行能不能横着放下」自动缩：用最大字号量一次真实排版宽度，
+ * 超了就等比缩小 —— 窄框里宁可字小，也不许溢出或省略（竖排日期被省略就没有意义了）。
+ */
+@Composable
+private fun StackedDate(
+    slot: ModuleSlot,
+    tick: ClockTick,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalTokens.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+
+    // 四行文案：年 / 月日 / 星期（月和日合成一行，四行在窄框里才排得下）
+    val lines = listOf(
+        stringResource(R.string.clock_d2_year, tick.year),
+        stringResource(R.string.clock_d2_month_day, tick.month, tick.dayOfMonth),
+        stringResource(weekdayResOf(ClockLogic.weekdayIndex(tick.dayOfWeek)))
+    )
+
+    val basePx = with(density) { Tokens.Font.bodyLarge.toPx() } * slot.scale
+    // 行高留 1.5 倍，三行 + 行距不许超出框高
+    val lineGap = basePx * 0.35f
+    val maxHForLines = (slot.height - lineGap * (lines.size - 1)).coerceAtLeast(1f) / lines.size
+    val fontPx = remember(lines, slot.width, maxHForLines) {
+        // 按最宽那一行收一次（横着不许溢出），再按行高收一次
+        val widest = lines.maxByOrNull { it.length } ?: ""
+        val probePx = 100f
+        val probe = measurer.measure(
+            text = widest,
+            style = TextStyle(
+                fontSize = with(density) { probePx.toSp() },
+                letterSpacing = (-0.2).sp
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+        val w = probe.size.width.toFloat()
+        val h = probe.size.height.toFloat()
+        if (w <= 0f || h <= 0f) basePx
+        else minOf(slot.width * 0.94f / w, maxHForLines / h) * probePx
+    }.coerceAtLeast(1f)
+
+    Column(
+        modifier = modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(with(density) { lineGap.toDp() })
+    ) {
+        lines.forEach { line ->
+            Text(
+                text = line,
+                color = t.inkTertiary.copy(alpha = dimAlpha),
+                fontSize = with(density) { fontPx.toSp() },
+                letterSpacing = (-0.2).sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

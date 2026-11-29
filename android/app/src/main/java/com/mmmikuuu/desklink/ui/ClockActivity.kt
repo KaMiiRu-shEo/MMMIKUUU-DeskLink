@@ -11,12 +11,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
+import com.mmmikuuu.desklink.ui.clock.SettingsDraft
 import com.mmmikuuu.desklink.mode.ModeController
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockScreen
@@ -85,15 +89,34 @@ class ClockActivity : ComponentActivity() {
                 if (!store.hasLoadedFromDisk) store.load()
             }
             val settings by store.settings.collectAsState()
+
+            // 2026-11-29（修复「存读功能无法正常生效」）：
+            // 这里维护一份**同步更新的配置草稿**，所有表盘相关的保存都在草稿上合并后再整份提交。
+            //
+            // 为什么不能直接用 settings.copy(...)：
+            // 1. settings 是 collectAsState 抓到的值，而 submit() 要等落盘成功才更新内存值；
+            //    防抖窗口内再提交，拿到的还是旧值。
+            // 2. 布局保存与模板保存是两个独立入口，500ms 内先后触发时，
+            //    submit 的防抖会把前一次整份丢弃（SUPERSEDED），
+            //    后一次又只带了自己那个字段 —— 于是"存了一个、另一个没了"。
+            // 用草稿当基准后，每一次提交都带着"到目前为止的全部改动"，被丢哪次都不丢信息。
+            var draft by remember { mutableStateOf<AppSettings?>(null) }
+            // 磁盘值追上来（草稿与它一致）就丢掉草稿，避免长期持有一份冗余副本
+            LaunchedEffect(settings) { draft = SettingsDraft.retain(draft, settings) }
+            // 这一帧的"基准配置"：有草稿用草稿，没有就是磁盘上的值
+            val base = draft ?: settings
+
             DeskLinkTheme(mode = DEFAULT_THEME_MODE) {
                 // 2026-11-28（任务 90JL3）：时钟页由 ClockLayout 驱动。
                 // 这里只负责把「配置里存的布局」递进去，null = 默认布局（老配置走这条）；
                 // 越界坐标的钳制在 ClockLayoutMath.layoutFor 里做，本页不判断合法性。
                 ClockScreen(
-                    reduceMotion = settings.appearance.reduceMotion,
-                    layout = settings.clockLayout,
+                    reduceMotion = base.appearance.reduceMotion,
+                    // 用 base 而不是 settings：刚保存、还没落盘时也要立刻显示新布局，
+                    // 否则"存了没生效"的观感就是这一段造成的
+                    layout = base.clockLayout,
                     // 底纹开关（设置 → 外观 → 时钟页底纹）；默认开启
-                    backdrop = settings.appearance.clockBackdrop,
+                    backdrop = base.appearance.clockBackdrop,
                     // 任务 90JL4：编辑模式点「保存」→ 写整份布局。
                     //
                     // 走 SettingsStore.submit()（设置改动的**唯一出口**），不另开写盘口子：
@@ -101,13 +124,19 @@ class ClockActivity : ComponentActivity() {
                     // 这里传出去的 layout 已经在 ClockEditSession.save() 里归一化过，
                     // 边界钳制不会漏（90JL3 报告 §七 第 1 条）。
                     onSaveLayout = { edited ->
-                        store.submit(settings.copy(clockLayout = edited))
+                        // 在**草稿**上合并（不是 settings 上），再整份提交
+                        val next = SettingsDraft.withLayout(base, edited)
+                        draft = next
+                        store.submit(next)
                     },
                     // 任务 90JL4A：编辑态里的「另存为 / 删除模板」。
                     // 同样走 SettingsStore.submit()（唯一出口），不另开写盘口子。
-                    templates = settings.clockTemplates,
+                    templates = base.clockTemplates,
                     onSaveTemplates = { list ->
-                        store.submit(settings.copy(clockTemplates = list))
+                        // 同样在草稿上合并：**不动 clockLayout**，两次保存互不覆盖
+                        val next = SettingsDraft.withTemplates(base, list)
+                        draft = next
+                        store.submit(next)
                     }
                 )
             }
