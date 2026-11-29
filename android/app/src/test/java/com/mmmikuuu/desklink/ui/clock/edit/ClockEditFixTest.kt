@@ -2,6 +2,7 @@ package com.mmmikuuu.desklink.ui.clock.edit
 
 import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockModuleKind
+import com.mmmikuuu.desklink.data.DEFAULT_CLOCK_LAYOUT
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -334,9 +335,11 @@ class ClockEditFixTest {
      */
     @Test
     fun insetsMatchTheOnDeviceMeasurement() {
+        // 90JL7 追加：date 框从满宽（2921）收窄到 876，左右各留 106 / 107px，
+        // 所以内缩比例从 0.3855 变成 0.1217。
         val date = ClockEditLogic.contentInsetsOf(ClockModuleKind.DATE)
-        assertEquals("date 左内缩（真机 1126 / 2921）", 0.3855f, date.left, 0.002f)
-        assertEquals("date 右内缩（真机 1133 / 2921）", 0.3879f, date.right, 0.002f)
+        assertEquals("date 左内缩（真机 106 / 876）", 0.1217f, date.left, 0.002f)
+        assertEquals("date 右内缩（真机 107 / 876）", 0.1217f, date.right, 0.002f)
 
         // time 的左右按「文字排版盒」而不是某一张截图的墨迹：末位是 8 时墨迹比 1 宽 108px，
         // 按墨迹标定会在换数字时切字（90JL7 实测）。
@@ -410,24 +413,34 @@ class ClockEditFixTest {
      * ============================================================ */
 
     /**
-     * 内容矩形必须比布局框小（布局框是命中区，比内容大一圈）。
+     * 默认 date 的内容矩形必须≈真机字宽（663px），且框比字略宽一点（0.30 归一化 ≈ 876px）。
      *
-     * 布局数据不能改小：status 的 0.196 是「完整显示电脑名」的硬要求、
-     * seconds 的 0.0403 是 S1 的可读性下限 —— 改数据会违反协议与既有单测。
-     * 所以「框=内容」靠 contentRectOf 收缩实现，而不是改布局。
+     * 90JL7 追加：date 原来是满宽框（w = 1），编辑器里 x 被 clamp 成 0，**根本不能左右拖**；
+     * 现在框收窄到 0.30、居中于 0.50，文字落点一像素不差，但框成了可拖的对象。
      */
     @Test
-    fun contentRectIsSmallerThanLayoutBox() {
-        val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0f, y = 0f, w = 1f, h = 0.125f)
+    fun dateContentMatchesMeasuredTextWidth() {
+        val m = DEFAULT_CLOCK_LAYOUT.module("date")!!
         val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
         val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
 
-        assertTrue("内容宽必须明显小于满框宽（date 框比字宽 6.8 倍）",
-            content.width < box.width * 0.3f)
+        assertEquals("默认 date 框宽 ≈ 0.30 可用区", areaW * 0.30f, box.width, 2f)
+        assertEquals("内容宽 ≈ 真机字宽 663px", 663f, content.width, 30f)
         assertTrue("内容高必须小于框高", content.height < box.height)
-        // 90JL7：真机字宽 663px / 可用区 2906px ≈ 0.228，旧值 0.147（430px）比实际窄 230px
-        assertEquals("内容宽约等于真机字宽 663px",
-            true, content.width in (box.width * 0.20f)..(box.width * 0.26f))
+        assertTrue("内容必须留在框里", content.left > box.left && content.right < box.right)
+    }
+
+    /** 默认 date 必须**能左右拖**：这是「日期根本不能左右拖动」的回归测试。 */
+    @Test
+    fun defaultDateCanBeDraggedHorizontally() {
+        val start = DEFAULT_CLOCK_LAYOUT.module("date")!!
+        val session = ClockEditSession.begin(DEFAULT_CLOCK_LAYOUT)
+        val moved = session.moveBy("date", 0.2f, 0f).settle("date").save().module("date")!!
+
+        assertTrue("日期必须能往右挪", moved.x > start.x + 0.05f)
+        val content = ClockEditLogic.contentRectOf(moved, areaW, areaH)
+        assertTrue("挪完内容仍在屏内", content.left >= 0f && content.right <= areaW)
+        assertTrue("宽度不许被拖动改掉", kotlin.math.abs(moved.w - start.w) < 1e-4f)
     }
 
     /** time 的内容**不再等于整框**：T6 的数字由「框高 ÷ 1.31」解算后居中，四周留白要扣掉。 */

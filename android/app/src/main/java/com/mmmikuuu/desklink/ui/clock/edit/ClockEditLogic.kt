@@ -319,8 +319,11 @@ internal object ClockEditLogic {
         ClockModuleKind.RAIL -> ContentInsets(left = 0f, top = 0f, right = 0f, bottom = 0f)
         // S1：线贴框顶、长度随秒数变化，永远在框内 —— 框即内容的上界，不收缩
         ClockModuleKind.SECONDS -> ContentInsets(left = 0f, top = 0f, right = 0f, bottom = 0f)
-        // D1：字 663×53 居中于 2921×180 的满宽框（左右各 1126 / 1133，上下 62 / 66）
-        ClockModuleKind.DATE -> ContentInsets(left = 0.3855f, top = 0.3444f, right = 0.3879f, bottom = 0.3667f)
+        // D1：字 663×53 居中于 **876×180** 的框（左右各 106 / 107，上下 62 / 66）。
+        // 90JL7 追加：框从「满宽 2921」收窄成 0.30 —— 满宽的框在编辑器里 x 被钳成 0，
+        // 日期根本不能左右拖动（使用者实测反馈）。收窄后文字落点一像素不差，
+        // 但框有了宽度，可以左右移动。
+        ClockModuleKind.DATE -> ContentInsets(left = 0.1217f, top = 0.3444f, right = 0.1217f, bottom = 0.3667f)
         // C2：圆点 + 文字靠框左边排（框本身已经收窄到 0.196），上下留白 13 / 24
         ClockModuleKind.STATUS -> ContentInsets(left = 0f, top = 0.1444f, right = 0.0290f, bottom = 0.2667f)
         // P1：占位符「—」靠框左上角，右 / 下留白几乎整框（90JM 接真数据后要重标）

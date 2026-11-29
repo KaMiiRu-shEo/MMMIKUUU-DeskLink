@@ -303,10 +303,14 @@ class ClockLayoutMathTest {
         assertEquals(0f, status.rect.top, 0f)
         // status 的 z 最大 → 画在最后（最上层）
         assertEquals("status", slots.last().module.id)
-        // 而且 status 与 date 的水平区间确实相交（协议 §4.4 记的 573 × 90 那条）
-        assertTrue(
-            "status 与 date 的水平重叠必须仍然存在",
+        // 90JL7 追加：date 从满宽收窄到 0.30 并居中（为了能左右拖动），
+        // 所以 status 与 date 现在**左右并排、不再水平相交**；
+        // 「三个顶部模块都以 y = 0 起框、按 z 叠放」这条设计没有变（上面三条断言守着）。
+        assertFalse(
+            "status 与 date 现在左右分开（date 收窄后可拖）",
             status.rect.left < date.rect.right && date.rect.left < status.rect.right
         )
+        // seconds 仍然满宽横跨，与两者都相交 —— 这条才是「重叠故意保留」的现状
+        assertTrue("秒线仍然横贯两侧", seconds.rect.left < date.rect.left && seconds.rect.right > date.rect.right)
     }
 }

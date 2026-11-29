@@ -197,7 +197,10 @@ class ClockLayoutTest {
 
         val date = DEFAULT_CLOCK_LAYOUT.module("date")!!
         assertEquals("日期贴可用区域顶部", 0f, date.y, 0.0001f)
-        assertEquals(1f, date.w, 0.0001f)
+        // 90JL7 追加修复：原来 w = 1（满宽），满宽的框在编辑器里 x 被钳成 0，日期不能左右拖。
+        // 收窄到 0.30 且居中（x = 0.35），文字落点与改前一像素不差。
+        assertEquals("日期框收窄到 0.30（可左右拖）", 0.30f, date.w, 0.0001f)
+        assertEquals("日期框仍居中（x + w/2 = 0.5）", 0.5f, date.x + date.w / 2f, 0.0001f)
         assertEquals(0.125f, date.h, 0.0001f)
 
         val status = DEFAULT_CLOCK_LAYOUT.module("status")!!
