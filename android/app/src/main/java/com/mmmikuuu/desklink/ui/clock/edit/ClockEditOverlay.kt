@@ -177,8 +177,14 @@ internal fun ClockEditOverlay(
             // 否则用户会拖到一块看不见的内容（90JL4 明确不做「隐藏模块参与编辑」）。
             if (target.hidden) return@forEach
 
-            // ① 视觉框：严格等于布局矩形（1dp 细边框 + 半透明遮罩）
-            val rect = ClockLayoutMath.pixelRect(target.module, areaWidthPx, areaHeightPx)
+            // ① 视觉框：现在画的是**内容矩形**（2026-11-29 改），不再是整个布局框。
+            //
+            // 为什么改：使用者反复反馈「各部件的外框大小与实际内容大小不符」。
+            // 根因是布局里的 w/h 是**命中区**，不是视觉边界 —— 例如 brand 的框
+            // 530 × 198 px，而字只有 42px 高，编辑框画出来就是一大块空地。
+            // contentRectOf 按各模块「内容占框高的比例」收紧了高度，
+            // 于是这个框的四条边就真的是用户看到的那块内容的边。
+            val rect = ClockEditLogic.contentRectOf(target.module, areaWidthPx, areaHeightPx)
             Box(
                 modifier = Modifier
                     .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
@@ -194,9 +200,10 @@ internal fun ClockEditOverlay(
                     )
             )
 
-            // ② 手势热区：至少 48dp（协议 §2.3 第 5 条），以框中心对齐；
-            //    视觉框仍是布局框本身，这里放宽的只是"按得住"这件事。
-            val touch = ClockEditLogic.touchRect(
+            // ② 手势热区：至少 48dp（协议 §2.3 第 5 条），**以内容矩形为中心**对齐。
+            //    为什么不用布局框：框比内容高得多时，热区会被撑到框上，
+            //    手指按在字上却落在热区之外（或反过来），手感与看到的位置对不上。
+            val touch = ClockEditLogic.contentTouchRect(
                 module = target.module,
                 areaWidth = areaWidthPx,
                 areaHeight = areaHeightPx,

@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.mmmikuuu.desklink.data.ClockLayout
 import com.mmmikuuu.desklink.data.ClockModule
+import com.mmmikuuu.desklink.data.ClockModuleKind
 import com.mmmikuuu.desklink.data.ClockPreset
 import kotlin.math.roundToInt
 
@@ -249,8 +250,88 @@ internal object ClockEditLogic {
      * 2026-11-29 新增：编辑态网格（吸附格的可见化）
      * ============================================================ */
 
+    /* ============================================================
+     * 2026-11-29 新增：外框 = 内容（每个模块的内容占比）
+     * ============================================================ */
+
     /**
-     * 吸附网格的竖线位置（归一化 x，**不含 0 和 1 两条边**）。
+     * 每种模块的**内容高占框高的比例**（框高 1.0 = 整个框）。
+     *
+     * 为什么需要这个：使用者反复反馈「各部件的外框大小与实际内容大小不符」。
+     * 根因是**框是命中区，不是视觉边界** —— 例如 brand 的框是 530 × 198 px，
+     * 而「MMMIKUUU v0.13.0」只有 42px 高，框比字高 4.7 倍，编辑框画出来就是一大块空地。
+     *
+     * 现在把「内容实际占多高」变成**单一真相**：
+     * 1. 各模块的字号 = 框高 × 这个系数（于是调整框 = 调整内容大小）；
+     * 2. 编辑框也按这个系数画（于是框的四条边就是内容的四条边）。
+     * 两者用同一个数，从结构上保证「框和内容」不会各说各话。
+     *
+     * 数值怎么来的：按**当前默认布局下各模块的实测字号 ÷ 框高**标定，
+     * 所以改成这套口径之后，默认外观一个像素都不变（只是框收紧了）。
+     */
+    fun contentHeightRatio(kind: ClockModuleKind): Float = when (kind) {
+        // time 的 T6 是「数字 + 刻度尺 + 标签」自己填满整框，内容就是框
+        ClockModuleKind.TIME -> 1f
+        // seconds 的线固定 3dp 贴在框顶，内容只占最上面一条
+        ClockModuleKind.SECONDS -> 0.19f
+        // date：bodyLarge 16sp ≈ 56px / 框高 180px
+        ClockModuleKind.DATE -> 0.311f
+        // status：body 14sp ≈ 49px / 框高 90px
+        ClockModuleKind.STATUS -> 0.544f
+        // brand：caption 12sp ≈ 42px / 框高 198px
+        ClockModuleKind.BRAND -> 0.212f
+        // perf：body 14sp ≈ 49px / 框高 484px
+        ClockModuleKind.PERF -> 0.101f
+    }
+
+    /**
+     * 一个模块的**内容矩形**（px）：宽度仍取整个框，高度收缩到内容占比，**垂直居中**。
+     *
+     * 三条口径：
+     * 1. 宽度不减：文字本来就按框宽排列（超宽走省略号），框宽就是内容宽；
+     * 2. 高度按 [contentHeightRatio] 收缩，垂直居中 —— 各模块的渲染都是「在框里居中」，
+     *    所以内容区也居中，两者才对得上；
+     * 3. 编辑框画在这个矩形上，**它才是用户看到的那个范围**。
+     */
+    fun contentRectOf(
+        module: ClockModule,
+        areaWidth: Float,
+        areaHeight: Float
+    ): Rect {
+        val box = pixelRectOf(module, areaWidth, areaHeight)
+        val ratio = contentHeightRatio(module.kind).coerceIn(0f, 1f)
+        val h = (box.height * ratio).coerceAtLeast(1f)
+        // 垂直居中：上下各留 (框高 - 内容高) / 2
+        val top = box.top + (box.height - h) / 2f
+        return Rect(box.left, top, box.right, top + h)
+    }
+
+    /**
+     * 以**内容矩形**为准的触摸热区：边长不小于 [minTouchPx]，超出时以内容为中心扩展。
+     *
+     * 与 [touchRect] 的区别只有一处：基准从「布局框」换成「内容矩形」。
+     * 为什么必须换：布局框比内容高得多时（brand 198px 框 vs 42px 字），
+     * 以布局框为中心会让热区整体偏移到内容之外 —— 手指按在字上却抓不住、
+     * 按在空白处反而能拖，正是使用者反馈的「位置与实际不符」。
+     */
+    fun contentTouchRect(
+        module: ClockModule,
+        areaWidth: Float,
+        areaHeight: Float,
+        minTouchPx: Float
+    ): Rect {
+        val box = contentRectOf(module, areaWidth, areaHeight)
+        val touchW = box.width.coerceAtLeast(minTouchPx)
+        val touchH = box.height.coerceAtLeast(minTouchPx)
+        val left = box.left + (box.width - touchW) / 2f
+        val top = box.top + (box.height - touchH) / 2f
+        // 贴边模块：热区放大后可能跑出可用区域，把左上角往回推，保证整个热区都在屏内
+        val safeLeft = left.coerceIn(0f, (areaWidth - touchW).coerceAtLeast(0f))
+        val safeTop = top.coerceIn(0f, (areaHeight - touchH).coerceAtLeast(0f))
+        return Rect(safeLeft, safeTop, safeLeft + touchW, safeTop + touchH)
+    }
+
+    /** 吸附网格的竖线位置（归一化 x，**不含 0 和 1 两条边**）。
      *
      * 为什么要把它做成纯函数：网格是"用户能不能微调"的唯一视觉依据 ——
      * 吸附格子从 1/8 改成 1/32 之后，肉眼根本数不清，必须画出来才算数。
@@ -311,7 +392,10 @@ internal object ClockEditLogic {
         val size = with(density) { HANDLE_TOUCH_DP.dp.toPx() }
         val inset = with(density) { HANDLE_INSET_DP.dp.toPx() }
 
-        val box = pixelRectOf(module, areaWidth, areaHeight)
+        // 2026-11-29：把手贴的是**内容矩形**而不是整个框 —— 框与内容不符时（见
+        // [contentHeightRatio] 的说明），把手必须出现在用户看到的那个角的角上，
+        // 否则又是「手柄离内容很远」的老问题。
+        val box = contentRectOf(module, areaWidth, areaHeight)
 
         // 贴边判断用的是归一化边界（任务卡原话「x + w 或 y + h 接近 1 时向左 / 上偏移」）。
         // 推回屏内那一步是硬保险：无论模块在哪，出来的热区一定完整落在可用区域内。
@@ -406,6 +490,8 @@ internal object ClockEditLogic {
         if (!dx.isFinite() || !dy.isFinite()) return module
         if (!areaWidth.isFinite() || areaWidth <= 0f) return module
         if (!areaHeight.isFinite() || areaHeight <= 0f) return module
+        // 零位移直接返回：吸附会把边拉到格线，若按下不动也吸附，手指一碰框就会跳一下
+        if (dx == 0f && dy == 0f) return module
 
         // ① 屏幕位移 → 归一化位移（框的宽高都是归一化量，所以必须除以可用区域）
         val dw = dx / areaWidth
@@ -467,10 +553,23 @@ internal object ClockEditLogic {
         //    · 拖把手 = 改框，字号由各模块按框自动算（这正是「缩放随框拖动」的本意）；
         //    · 双指捏合 = 改 scale，给那些**读 scale** 的变体做微调（S1 / C1 / C2 / B1 / P1 等）；
         //    两条通道各管一个字段，不再互相打架。
-        return module.copy(
-            w = (module.w * k).coerceIn(ClockModule.MIN_SIZE, maxW),
-            h = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH)
-        )
+        val newW = (module.w * k).coerceIn(ClockModule.MIN_SIZE, maxW)
+        val newH = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH)
+
+        // ⑨ 缩放也跟随格子（使用者 2026-11-29 的要求）。
+        //
+        //    做法：把「右边」和「下边」吸附到网格线上，再倒算 w / h。
+        //    为什么吸附边而不是直接吸附 w / h：用户看到的是框的四条边，
+        //    只有让边落在格线上，缩放才和拖动一样「对得上格子」。
+        //
+        //    吸附只改整体大小、不改宽高比：两个轴各自贴到最近格线，
+        //    误差都在半个格以内，肉眼看不出变形。
+        val right = snapToGrid(module.x + newW)
+        val bottom = snapToGrid(module.y + newH)
+        val snappedW = (right - module.x).coerceIn(ClockModule.MIN_SIZE, maxW)
+        val snappedH = (bottom - module.y).coerceIn(ClockModule.MIN_SIZE, maxH)
+
+        return module.copy(w = snappedW, h = snappedH)
     }
 
     /**

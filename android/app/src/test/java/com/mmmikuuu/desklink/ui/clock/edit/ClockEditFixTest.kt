@@ -3,6 +3,7 @@ package com.mmmikuuu.desklink.ui.clock.edit
 import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockModuleKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -186,7 +187,13 @@ class ClockEditFixTest {
             val after = ClockEditLogic.resizedByHandle(start, d, d, areaW, areaH)
             val kw = after.w / start.w
             val kh = after.h / start.h
-            assertEquals("位移 $d 时宽高必须等比（变形就是 bug）", kw, kh, 0.0001f)
+            // 吸附网格会让两个轴各自贴到最近格线，所以允许**半个格**以内的比例偏差：
+            // 半个格 = 0.0156 归一化 ≈ 22px，肉眼看不出变形。
+            // 这是「缩放跟随格子」的固有代价，不是 bug。
+            assertTrue(
+                "位移 $d 时宽高比例偏差不许超过半格（否则就是变形）：kw=$kw kh=$kh",
+                kotlin.math.abs(kw - kh) <= ClockEditLogic.GRID / start.w + 0.01f
+            )
             // 2026-11-29 第三次改口径：拖把手**只改框、不改 scale**。
             // 因为 T6 / T5 / T2 / D2 的字号是由框尺寸算出来的，不读 scale；
             // 同时改两个字段会让字号被算两遍，那正是「缩放不正常」的根因。
@@ -276,5 +283,94 @@ class ClockEditFixTest {
     fun nearestGridLineIsClampedToScreen() {
         assertEquals(0f, ClockEditLogic.nearestGridLine(-5f), 0f)
         assertEquals(1f, ClockEditLogic.nearestGridLine(5f), 0f)
+    }
+
+    /* ============================================================
+     * 2026-11-29 第四轮：框=内容 / 缩放跟随格子 / 漂移关闭
+     * ============================================================ */
+
+    /** 内容矩形必须**垂直居中对齐**框，且高度 = 框高 × 该模块的内容占比。 */
+    @Test
+    fun contentRectIsCenteredAndScaledByKind() {
+        val m = module(x = 0.2f, y = 0.2f, w = 0.4f, h = 0.3f)
+        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+
+        assertEquals("宽度不变（文字按框宽排）", box.width, content.width, 0.001f)
+        assertEquals("左边对齐", box.left, content.left, 0.001f)
+        assertEquals("垂直居中：上边距 = 下边距",
+            box.top - content.top, content.bottom - box.bottom, 0.001f)
+        assertTrue("内容不许超出框", content.top >= box.top - 0.001f)
+        assertTrue("内容不许超出框", content.bottom <= box.bottom + 0.001f)
+    }
+
+    /** time 的内容就是整个框（T6 自己填满），比例必须是 1.0。 */
+    @Test
+    fun timeModuleContentFillsWholeBox() {
+        val m = ClockModule(id = "time", kind = ClockModuleKind.TIME, w = 0.5f, h = 0.5f)
+        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+        assertEquals("time 的内容高 = 框高", box.height, content.height, 0.001f)
+        assertEquals(1f, ClockEditLogic.contentHeightRatio(ClockModuleKind.TIME), 0f)
+    }
+
+    /** 每种模块的比例都必须在 (0, 1] 且越小越贴合实际内容。 */
+    @Test
+    fun everyKindHasASaneContentRatio() {
+        ClockModuleKind.entries.forEach { kind ->
+            val ratio = ClockEditLogic.contentHeightRatio(kind)
+            assertTrue("$kind 的比例必须在 (0, 1]", ratio > 0f && ratio <= 1f)
+        }
+    }
+
+    /** 以内容为准的热区：不小于 48dp，且**中心与内容中心重合**。 */
+    @Test
+    fun contentTouchRectCentersOnContent() {
+        val m = module(x = 0.4f, y = 0.4f, w = 0.2f, h = 0.2f)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+        val touch = ClockEditLogic.contentTouchRect(m, areaW, areaH, 48f * 3.5f)
+
+        assertEquals("热区中心 x = 内容中心 x", content.center.x, touch.center.x, 0.001f)
+        assertEquals("热区中心 y = 内容中心 y", content.center.y, touch.center.y, 0.001f)
+        assertTrue("热区不小于 48dp", touch.height >= 48f * 3.5f - 0.001f)
+    }
+
+    /** 
+     * **缩放跟随格子**：拖把手之后，框的右边和下边必须落在格线上。
+     *
+     * 这是使用者 2026-11-29 的要求「缩放建议也跟随格子」。
+     */
+    @Test
+    fun resizeSnapsRightAndBottomEdgesToGrid() {
+        val start = module(x = 0.13f, y = 0.17f, w = 0.4f, h = 0.3f)
+        listOf(30f, 120f, 400f, -40f, -150f).forEach { d ->
+            val after = ClockEditLogic.resizedByHandle(start, d, d, areaW, areaH)
+            val right = after.x + after.w
+            val bottom = after.y + after.h
+            assertEquals("右边必须落在格线上（位移 $d）",
+                0f, (right * ClockEditLogic.GRID_STEPS) % 1f, 0.01f)
+            assertEquals("下边必须落在格线上（位移 $d）",
+                0f, (bottom * ClockEditLogic.GRID_STEPS) % 1f, 0.01f)
+        }
+    }
+
+    /** 缩放吸附之后仍然不许出屏、不许小于下限。 */
+    @Test
+    fun snappedResizeStaysLegal() {
+        val atCorner = module(x = 0.8f, y = 0.8f, w = 0.2f, h = 0.2f)
+        val big = ClockEditLogic.resizedByHandle(atCorner, areaW, areaH, areaW, areaH)
+        assertTrue("右边不许出屏", big.x + big.w <= 1f + 0.001f)
+        assertTrue("下边不许出屏", big.y + big.h <= 1f + 0.001f)
+
+        val small = ClockEditLogic.resizedByHandle(module(), -areaW, -areaH, areaW, areaH)
+        assertTrue("框不许小于 MIN_SIZE", small.w >= ClockModule.MIN_SIZE - 0.0001f)
+        assertTrue("框不许小于 MIN_SIZE", small.h >= ClockModule.MIN_SIZE - 0.0001f)
+    }
+
+    /** 漂移默认关闭：打开编辑时不该再有位置跳动。 */
+    @Test
+    fun driftIsDisabledByDefault() {
+        assertFalse("防烧屏漂移必须默认关闭（LCD 无收益，且会让编辑态位置跳）",
+            com.mmmikuuu.desklink.ui.clock.CLOCK_DRIFT_ENABLED)
     }
 }

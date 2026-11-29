@@ -178,13 +178,27 @@ internal data class DriftOffset(val x: Dp, val y: Dp)
 /**
  * 防烧屏漂移：每 4 分钟换一个位置，在 ±12dp 内走四个角。
  *
- * **说清楚它到底有没有用**：这台手机的屏幕是 LCD（mMaxLuminance=420、
- * hdrCapabilities 只有 4 类、无 allmSupported），不是 OLED。烧屏是 OLED 的
- * 有机发光材料老化问题，LCD 不会烧屏，最多有轻微、可恢复的图像残留。
- * 所以这条的收益接近于零，真正的作用是「让画面看起来不是一直钉死在原地」。
+ * **2026-11-29 默认关闭**（`CLOCK_DRIFT_ENABLED = false`）。
  *
- * 使用者若觉得没必要，把「减少动效」打开即可完全关掉漂移。
+ * 关掉的三条理由：
+ * 1. **这台手机是 LCD，不是 OLED**（mMaxLuminance=420、hdrCapabilities 只有 4 类、
+ *    无 allmSupported）。烧屏是 OLED 有机发光材料的老化问题，LCD 根本不会烧屏 ——
+ *    这条功能在本机上收益是零；
+ * 2. **它会让「查看态」和「编辑态」的位置对不上**：编辑态刻意把漂移归零（否则框和字错位），
+ *    而查看态有 ±12dp 的偏移 —— 用户一进编辑，主视觉 time 模块就会跳一下。
+ *    使用者反馈的「编辑模式位置与实际位置不符」，有很大一部分就是这一条造成的；
+ * 3. 时钟是**摆着看的**，位置每 4 分钟跳一格反而干扰阅读。
+ *
+ * 想恢复：把 [CLOCK_DRIFT_ENABLED] 改回 true 即可（**不动布局数据、不新增设置项**）。
  */
+/**
+ * 防烧屏漂移的总开关（2026-11-29 起为 false，理由见 [rememberDriftOffset] 的说明）。
+ *
+ * 为什么做成常量而不是设置项：它是**设备能力问题**（LCD 不需要），不是用户偏好；
+ * 加一个设置项会让「设置 → 外观」多一条几乎没人会用的开关。
+ */
+internal const val CLOCK_DRIFT_ENABLED: Boolean = false
+
 @Composable
 internal fun rememberDriftOffset(reduceMotion: Boolean): DriftOffset {
     val offsets = remember {
@@ -196,13 +210,14 @@ internal fun rememberDriftOffset(reduceMotion: Boolean): DriftOffset {
         )
     }
     val index by produceState(initialValue = 0) {
-        if (reduceMotion) return@produceState
+        // 总开关关闭 或 用户开了「减少动效」→ 一次都不漂，永远是 (0, 0)
+        if (!CLOCK_DRIFT_ENABLED || reduceMotion) return@produceState
         while (true) {
             delay(DriftIntervalMs)
             value = (value + 1) % offsets.size
         }
     }
-    return if (reduceMotion) offsets[0] else offsets[index]
+    return if (!CLOCK_DRIFT_ENABLED || reduceMotion) offsets[0] else offsets[index]
 }
 
 /** 漂移幅度：±12dp（补偿量，不是间距，所以不走 Tokens.Space）。 */
