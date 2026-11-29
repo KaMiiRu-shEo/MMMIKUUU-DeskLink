@@ -163,6 +163,9 @@ class ModeControllerTest {
 
         var guideShown: Int = 0
 
+        /** 90JD3：断连回面板的短提示被调用了几次。 */
+        var disconnectedHints: Int = 0
+
         /** 任务 90JL：内部时钟页当前是否「显示着」（假世界里的真相）。 */
         var clockShown: Boolean = false
 
@@ -204,6 +207,11 @@ class ModeControllerTest {
         override suspend fun showFullScreenIntentGuide() {
             calls += "guide"
             guideShown += 1
+        }
+
+        /** 90JD3：断连短提示（只计数，不碰 Android 界面）。 */
+        override suspend fun showDisconnectedHint() {
+            disconnectedHints += 1
         }
 
         /** 任务 90JL：显示内部时钟页（只记录，不碰任何 Android 界面）。 */
@@ -1055,10 +1063,14 @@ class ModeControllerTest {
         assertTrue("动作照常拉起内部时钟页", h.actions.clockCalls.contains("show"))
     }
 
-    /** 断连：没有遮罩；自动冻结标记照常置位。 */
+    /** 断连（从桌搭）：没有遮罩；自动冻结照常，回面板时给一句短提示。 */
     @Test
     fun wsDown_hasNoOverlay() = runTest {
         val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
+
         h.controller.dispatch(ModeEvent.WsDown)
         assertNull("WsDown 不许有转场信号", h.controller.transition.value)
 
@@ -1066,6 +1078,18 @@ class ModeControllerTest {
 
         assertNull(h.controller.transition.value)
         assertTrue("自动冻结标记必须照常置位", h.arbiter.autoFreeze.value)
+        assertEquals("断连回面板必须给一句短提示", 1, h.actions.disconnectedHints)
+    }
+
+    /** 已经在主面板时断连：不切模式，也不该重复弹提示。 */
+    @Test
+    fun wsDown_whenAlreadyPanel_doesNotToast() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+        assertEquals("没有发生模式切换就不弹提示", 0, h.actions.disconnectedHints)
     }
 
     // ------------------------------------------------------------------

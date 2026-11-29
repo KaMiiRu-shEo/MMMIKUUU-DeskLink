@@ -106,6 +106,7 @@
 
     <!-- 断线提示：整页生命周期最多弹一次，不轰炸 -->
     <string name="connection_toast_lost">与电脑的连接断开了，正在自动重连</string>
+    <string name="connection_toast_back_to_panel">与电脑断开，已回到主面板</string>
 
     <!-- 开机与唤醒（任务 06）：一个「开机」按钮 + 一行状态文字 + 超时后的「重试」 -->
     <string name="wake_title">开机</string>

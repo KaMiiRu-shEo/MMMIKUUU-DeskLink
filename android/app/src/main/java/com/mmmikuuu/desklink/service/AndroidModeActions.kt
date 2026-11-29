@@ -2,6 +2,8 @@ package com.mmmikuuu.desklink.service
 
 import android.content.Context
 import android.util.Log
+import android.widget.Toast
+import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.ScreenControl
 import com.mmmikuuu.desklink.mode.ModeDeviceActions
 import com.mmmikuuu.desklink.mode.PanelOutcome
@@ -45,6 +47,27 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
     }
 
     /**
+     * 断连回主面板时的一句短提示（90JD3）。
+     *
+     * Toast 必须在主线程弹；这里切到 `Dispatchers.Main`，**不碰磁盘、不阻塞**。
+     * 用系统 Toast 的字体，不依赖 App 的字体子集。
+     */
+    override suspend fun showDisconnectedHint() {
+        withContext(Dispatchers.Main) {
+            try {
+                Toast.makeText(
+                    appContext,
+                    appContext.getString(R.string.connection_toast_back_to_panel),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } catch (e: Exception) {
+                // Toast 失败只是少一句提示，绝不能让断连处理跟着失败
+                Log.w(TAG, "断连提示 Toast 显示失败：${e.message}")
+            }
+        }
+    }
+
+    /**
      * 显示内部时钟页（任务 90JL）。
      *
      * `startActivity` 必须在主线程发起，所以这里切到 `Dispatchers.Main`；
@@ -59,7 +82,7 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
             ClockActivity.start(appContext)
             true
         } catch (e: Exception) {
-            Log.e(CLOCK_TAG, "显示内部时钟页失败：${e.message}", e)
+            Log.e(TAG, "显示内部时钟页失败：${e.message}", e)
             false
         }
     }
@@ -71,8 +94,8 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
         }
     }
 
-    /** 日志 tag：只用于本类的时钟页两条动作。 */
+    /** 日志 tag：本类的几条界面动作共用。 */
     private companion object {
-        const val CLOCK_TAG: String = "AndroidModeActions"
+        const val TAG: String = "AndroidModeActions"
     }
 }

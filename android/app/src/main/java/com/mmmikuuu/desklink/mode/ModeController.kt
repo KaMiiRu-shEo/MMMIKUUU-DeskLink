@@ -969,6 +969,8 @@ class ModeController(
         _state.update { it.copy(steps = steps, message = outcome.message) }
         logFailures("断链自动冻结", steps)
         setUiMode(UiMode.PANEL, "8 秒没有收到电脑消息（WsDown）→ 自动冻结 ${steps.size} 个应用 → 回主面板")
+        // 90JD3 拍板：模式遮罩取消后，断连回面板必须给一句短提示，否则用户不知道发生了什么。
+        actions.showDisconnectedHint()
     }
 
     /**

@@ -103,6 +103,14 @@ interface ModeDeviceActions {
      * 只在需要用户动手的系统权限缺失时调用；实现方必须自己保证「一次性」。
      */
     suspend fun showFullScreenIntentGuide(): Unit
+
+    /**
+     * 断连回主面板时的一句短提示（90JD3 拍板：模式遮罩取消后，用户需要知道发生了什么）。
+     *
+     * 默认空实现：JVM 单测与无界面环境不需要 Toast；生产实现见
+     * `service/AndroidModeActions`（主线程弹一条短 Toast，不写盘、不阻塞）。
+     */
+    suspend fun showDisconnectedHint(): Unit = Unit
 }
 
 /**
