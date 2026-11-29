@@ -378,17 +378,34 @@ class ClockEditFixTest {
      * 2026-11-29 第五轮：内容宽度也要收缩（日期框比字宽 6.8 倍）
      * ============================================================ */
 
-    /** date 的内容矩形宽度必须远小于框宽（框是满宽，字只占中间一小段）。 */
+    /**
+     * 内容矩形必须比布局框小（布局框是命中区，比内容大一圈）。
+     *
+     * 布局数据不能改小：status 的 0.196 是「完整显示电脑名」的硬要求、
+     * seconds 的 0.0403 是 S1 的可读性下限 —— 改数据会违反协议与既有单测。
+     * 所以「框=内容」靠 contentRectOf 收缩实现，而不是改布局。
+     */
     @Test
-    fun dateContentRectIsMuchNarrowerThanBox() {
+    fun contentRectIsSmallerThanLayoutBox() {
         val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0f, y = 0f, w = 1f, h = 0.125f)
         val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
         val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
 
-        assertTrue("内容宽必须明显小于满框宽", content.width < box.width * 0.3f)
-        assertTrue("内容宽必须大于 0", content.width > 0f)
-        assertEquals("测量值约 430px，内容框应在 400–600px 之间",
-            true, content.width in 400f..600f)
+        assertTrue("内容宽必须明显小于满框宽（date 框比字宽 6.8 倍）",
+            content.width < box.width * 0.3f)
+        assertTrue("内容高必须小于框高", content.height < box.height)
+        assertEquals("内容宽约 430px", true, content.width in 380f..520f)
+    }
+
+    /** time 是唯一「内容 = 框」的类型（T6 自己填满）。 */
+    @Test
+    fun timeContentEqualsItsBox() {
+        val m = ClockModule(id = "time", kind = ClockModuleKind.TIME, x = 0.1f, y = 0.1f, w = 0.5f, h = 0.5f)
+        assertEquals(
+            "time 的内容矩形必须等于布局框",
+            ClockEditLogic.pixelRectOf(m, areaW, areaH),
+            ClockEditLogic.contentRectOf(m, areaW, areaH)
+        )
     }
 
     /** 宽度收缩必须**水平居中**：左右留白相等，否则日期框会缩到左边去。 */
@@ -438,6 +455,83 @@ class ClockEditFixTest {
             val touch = ClockEditLogic.contentTouchRect(m, areaW, areaH, 48f * 3.5f)
             assertTrue("$kind 热区宽不小于 48dp", touch.width >= 48f * 3.5f - 0.01f)
             assertTrue("$kind 热区高不小于 48dp", touch.height >= 48f * 3.5f - 0.01f)
+        }
+    }
+
+    /**
+     * 一个归一化坐标到最近格线的距离（0 = 正好在格线上）。
+     *
+     * 为什么不用 (v * GRID_STEPS) % 1 判断：浮点取模在 14.999999 上会得到 0.999999，
+     * 看着像差一整格，其实只差 1e-6。用「到最近整数的距离」才正确。
+     */
+    private fun distanceToNearestGridLine(v: Float): Float {
+        val units = v * ClockEditLogic.GRID_STEPS
+        return kotlin.math.abs(units - Math.round(units))
+    }
+
+    /* ============================================================
+     * 2026-11-29 第六轮：吸附基准 = 内容矩形（框边必须落在格线上）
+     * ============================================================ */
+
+    /**
+     * **核心断言**：拖动松手后，用户看到的那个框（内容矩形）的左/上边必须落在格线上。
+     *
+     * 这正是「定位格子与外框不符合」的回归测试：
+     * 上一版按布局框吸附，而框画的是内容矩形，两者差 (框宽-内容宽)/2 ——
+     * date 上这个偏移高达 1213px，框永远对不上格子。
+     */
+    @Test
+    fun settleSnapsContentRectEdgeOntoGrid() {
+        listOf(ClockModuleKind.DATE, ClockModuleKind.STATUS, ClockModuleKind.BRAND).forEach { kind ->
+            val m = ClockModule(id = "probe", kind = kind, x = 0.137f, y = 0.219f, w = 0.4f, h = 0.15f)
+            val settled = ClockEditLogic.settle(m)
+            val content = ClockEditLogic.contentRectOf(settled, areaW, areaH)
+
+            val leftNorm = content.left / areaW
+            val topNorm = content.top / areaH
+            assertEquals(
+                kind.name + " 内容矩形左边必须落在格线上：" + leftNorm,
+                0f, distanceToNearestGridLine(leftNorm), 0.02f
+            )
+            assertEquals(
+                kind.name + " 内容矩形上边必须落在格线上：" + topNorm,
+                0f, distanceToNearestGridLine(topNorm), 0.02f
+            )
+        }
+    }
+
+    /** 缩放松手后，内容矩形的右/下边也必须落在格线上。 */
+    @Test
+    fun resizeSnapsContentRectRightAndBottomToGrid() {
+        listOf(ClockModuleKind.DATE, ClockModuleKind.STATUS, ClockModuleKind.BRAND).forEach { kind ->
+            val m = ClockModule(id = "probe", kind = kind, x = 0.11f, y = 0.13f, w = 0.35f, h = 0.2f)
+            val after = ClockEditLogic.resizedByHandle(m, areaW * 0.03f, areaH * 0.03f, areaW, areaH)
+            val content = ClockEditLogic.contentRectOf(after, areaW, areaH)
+
+            val rightNorm = content.right / areaW
+            val bottomNorm = content.bottom / areaH
+            assertEquals(
+                kind.name + " 内容右边必须落在格线上：" + rightNorm,
+                0f, distanceToNearestGridLine(rightNorm), 0.02f
+            )
+            assertEquals(
+                kind.name + " 内容下边必须落在格线上：" + bottomNorm,
+                0f, distanceToNearestGridLine(bottomNorm), 0.02f
+            )
+        }
+    }
+
+    /** 吸附之后仍然不许出屏。 */
+    @Test
+    fun snappedSettleStaysOnScreen() {
+        listOf(ClockModuleKind.DATE, ClockModuleKind.BRAND).forEach { kind ->
+            val m = ClockModule(id = "probe", kind = kind, x = 0.95f, y = 0.95f, w = 0.2f, h = 0.2f)
+            val settled = ClockEditLogic.settle(m)
+            val content = ClockEditLogic.contentRectOf(settled, areaW, areaH)
+            assertTrue(kind.name + " 内容左边界不许为负", content.left >= -0.01f)
+            assertTrue(kind.name + " 内容右边界不许越界", content.right <= areaW + 0.01f)
+            assertTrue(kind.name + " 内容上边界不许为负", content.top >= -0.01f)
+            assertTrue(kind.name + " 内容下边界不许越界", content.bottom <= areaH + 0.01f)
         }
     }
 }

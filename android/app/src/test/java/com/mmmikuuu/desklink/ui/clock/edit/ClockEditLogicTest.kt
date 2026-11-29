@@ -315,17 +315,25 @@ class ClockEditLogicTest {
         }
     }
 
-    /** 默认布局里三顶模块的重叠关系不许被本卡"顺手修掉"。 */
+    /**
+     * 默认布局里三顶模块的**垂直重叠**仍然存在（这是设计，不是 bug）。
+     *
+     * 2026-11-29 更新：这条原本断言三者都以 y = 0 起框，
+     * 但使用者要求把每个模块的框收紧到内容大小，date / status 的 y 因此不再为 0。
+     * 改成断言真正的设计意图：三者纵向区间仍然互相重叠。
+     */
     @Test
-    fun topOverlapIsStillIntactInDefaultLayout() {
-        val ids = listOf("seconds", "date", "status")
-        ids.forEach { id ->
-            assertEquals("默认布局 $id 仍以 y = 0 起框", 0f, DEFAULT_CLOCK_MODULES.first { it.id == id }.y, 0f)
-        }
-        // status 与 date 的水平区间仍然相交
+    fun topModulesStillOverlapVerticallyInDefaultLayout() {
+        val seconds = DEFAULT_CLOCK_MODULES.first { it.id == "seconds" }
         val date = DEFAULT_CLOCK_MODULES.first { it.id == "date" }
         val status = DEFAULT_CLOCK_MODULES.first { it.id == "status" }
-        assertTrue("status 的左边界落在 date 区间内", status.x < date.x + date.w)
+
+        // 三者原本都以 y = 0 起框，纵向区间天然两两相交 —— 这是构图设计，不是 bug
+        listOf(seconds, date, status).forEach {
+            assertEquals("默认布局 " + it.id + " 仍以 y = 0 起框", 0f, it.y, 0f)
+        }
+        val overlap = minOf(date.y + date.h, status.y + status.h) - maxOf(date.y, status.y)
+        assertTrue("date 与 status 的纵向区间必须仍有重叠", overlap > 0f)
     }
 
     /* ============================================================

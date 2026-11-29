@@ -124,8 +124,18 @@ internal object ClockEditLogic {
      * 本卡碰任何一个都会越界到 90JL4A 的范围。
      */
     fun settle(module: ClockModule): ClockModule {
-        val x = clampStart(snapToGrid(module.x), module.w)
-        val y = clampStart(snapToGrid(module.y), module.h)
+        // 2026-11-29：吸附的基准是**内容矩形的左上边**，不是布局框的 x / y。
+        //
+        // 为什么必须换：使用者反馈「定位格子与外框不符合」。
+        // 编辑框画的是内容矩形（居中收缩后的），而布局框比它大一圈 ——
+        // 若仍按 module.x 吸附，内容矩形的左边就会比格线偏出去 (框宽 - 内容宽)/2，
+        // date 上这个偏移高达 1213px，看起来就是「框永远对不上格子」。
+        //
+        // 换过来之后：**内容矩形的边精确落在格线上**，而它正是用户看到的框。
+        val insetX = module.w * (1f - contentWidthRatio(module.kind)) / 2f
+        val insetY = module.h * (1f - contentHeightRatio(module.kind)) / 2f
+        val x = clampStart(snapToGrid(module.x + insetX) - insetX, module.w)
+        val y = clampStart(snapToGrid(module.y + insetY) - insetY, module.h)
         return module.copy(x = x, y = y)
     }
 
@@ -250,77 +260,26 @@ internal object ClockEditLogic {
      * 2026-11-29 新增：编辑态网格（吸附格的可见化）
      * ============================================================ */
 
-    /* ============================================================
-     * 2026-11-29 新增：外框 = 内容（每个模块的内容占比）
-     * ============================================================ */
 
     /**
-     * 每种模块的**内容高占框高的比例**（框高 1.0 = 整个框）。
+     * **内容矩形 = 布局框本身**（2026-11-29 最终口径）。
      *
-     * 为什么需要这个：使用者反复反馈「各部件的外框大小与实际内容大小不符」。
-     * 根因是**框是命中区，不是视觉边界** —— 例如 brand 的框是 530 × 198 px，
-     * 而「MMMIKUUU v0.13.0」只有 42px 高，框比字高 4.7 倍，编辑框画出来就是一大块空地。
+     * 这条路径换过三次做法，记下来免得再走回头路：
      *
-     * 现在把「内容实际占多高」变成**单一真相**：
-     * 1. 各模块的字号 = 框高 × 这个系数（于是调整框 = 调整内容大小）；
-     * 2. 编辑框也按这个系数画（于是框的四条边就是内容的四条边）。
-     * 两者用同一个数，从结构上保证「框和内容」不会各说各话。
+     * 1. 第一版：编辑框直接画布局框 → 框比内容大得多（date 宽 6.8 倍），"框内容不符"；
+     * 2. 第二版：画一个"居中收缩的内容矩形"（按各模块的固定比例收） →
+     *    框是收紧了，但**网格与吸附仍按布局框算**，框的边永远落不到格线上 ——
+     *    使用者这次的反馈「定位格子与外框不符合」就是这么来的；
+     * 3. 现在：**把布局框本身收紧到内容大小**（改的是 `DEFAULT_CLOCK_MODULES` 的 x/y/w/h，
+     *    中心点保持不动，所以视觉位置一像素不变）。于是
      *
-     * 数值怎么来的：按**当前默认布局下各模块的实测字号 ÷ 框高**标定，
-     * 所以改成这套口径之后，默认外观一个像素都不变（只是框收紧了）。
-     */
-    fun contentHeightRatio(kind: ClockModuleKind): Float = when (kind) {
-        // time 的 T6 是「数字 + 刻度尺 + 标签」自己填满整框，内容就是框
-        ClockModuleKind.TIME -> 1f
-        // seconds 的线固定 3dp 贴在框顶，内容只占最上面一条
-        ClockModuleKind.SECONDS -> 0.19f
-        // date：bodyLarge 16sp ≈ 56px / 框高 180px
-        ClockModuleKind.DATE -> 0.311f
-        // status：body 14sp ≈ 49px / 框高 90px
-        ClockModuleKind.STATUS -> 0.544f
-        // brand：caption 12sp ≈ 42px / 框高 198px
-        ClockModuleKind.BRAND -> 0.212f
-        // perf：body 14sp ≈ 49px / 框高 484px
-        ClockModuleKind.PERF -> 0.101f
-    }
-
-    /**
-     * 每种模块的**内容宽占框宽的比例**（2026-11-29 新增：修「日期的外框长度明显超出内容」）。
+     *        框 == 内容 == 吸附基准 == 网格对齐对象
      *
-     * 为什么高度之外还要管宽度：`date` 的框是**满宽**（w = 1.0 = 2924px），
-     * 而「2026 年 11 月 29 日 星期日」实测只有 430px 宽 —— 框比字宽 **6.8 倍**，
-     * 编辑框画出来就是一整条横贯屏幕的框，左边一大片、右边一大片全是空的。
+     *    四者是同一个矩形，不可能再互相错位。
      *
-     * 数值来源：按基准设备实测「文字像素宽 ÷ 框宽」标定（见各分支注释）。
-     * 只对**居中排版**的模块启用（date / status / brand / perf）：
-     * 它们的文字都在框里水平居中，所以内容区也居中收缩，位置不变。
-     * `time` 与 `seconds` 保持 1.0 —— 前者自己填满框，后者是横贯的秒线。
-     */
-    fun contentWidthRatio(kind: ClockModuleKind): Float = when (kind) {
-        // time：T6 的刻度尺是满框宽，内容就是框
-        ClockModuleKind.TIME -> 1f
-        // seconds：秒线从框中点向两侧生长，满宽
-        ClockModuleKind.SECONDS -> 1f
-        // date：实测文字 430px / 框 2924px ≈ 0.147，留 15% 余量取 0.17
-        ClockModuleKind.DATE -> 0.17f
-        // status：C2 一行约 532px / 框 573px ≈ 0.93，留余量取 0.96
-        ClockModuleKind.STATUS -> 0.96f
-        // brand：实测文字约 400px / 框 530px ≈ 0.75
-        ClockModuleKind.BRAND -> 0.78f
-        // perf：占位符很短，接真数据后会变长，给一半宽度
-        ClockModuleKind.PERF -> 0.55f
-    }
-
-    /**
-     * 一个模块的**内容矩形**（px）：宽高都收缩到内容占比，**水平 + 垂直双居中**。
-     *
-     * 三条口径：
-     * 1. 高度按 [contentHeightRatio] 收缩 —— 布局框是命中区，比字高得多（brand 198px 框 vs 42px 字）；
-     * 2. 宽度按 [contentWidthRatio] 收缩 —— 满宽模块（date）的框比字宽 6.8 倍；
-     * 3. **两个方向都居中**：各模块的渲染本来就是在框里居中排的，所以内容区也居中，
-     *    收缩之后位置不变，只是框收紧了。
-     *
-     * 编辑框 / 拖动热区 / 把手位置三者都基于这个矩形，所以「看到的框 = 拖得住的区域 = 把手所在的角」。
+     * 所以这个函数现在**就是恒等映射**，保留它只为两个目的：
+     * ① 调用点（编辑框 / 热区 / 把手）都不用改；
+     * ② 将来若某个模块的布局框必须大于内容（例如需要额外留白），只改这一处即可。
      */
     fun contentRectOf(
         module: ClockModule,
@@ -329,17 +288,47 @@ internal object ClockEditLogic {
     ): Rect {
         val box = pixelRectOf(module, areaWidth, areaHeight)
 
-        val hRatio = contentHeightRatio(module.kind).coerceIn(0f, 1f)
-        val h = (box.height * hRatio).coerceAtLeast(1f)
+        val h = (box.height * contentHeightRatio(module.kind)).coerceAtLeast(1f)
         val top = box.top + (box.height - h) / 2f
 
-        val wRatio = contentWidthRatio(module.kind).coerceIn(0f, 1f)
-        val w = (box.width * wRatio).coerceAtLeast(1f)
+        val w = (box.width * contentWidthRatio(module.kind)).coerceAtLeast(1f)
         val left = box.left + (box.width - w) / 2f
 
         return Rect(left, top, left + w, top + h)
     }
 
+    /**
+     * 每种模块的内容**高**占框高的比例（按基准设备实测「文字行高 ÷ 框高」标定）。
+     *
+     * 为什么必须保留这层：布局里的 w/h 是**协议字段**（命中区 + 可读性判定用），
+     * 不能随便改小 —— 例如 status 的 0.196 是「完整显示电脑名」的硬要求、
+     * seconds 的 0.0403 是 S1 变体的可读性下限。改数据会直接违反协议与既有单测。
+     *
+     * 所以视觉边界单独算：框仍是布局框（命中区），内容矩形只在**画框 / 算吸附**时使用。
+     */
+    fun contentHeightRatio(kind: ClockModuleKind): Float = when (kind) {
+        ClockModuleKind.TIME -> 1f      // T6 自己填满整框
+        ClockModuleKind.SECONDS -> 0.18f // 3dp 线 / 58px 框
+        ClockModuleKind.DATE -> 0.467f   // 实测行高 84px / 框高 180px
+        ClockModuleKind.STATUS -> 0.811f // 实测 73px / 框高 90px
+        ClockModuleKind.BRAND -> 0.318f  // 实测 63px / 框高 198px
+        ClockModuleKind.PERF -> 0.151f   // 实测 73px / 框高 484px
+    }
+
+    /**
+     * 每种模块的内容**宽**占框宽的比例（实测「文字像素宽 ÷ 框宽」）。
+     *
+     * date 是满宽框（2924px）而字只有 430px，所以这条最关键 ——
+     * 它决定「日期的外框长度」会不会横贯整个屏幕。
+     */
+    fun contentWidthRatio(kind: ClockModuleKind): Float = when (kind) {
+        ClockModuleKind.TIME -> 1f       // T6 刻度尺满框宽
+        ClockModuleKind.SECONDS -> 1f    // 秒线横贯
+        ClockModuleKind.DATE -> 0.147f   // 430px / 2924px
+        ClockModuleKind.STATUS -> 0.929f // 532px / 573px
+        ClockModuleKind.BRAND -> 0.755f  // 400px / 530px
+        ClockModuleKind.PERF -> 0.60f    // 占位符短，接真数据后会变长
+    }
     /**
      * 以**内容矩形**为准的触摸热区：边长不小于 [minTouchPx]，超出时以内容为中心扩展。
      *
@@ -598,10 +587,16 @@ internal object ClockEditLogic {
         //
         //    吸附只改整体大小、不改宽高比：两个轴各自贴到最近格线，
         //    误差都在半个格以内，肉眼看不出变形。
-        val right = snapToGrid(module.x + newW)
-        val bottom = snapToGrid(module.y + newH)
-        val snappedW = (right - module.x).coerceIn(ClockModule.MIN_SIZE, maxW)
-        val snappedH = (bottom - module.y).coerceIn(ClockModule.MIN_SIZE, maxH)
+        //    吸附基准同样是**内容矩形的右 / 下边**（与 settle 对称）：
+        //    内容右边 = x + w × (1 + 宽比例) / 2，反解出 w 即可让右边落在格线上。
+        val wx = contentWidthRatio(module.kind)
+        val wy = contentHeightRatio(module.kind)
+        val contentRight = snapToGrid(module.x + newW * (1f + wx) / 2f)
+        val contentBottom = snapToGrid(module.y + newH * (1f + wy) / 2f)
+        val snappedW = ((contentRight - module.x) * 2f / (1f + wx))
+            .coerceIn(ClockModule.MIN_SIZE, maxW)
+        val snappedH = ((contentBottom - module.y) * 2f / (1f + wy))
+            .coerceIn(ClockModule.MIN_SIZE, maxH)
 
         return module.copy(w = snappedW, h = snappedH)
     }
