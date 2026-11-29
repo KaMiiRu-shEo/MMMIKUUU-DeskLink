@@ -156,11 +156,13 @@ internal fun ClockEditOverlay(
         //    画在最底层（其它东西都压在它上面），且只是细线，不影响判读模块。
         //    位置全部来自 ClockEditLogic.gridColumns / gridRows，与吸附共用同一个 GRID_STEPS。
         // 正在拖 / 缩的那个模块，用它当前对齐的格线位置画十字准星；静止时为 null。
-        // 「对齐的格线」= 它的左上角（x / y）落在哪一条格线上 —— 那正是松手会吸附到的位置。
+        // 「对齐的格线」= **用户看到的外边框左上角**落在哪一条格线上 —— 那正是松手会吸附到的位置。
+        // 90JL7 追加：原来取的是 module.x / module.y（布局框左边），比外边框偏出一个内缩量，
+        // 准星线因此总落在框外面（使用者反馈「布局框应该跟随外边框」）。
         val guideModule = (dragOrigins.keys.firstOrNull() ?: resizingId)
             ?.let { id -> targets.firstOrNull { it.id == id }?.module }
-        val guideX = guideModule?.let { ClockEditLogic.nearestGridLine(it.x) }
-        val guideY = guideModule?.let { ClockEditLogic.nearestGridLine(it.y) }
+        val guideX = guideModule?.let { ClockEditLogic.nearestGridLine(ClockEditLogic.contentLeftNorm(it)) }
+        val guideY = guideModule?.let { ClockEditLogic.nearestGridLine(ClockEditLogic.contentTopNorm(it)) }
 
         EditGridLines(
             areaWidthPx = areaWidthPx,

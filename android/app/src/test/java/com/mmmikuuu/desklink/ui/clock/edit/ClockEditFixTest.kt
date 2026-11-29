@@ -481,6 +481,40 @@ class ClockEditFixTest {
         assertTrue("brand 必须左边留白（内容左边 > 框左边）", content.left > box.left + 4f)
     }
 
+    /** 显隐方块必须贴**外边框**（内容矩形）右上角 —— 使用者 2026-11-29「布局框应该跟随外边框」。 */
+    @Test
+    fun toggleButtonsFollowTheContentRect() {
+        val size = 16f * 3.5f
+        val out = 4f * 3.5f
+        val buttons = ClockEditLogic.toggleButtons(DEFAULT_CLOCK_LAYOUT, areaW, areaH, size, out)
+        listOf("time", "date", "brand").forEach { id ->
+            val m = DEFAULT_CLOCK_LAYOUT.module(id)!!
+            val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+            val toggle = buttons.first { it.id == id }
+            // 贴边的模块（brand 贴右边、date 贴上边）会被推回可用区域内，所以给一个钳制后的期望值
+            val expectX = (content.right + out).coerceIn(size / 2f, areaW - size / 2f)
+            val expectY = (content.top - out).coerceIn(size / 2f, areaH - size / 2f)
+            assertEquals("$id 方块中心 x = 外边框右边 + 让位（贴边时被推回）", expectX, toggle.rect.center.x, 1f)
+            assertEquals("$id 方块中心 y = 外边框上边 − 让位（贴边时被推回）", expectY, toggle.rect.center.y, 1f)
+        }
+    }
+
+    /** 吸附准星必须落在外边框的格线上，不是布局框的格线上。 */
+    @Test
+    fun guideUsesContentRectEdge() {
+        val m = DEFAULT_CLOCK_LAYOUT.module("time")!!
+        val contentLeft = ClockEditLogic.contentLeftNorm(m)
+        val contentTop = ClockEditLogic.contentTopNorm(m)
+        assertEquals("左边 = x + w × 左内缩",
+            m.x + m.w * ClockEditLogic.contentInsetsOf(m.kind).left, contentLeft, 1e-6f)
+        assertEquals("上边 = y + h × 上内缩",
+            m.y + m.h * ClockEditLogic.contentInsetsOf(m.kind).top, contentTop, 1e-6f)
+        assertTrue("time 的布局框左边必须与外边框左边不同，否则这条测不出东西",
+            kotlin.math.abs(contentLeft - m.x) > 0.01f)
+        assertTrue("准星必须落在格线上",
+            kotlin.math.abs(ClockEditLogic.nearestGridLine(contentLeft) - contentLeft) <= ClockEditLogic.GRID / 2f + 1e-4f)
+    }
+
     /** seconds 的框就是那条线本身（横贯），不收缩。 */
     @Test
     fun secondsKeepsFullBox() {

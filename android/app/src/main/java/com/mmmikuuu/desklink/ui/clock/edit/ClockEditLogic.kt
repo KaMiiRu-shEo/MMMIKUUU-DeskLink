@@ -188,11 +188,16 @@ internal object ClockEditLogic {
      *
      * 三条口径：
      * 1. **隐藏的模块也画**：否则关掉一个模块之后就再也点不回来（它没有框、也没有按钮）；
-     * 2. 方块贴模块框的右上角，向外让出一点，避免正好压住内容；
+     * 2. 方块贴**用户看到的外边框（内容矩形）**的右上角，向外让出一点，避免正好压住内容；
      * 3. 方块整体保持在可用区域内（贴边模块的方块会被推回屏内，不然点不到）。
      *
+     * **90JL7 追加（使用者 2026-11-29：「布局框应该跟随外边框」）**：
+     * 这里原来按 [pixelRectOf]（布局框）算，于是 time 的方块会飘在框外上方约 90px 的空白处、
+     * 看起来像个孤立的小蓝点。现在与编辑框、虚影、把手、吸附基准**全部改用内容矩形**，
+     * 编辑层只剩下一套矩形：框在哪，方块就在哪。
+     *
      * @param sizePx 方块边长（16dp 换算成 px）
-     * @param outPx 方块相对模块框右上角向外的让位（px）
+     * @param outPx 方块相对外边框右上角向外的让位（px）
      */
     fun toggleButtons(
         layout: ClockLayout,
@@ -201,7 +206,7 @@ internal object ClockEditLogic {
         sizePx: Float,
         outPx: Float
     ): List<ClockEditToggle> = layout.modules.map { module ->
-        val box = pixelRectOf(module, areaWidth, areaHeight)
+        val box = contentRectOf(module, areaWidth, areaHeight)
         val left = (box.right - sizePx / 2f + outPx)
             .coerceIn(0f, (areaWidth - sizePx).coerceAtLeast(0f))
         val top = (box.top - sizePx / 2f - outPx)
@@ -212,6 +217,19 @@ internal object ClockEditLogic {
             rect = Rect(left, top, left + sizePx, top + sizePx)
         )
     }
+
+    /**
+     * 内容矩形左边（归一化）。**吸附 / 准星 / 网格对齐都用它，不用 module.x**。
+     *
+     * 为什么必须单独给：布局框左边是 `module.x`，而用户看到的框左边是
+     * `x + w × 左内缩`；两者差一个内缩量。若准星还按 module.x 画，线就会落在框外。
+     */
+    fun contentLeftNorm(module: ClockModule): Float =
+        module.x + module.w * contentInsetsOf(module.kind).left
+
+    /** 内容矩形上边（归一化）。与 [contentLeftNorm] 同理。 */
+    fun contentTopNorm(module: ClockModule): Float =
+        module.y + module.h * contentInsetsOf(module.kind).top
 
     /** 显隐方块的边长：16dp。与 [com.mmmikuuu.desklink.ui.clock.edit.ClockEditOverlay] 的同名常量一值。 */
     const val TOGGLE_DP: Int = 16
