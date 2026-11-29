@@ -40,7 +40,7 @@ class ClockLayoutTest {
 
         val back = json.decodeFromString(ClockLayout.serializer(), text)
         assertEquals("往返后必须逐字段一致", DEFAULT_CLOCK_LAYOUT, back)
-        assertEquals("模块数量不能变", 6, back.modules.size)
+        assertEquals("90JL6 之后默认布局是 7 个模块（六个旧类型 + rail）", 7, back.modules.size)
     }
 
     /** ② 老配置：v3 JSON 里没有 clockLayout 时读成 null，且其它字段照常。 */
@@ -138,18 +138,18 @@ class ClockLayoutTest {
         assertTrue(perf.y + perf.h <= 1f + 0.0001f)
     }
 
-    /** 默认布局的六个模块必须齐全、id 唯一，且归一化是幂等的。 */
+    /** 默认布局的七个模块必须齐全、id 唯一，且归一化是幂等的。 */
     @Test
-    fun defaultLayoutCoversSixKindsAndIsIdempotent() {
+    fun defaultLayoutCoversAllKindsAndIsIdempotent() {
         val modules = DEFAULT_CLOCK_LAYOUT.modules
-        assertEquals("90JL2 协议定死 6 个模块", 6, modules.size)
+        assertEquals("90JL6 之后是 7 个模块：六个旧类型 + rail", 7, modules.size)
         assertEquals(
             "id 不许重复（否则编辑器会改错实例）",
             modules.size,
             modules.map { it.id }.toSet().size
         )
         assertEquals(
-            "六个类型一个都不能少",
+            "所有类型一个都不能少（含 90JL6 新增的 rail）",
             ClockModuleKind.entries.toSet(),
             modules.map { it.kind }.toSet()
         )
@@ -178,6 +178,16 @@ class ClockLayoutTest {
         assertEquals("使用者 11-28 微调过宽度（0.7586 → 0.7585）", 0.7585f, time.w, 0.0001f)
         assertEquals(0.6646f, time.h, 0.0001f)
         assertTrue("时间必须显示", time.visible)
+
+        // 90JL6：刻度尺是独立模块，位置必须精确接在 time 的下方、
+        // 宽/左与 time 相同（这就是"拆分前后视觉一致"的数据保证）。
+        val rail = DEFAULT_CLOCK_LAYOUT.module("rail")!!
+        assertEquals("rail 与 time 同宽", time.w, rail.w, 0.0001f)
+        assertEquals("rail 左边与 time 对齐", time.x, rail.x, 0.0001f)
+        assertEquals("rail 顶边 = time 底边", time.y + time.h, rail.y, 0.0001f)
+        assertEquals("rail 高 = 原刻度区域高度（0.13 ÷ 1.31 × time 高）", 0.06595f, rail.h, 0.0001f)
+        assertEquals("rail 默认 z = 25（time 30 之下、perf 20 之上）", 25, rail.z)
+        assertTrue("刻度尺必须显示", rail.visible)
 
         val seconds = DEFAULT_CLOCK_LAYOUT.module("seconds")!!
         assertEquals("秒线贴屏幕上沿", 0f, seconds.x, 0.0001f)
@@ -227,6 +237,7 @@ class ClockLayoutTest {
         assertEquals("status 用 C2 文字行", "C2", DEFAULT_CLOCK_LAYOUT.module("status")!!.style)
         assertEquals("perf 用 P1 单行", "P1", DEFAULT_CLOCK_LAYOUT.module("perf")!!.style)
         assertEquals("brand 用 B1 角落小字", "B1", DEFAULT_CLOCK_LAYOUT.module("brand")!!.style)
+        assertEquals("rail 用 R1 日刻度尺（90JL6 拆出的默认变体）", "R1", DEFAULT_CLOCK_LAYOUT.module("rail")!!.style)
 
         // 每个变体都必须能真的解析出来（不是靠兜底混过去的）
         DEFAULT_CLOCK_LAYOUT.modules.forEach { module ->

@@ -281,7 +281,7 @@ class ClockEditLogicTest {
         val targets = ClockEditLogic.editTargets(DEFAULT_CLOCK_LAYOUT, editing = true)
         val visible = DEFAULT_CLOCK_LAYOUT.modules.count { it.visible }
         assertEquals("目标数 = 可见模块数", visible, targets.size)
-        assertEquals("默认布局里只有 5 个可见模块（perf 默认隐藏）", 5, targets.size)
+        assertEquals("默认布局里只有 6 个可见模块（perf 默认隐藏；90JL6 新增 rail）", 6, targets.size)
         assertFalse("隐藏的 perf 不该出现", targets.any { it.id == "perf" })
     }
 

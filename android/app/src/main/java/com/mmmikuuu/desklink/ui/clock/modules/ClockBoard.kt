@@ -84,6 +84,12 @@ internal fun ClockBoard(
                         reduceMotion = reduceMotion,
                         dimAlpha = dimAlpha
                     )
+                    // 刻度尺：独立模块（90JL6 从 time:T6 拆出），所以拖 time 时刻度不跟着走
+                    ClockModuleKind.RAIL -> RailModule(
+                        slot = slot,
+                        tick = tick,
+                        dimAlpha = dimAlpha
+                    )
                     ClockModuleKind.SECONDS -> SecondsModule(
                         slot = slot,
                         second = tick.second,

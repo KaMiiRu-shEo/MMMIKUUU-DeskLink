@@ -219,17 +219,20 @@ class ClockVariantTest {
         }
     }
 
-    /** 给上一条断言用：id 的前缀必须是 6 个已知 kind 之一。 */
+    /** 给上一条断言用：id 的前缀必须是 7 个已知 kind 之一。 */
     private fun String.containsAnyKind(): Boolean {
         val prefix = substringBefore(':')
         return ClockModuleKind.entries.any { it.id == prefix }
     }
 
-    /** ③-c 变体 id 只许来自 90JL1 样片：短码 = 前缀字母（T/S/D/C/P/B）+ 数字。 */
+    /** ③-c 变体 id 只许来自 90JL1 样片：短码 = 前缀字母（T/S/D/C/P/B/R）+ 数字。 */
     @Test
     fun variantCodesFollowTheSampleNaming() {
         val prefixOf = mapOf(
             ClockModuleKind.TIME to "T",
+            // 90JL6：rail 的短码在样片里没有（它是从 T6 拆出来的），
+            // 按同一命名规则取 "R1"（R = Rail），与文档 04 的登记表一致。
+            ClockModuleKind.RAIL to "R",
             ClockModuleKind.SECONDS to "S",
             ClockModuleKind.DATE to "D",
             ClockModuleKind.STATUS to "C",
@@ -429,7 +432,7 @@ class ClockVariantTest {
         assertNull("跌破下限就不显示", ClockVariants.effective(t2, 0.10f, 0.05f, hide))
     }
 
-    /** 模块级入口：默认布局的 6 个模块在可读性上全都「完整」，升级后不会自己变小。 */
+    /** 模块级入口：默认布局的 7 个模块（含 90JL6 的 rail）在可读性上全都「完整」，升级后不会自己变小。 */
     @Test
     fun defaultModulesAreAllFullyReadable() {
         DEFAULT_CLOCK_LAYOUT.modules.forEach { module ->

@@ -100,7 +100,7 @@ class ClockLayoutMathTest {
 
     /**
      * 默认布局的绘制顺序必须逐条对上协议的层级：
-     * brand 10 < perf 20 < time 30 < date 35 < seconds 40 < status 50，
+     * brand 10 < perf 20 < **rail 25** < time 30 < date 35 < seconds 40 < status 50，
      * 而 perf 默认隐藏，所以不出现在顺序里。
      *
      * 这条同时守住协议 §4.4 的「三个顶部模块故意重叠」：
@@ -110,7 +110,7 @@ class ClockLayoutMathTest {
     @Test
     fun drawOrderFollowsZAndSkipsHidden() {
         val order = ClockLayoutMath.drawOrder(DEFAULT_CLOCK_LAYOUT).map { it.id }
-        assertEquals(listOf("brand", "time", "date", "seconds", "status"), order)
+        assertEquals(listOf("brand", "rail", "time", "date", "seconds", "status"), order)
         assertFalse("perf 默认隐藏，不该出现在绘制顺序里", order.contains("perf"))
     }
 
@@ -272,7 +272,7 @@ class ClockLayoutMathTest {
      * ============================================================ */
 
     /**
-     * 默认布局的六个模块都拿到了使用者拍板的变体（T6 / S1 / D1 / C2 / P1 / B1）。
+     * 默认布局的模块都拿到了使用者拍板的变体（T6 / R1 / S1 / D1 / C2 / P1 / B1）。
      * 谁在渲染层把变体写死成 T1 / C1，这条就会红。
      */
     @Test
@@ -281,6 +281,8 @@ class ClockLayoutMathTest {
         val variantById = slots.associate { it.module.id to it.variant.style }
         // perf 默认隐藏，所以不在槽位里；其余 5 个必须在
         assertEquals("T6", variantById["time"])
+        // 90JL6：刻度尺是独立模块，默认布局里必须是一个 R1
+        assertEquals("R1", variantById["rail"])
         assertEquals("S1", variantById["seconds"])
         assertEquals("D1", variantById["date"])
         assertEquals("C2", variantById["status"])

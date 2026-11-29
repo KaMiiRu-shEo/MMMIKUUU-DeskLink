@@ -156,7 +156,7 @@ class ClockEditHandleTest {
             sizePx = togglePx,
             outPx = 4f * 3.5f
         )
-        assertTrue("默认布局应当有 6 个显隐方块", toggles.size == 6);
+        assertTrue("默认布局应当有 7 个显隐方块（90JL6 新增 rail）", toggles.size == 7);
 
         // 只验可见模块：隐藏模块本来就没有把手（验收标准点名「每个**可见**模块」）
         DEFAULT_CLOCK_MODULES.filter { it.visible }.forEach { m ->
@@ -347,7 +347,7 @@ class ClockEditHandleTest {
             areaHeight = areaH,
             density = density
         )
-        assertEquals("编辑态收全部 6 个模块", 6, targets.size);
+        assertEquals("编辑态收全部 7 个模块（含 90JL6 的 rail）", 7, targets.size);
 
         targets.filter { !it.hidden }.forEach { target ->
             assertNotNull("可见模块 ${target.id} 必须有把手", target.handleRect);

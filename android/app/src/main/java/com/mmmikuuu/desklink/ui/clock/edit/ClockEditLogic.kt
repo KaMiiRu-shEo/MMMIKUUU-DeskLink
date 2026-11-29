@@ -308,6 +308,8 @@ internal object ClockEditLogic {
      */
     fun contentHeightRatio(kind: ClockModuleKind): Float = when (kind) {
         ClockModuleKind.TIME -> 1f      // T6 自己填满整框
+        // 90JL6：rail 的框就是「刻度尺 + 标签」本身，内容 = 框（与 time 同理）
+        ClockModuleKind.RAIL -> 1f
         ClockModuleKind.SECONDS -> 0.18f // 3dp 线 / 58px 框
         ClockModuleKind.DATE -> 0.467f   // 实测行高 84px / 框高 180px
         ClockModuleKind.STATUS -> 0.811f // 实测 73px / 框高 90px
@@ -323,6 +325,9 @@ internal object ClockEditLogic {
      */
     fun contentWidthRatio(kind: ClockModuleKind): Float = when (kind) {
         ClockModuleKind.TIME -> 1f       // T6 刻度尺满框宽
+        // 90JL6：rail 的框本身就是刻度尺的长度，不收缩 ——
+        // 这样编辑框画出来就是那条刻度尺，拖动 / 缩放 / 把手都贴着它。
+        ClockModuleKind.RAIL -> 1f
         ClockModuleKind.SECONDS -> 1f    // 秒线横贯
         ClockModuleKind.DATE -> 0.147f   // 430px / 2924px
         ClockModuleKind.STATUS -> 0.929f // 532px / 573px

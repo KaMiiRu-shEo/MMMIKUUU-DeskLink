@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -88,7 +86,8 @@ internal fun TimeModule(
     modifier: Modifier = Modifier
 ) {
     when (slot.variant.style) {
-        // 日刻度：数字 + 48 格刻度尺 + 当前位置指针（默认布局用这个）
+        // 日刻度：**只画数字**（默认布局用它）。刻度尺已拆成独立的 rail 模块（90JL6），
+        // 这样拖 time 时刻度不会跟着走，编辑框也只框住数字。
         "T6" -> DayDialTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
         // 竖排时刻表：时 / 分各一列（「竖构时刻表」预设用的就是它）
         "T5" -> StackedTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
@@ -534,19 +533,20 @@ private fun measureFittingFont(
  * ========================================================================== */
 
 /**
- * T6「日刻度」：数字 + 48 格刻度尺 + 当前位置指针。
+ * T6「日刻度」：**只画数字**（刻度尺 / 标签 / 指针已经拆到 RailModule，见 90JL6）。
  *
- * 结构与样片 .t6 完全对应（三行，纵向排列）：
- * 1. 数字（吃掉剩余高度，按真实字宽贴合，**不做横向拉伸**）；
- * 2. 刻度尺：48 条竖线 = 每格 30 分钟；
- * 3. 刻度标签：00 / 06 / 12 / 18 / 24，左右两端顶格。
+ * 为什么要拆：原来数字和刻度画在同一个框里，拖 time 时刻度被迫跟着走，
+ * 编辑框也只能把两块一起框住（框比数字大很多）。拆分之后两者互不牵连。
  *
- * 三处比例直接抄样片的 CSS 变量（都以「数字字号 df」为基准）：
- * 行间距 0.07df、刻度尺高 0.055df、标签字号 0.075df、指针帽宽 0.07df。
- * 指针位置 = 当天已过分钟数 ÷ 1440（样片里写死的 21:47 在这里变成真实时间）。
+ * 拆开之后这里必须守住三件事，否则「视觉与改造前一致」就不成立：
+ * 1. **字号口径不变**：仍然按原来的整列总比例 [DayDialSpec.DIGIT_TOTAL_RATIO] 解算 ——
+ *    不是"只剩数字了就按数字高算"，否则数字会顺带被放大一圈；
+ * 2. **默认布局里 time 的框一个坐标都没改**（依旧 0.1207 / 0.1681 / 0.7585 / 0.6646），
+ *    数字仍然按自己的墨迹中心对准框中心；
+ * 3. **不再画任何刻度**：48 格、指针、00/06/12/18/24 标签全部只由 RailModule 输出。
  *
- * 为什么字号要先算再量、而不是直接给一个 sp：数字必须吃满框高又不许横向拉伸，
- * 任何固定 sp 在别的分辨率上都会溢出去或被裁掉（这正是样片说明里强调的第一条）。
+ * 原来刻度"往下落 0.13 × 数字字号"的量，现在体现在默认布局里 rail 的 y 坐标上：
+ * 下落量恰好等于刻度区域自身高度，所以 rail 的顶边 = time 的底边，视觉位置不变。
  */
 @Composable
 private fun DayDialTime(
@@ -568,20 +568,12 @@ private fun DayDialTime(
         density = density
     )
 
-    val railH: Dp = with(density) { (dfPx * RAIL_H_RATIO).toDp() }.coerceAtLeast(1.dp)
-    val ticksH: Dp = with(density) { (dfPx * TICKS_RATIO).toDp() }
-
-    val minutesOfDay = tick.hour * 60 + tick.minute
-    val pointerFraction = (minutesOfDay / 1440f).coerceIn(0f, 1f)
-
-    // 整块表盘：数字居中、刻度尺贴底（两块独立摆放，互不挤占）。
-    //
-    // **为什么改成"数字自己居中"而不是"整列居中"**（使用者 2026-11-28 的要求）：
+    // **为什么是"数字自己居中"而不是"整列居中"**（使用者 2026-11-28 的要求）：
     // 整列居中是「数字 + 刻度尺 + 标签」三块作为一个整体居中，
     // 结果这一列的重心被下面两块往下拉，数字本身落到了画面上半部
     // （实测数字墨迹中心 534.5px，而屏幕中心是 720px，偏上了 186px）。
-    // 现在把数字按**自己的墨迹中心**对到框中心（框中心 = 屏中心 720px），
-    // 刻度尺与标签仍然贴底 —— 两者在框内各自成立，不再互相牵制。
+    // 现在把数字按**自己的墨迹中心**对到框中心（框中心 = 屏中心 720px）。
+    // 刻度拆走之后这条仍然成立：数字的落点只由 time 的框决定，与 rail 在哪无关。
     Box(modifier = modifier.fillMaxSize()) {
 
         // ① 数字：墨迹的中心正好落在框的正中。
@@ -601,14 +593,15 @@ private fun DayDialTime(
                     // 字形墨迹在行框里不是垂直居中的（上方留白比下方大），
                     // 所以要按"墨迹中心"来算，而不是按"行框中心"。
                     // 实测占位：墨迹顶 ≈ baseline − 0.86×字号，墨迹高 ≈ 0.72×字号。
-                    val glyphH = dfPx * INK_HEIGHT_RATIO
+                    val glyphH = dfPx * DayDialSpec.INK_HEIGHT_RATIO
                     // 让墨迹中心 = 框中心（size.height / 2），再补一个实测小偏差。
                     //
                     // 为什么要补：INK_HEIGHT_RATIO（0.72）是"字形墨迹占字号"的近似值，
                     // 用它的**一半**去反推中心，估算误差会被放大到位置误差上。
                     // 真机实测：不补时数字中心 705.5px、屏幕中心 720px（偏上 14.5px）；
                     // 14.5 / 字号(≈792) ≈ 0.018，所以往下补 0.018 × 字号 正好对中。
-                    val targetBaseline = size.height / 2f + glyphH / 2f + dfPx * DIGIT_CENTER_FIX_RATIO
+                    val targetBaseline = size.height / 2f + glyphH / 2f +
+                        dfPx * DayDialSpec.DIGIT_CENTER_FIX_RATIO
 
                     drawText(
                         textLayoutResult = layout,
@@ -621,77 +614,6 @@ private fun DayDialTime(
                     )
                 }
         )
-
-        // ② 刻度尺 + ③ 标签：贴框底，并再往下落一小段。
-        //
-        // 为什么还要"落下"：模块框的底边在 y=1199（h=0.6646），而屏幕高 1440 —— 框以下还有 241px。
-        // 使用者 2026-11-28 说「刻度再往下挪一些」，指的就是这 241px 里明明有地方、
-        // 刻度却停在框底（视觉上贴得太靠上）。
-        // 落下的量用「字号的倍数」表达（RAIL_DROP_RATIO），换分辨率时按比例跟着变。
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .offset(y = with(density) { (dfPx * RAIL_DROP_RATIO).toDp() })
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // 刻度尺：48 格 + 指针（全部 drawBehind 画，不用图片）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(railH)
-                    .drawBehind {
-                        val lineColor = t.lineStrong.copy(alpha = dimAlpha)
-                        // 每格 1px 竖线：i / 48 是格子的左边缘，最后一格贴着右边界
-                        for (i in 0 until TICK_COUNT) {
-                            val x = size.width * (i.toFloat() / TICK_COUNT)
-                            drawLine(
-                                color = lineColor,
-                                start = Offset(x, 0f),
-                                end = Offset(x, size.height),
-                                strokeWidth = 1f
-                            )
-                        }
-                        // 指针：一条贯穿刻度尺的 accent 细线 + 顶部一小段帽
-                        val px = size.width * pointerFraction
-                        val accent = t.accent.copy(alpha = dimAlpha)
-                        drawLine(
-                            color = accent,
-                            start = Offset(px, -size.height * 0.6f),
-                            end = Offset(px, size.height * 1.4f),
-                            strokeWidth = 1f
-                        )
-                        drawRect(
-                            color = accent,
-                            topLeft = Offset(px, -size.height * 0.6f),
-                            size = Size(
-                                width = (dfPx * POINTER_CAP_RATIO).coerceAtLeast(1f),
-                                height = 2f.coerceAtLeast(size.height * 0.06f)
-                            )
-                        )
-                    }
-            )
-
-            // ③ 刻度标签：两端顶格（spaceBetween），与样片的 justify-content: space-between 一致
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(ticksH),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TICK_LABELS.forEach { label ->
-                    Text(
-                        text = label,
-                        color = t.inkTertiary.copy(alpha = dimAlpha),
-                        fontSize = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
-                        lineHeight = with(density) { (dfPx * TICK_LABEL_RATIO).toSp() },
-                                    fontFamily = FontFamily.Monospace,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -705,7 +627,7 @@ private fun digitTextStyle(fontPx: Float, density: Density): TextStyle = TextSty
     letterSpacing = (-0.02).em,
     // 等宽数字：让每个数字占同样宽度，"22:46" 的冒号才会正好落在框中线上。
     // 只用比例数字时 "1"/"4" 比 "2" 窄，实测冒号会偏 19.5px。
-    fontFeatureSettings = FONT_FEATURE_TABULAR,
+    fontFeatureSettings = DayDialSpec.FONT_FEATURE_TABULAR,
     platformStyle = PlatformTextStyle(includeFontPadding = false)
 )
 
@@ -739,7 +661,7 @@ private fun rememberFitFontPx(
      * 真机症状就是"数字的下边缘被硬切"（实测第 1035 行满宽 1366px、第 1036 行 0 像素）。
      * 改成"整列精确填满"之后，行框永远装得下字形，不可能再被切。
      */
-    val totalRatio = TOP_GAP_RATIO + LINE_H_RATIO + MID_GAP_RATIO + RAIL_H_RATIO + TICKS_RATIO
+    val totalRatio = DayDialSpec.DIGIT_TOTAL_RATIO
     var fsPx = (areaH / totalRatio).coerceAtLeast(1f)
 
     // 宽度再收一次：字串太宽时只缩字号，绝不横向拉伸（样片说明 §三 第一条）
@@ -752,11 +674,11 @@ private fun rememberFitFontPx(
         // 默认的比例数字里 "1" 比 "2" 窄，"22:21" 的中间就会偏左/偏右
         // （实测偏了约 30px，左边 681px、右边 640px）。tnum 让每个数字占同样宽度，
         // 冒号永远落在框的正中 —— 样片里也是 tabular-nums。
-        fontFeatureSettings = FONT_FEATURE_TABULAR,
+        fontFeatureSettings = DayDialSpec.FONT_FEATURE_TABULAR,
         platformStyle = PlatformTextStyle(includeFontPadding = false)
     )
     val measured = measurer.measure(text = text, style = style, maxLines = 1, softWrap = false)
-    val maxW = areaW * WIDTH_FILL_RATIO
+    val maxW = areaW * DayDialSpec.WIDTH_FILL_RATIO
     if (measured.size.width > 0 && measured.size.width > maxW) {
         fsPx *= maxW / measured.size.width
     }
@@ -784,94 +706,10 @@ private const val DIGIT_WIDTH_RATIO: Float = 0.92f
 private const val DIGIT_HEIGHT_RATIO: Float = 1.42f
 
 /**
- * T6：数字上方的留白 = 0.02 × 数字字号。
+ * 等宽数字的 OpenType 特性名（tabular numerals）。
  *
- * 样片 .t6 是"整块垂直居中"（上下行距相同），但真机上看下来数字离日期太远、
- * 离刻度尺太近（使用者 2026-11-28 实测反馈）。这里把一段行距拆成两段：
- * 上面留很小一截贴住日期，下面留一大截托住刻度尺。
+ * T2 / T5 这两个不用 T6 口径的变体也用同一串；T6 与 rail 共用的一份在
+ * [DayDialSpec.FONT_FEATURE_TABULAR]，两处值保持一致（都是 "tnum"）。
  */
-private const val TOP_GAP_RATIO: Float = 0.02f
-
-/** T6：数字与刻度尺之间的行距 = 0.16 × 数字字号（比顶部留白大 8 倍）。 */
-private const val MID_GAP_RATIO: Float = 0.16f
-
-/** T6：刻度尺高 = 0.055 × 数字字号（样片 .t6 .scale height）。 */
-private const val RAIL_H_RATIO: Float = 0.055f
-
-/**
- * T6：刻度尺 + 标签整体**向下落**的量 = 0.16 × 数字字号。
- *
- * 模块框底边在 y=1199，屏幕高 1440，框以下还有 241px 没被用上；
- * 刻度一直贴着框底会显得"吊在半空"。这个量让它往屏幕底部再靠一些，
- * 用「字号的倍数」表达，换分辨率时按比例缩放。
- * **取值口径（使用者 2026-11-28）**：刻度尺要落在「数字下沿」与「屏幕底端」的正中间。
- *
- * 推导（基准设备，数字下沿 1003、屏幕底 1439）：
- * 目标中心 = (1003 + 1439) / 2 = **1221**。
- * 而刻度尺中心 = 框底(1199) − (尺高 + 标签高) + 标签高… 化简后 = 1117.8 + 下落量，
- * 所以下落量 = 1221 − 1117.8 ≈ **103px**，除字号 792 ≈ **0.13**。
- *
- * 走过的弯路（记下来免得再试）：0.38 会把刻度尺整个推出屏幕；
- * 0.20 时刻度尺中心约 1270，比目标低约 50px。
- */
-private const val RAIL_DROP_RATIO: Float = 0.13f
-
-/** T6：刻度标签行高 = 0.075 × 数字字号（样片 .t6 .ticks font-size）。 */
-private const val TICKS_RATIO: Float = 0.075f
-
-/** T6：刻度标签字号 = 0.075 × 数字字号。 */
-private const val TICK_LABEL_RATIO: Float = 0.075f
-
-/** T6：刻度总数（每格 30 分钟，48 格 = 24 小时）。 */
-private const val TICK_COUNT: Int = 48
-
-/** T6：指针帽宽 = 0.07 × 数字字号（样片 .t6 .mark::before width）。 */
-private const val POINTER_CAP_RATIO: Float = 0.07f
-
-/**
- * T6：数字行框高 = 字号 × 这个系数。
- *
- * 取 1.00（而不是更小的 0.88）：行框必须完整装下字形，否则超出的部分会被裁掉。
- * 真机实测行框 0.88 时字形下边缘会被切平，1.00 时墨迹高度从 584px 涨到 592px 才封顶，
- * 说明 0.88 确实切掉了底部一点点。0.723 是字形占行框的比例，1.0 留足上下呼吸位。
- */
-private const val LINE_H_RATIO: Float = 1.00f
-
-/**
- * 字形墨迹高占字号的比（实测 0.72）：用来把"字形块"在行框里垂直居中。
- * 只影响 baseline 落在第几行，不影响字号。
- */
-private const val INK_HEIGHT_RATIO: Float = 0.72f
-
-/**
- * 「数字墨迹居中」的实测微调量 = 0.018 × 字号（往下）。
- *
- * 上面那个 0.72 只是近似值，用它的一半反推中心会有半量级的误差。
- * 真机实测：不补时数字中心 705.5px、屏幕中心 720px（偏上 14.5px）；
- * 14.5 / 字号(约 792px) ≈ 0.018。校准一次即可，与分辨率无关
- * （因为它是"字号的倍数"，换屏后按比例缩放）。
- */
-private const val DIGIT_CENTER_FIX_RATIO: Float = 0.018f
-
-/** 等宽数字的 OpenType 特性名（tabular numerals）。 */
 private const val FONT_FEATURE_TABULAR: String = "tnum"
 
-/**
- * T6：数字的视觉上移量 = 0.13 × 字号。
- *
- * 这个数是**真机实测**反推的，三次实测的读数是：
- * - rise = 0     → 数字到日期 209px、到刻度尺 213px（重心正，但数字离日期太远）
- * - rise = 0.155 → 数字到日期 96px、到刻度尺 228px（离日期近了，但**重心明显偏高**）
- * - rise = 0.10  → 当前取值，目标是「上约 130px / 下约 194px」：
- *   仍然上小下大（使用者要的方向），但整块数字不会浮到画面上半部。
-
- *
- * 它只改 **baseline 落点**，不改行框高度，所以"整列精确填满框高"依然成立。
- */
-private const val DIGIT_RISE_RATIO: Float = 0.10f
-
-/** T6：数字可用宽占框宽的比例（样片 data-rw=".94"）。 */
-private const val WIDTH_FILL_RATIO: Float = 0.94f
-
-/** T6：刻度标签的五个锚点（样片 .ticks 里的五个 em）。 */
-private val TICK_LABELS: List<String> = listOf("00", "06", "12", "18", "24")

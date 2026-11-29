@@ -31,7 +31,8 @@ import kotlinx.serialization.Serializable
  */
 
 /**
- * 表盘模块的类型清单（任务 90JL2 定死的 6 个，不许在别处再写字符串字面量）。
+ * 表盘模块的类型清单（任务 90JL2 定死 6 个，任务 90JL6 增加 [RAIL] 共 7 个；
+ * 不许在别处再写字符串字面量）。
  *
  * [SerialName] 让 JSON 里存小写 id（`"kind":"time"`），与模块 id 保持一致，
  * 手工读配置时不会出现大小写两种写法。
@@ -39,9 +40,19 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ClockModuleKind {
 
-    /** 时间：两张翻页卡拼成的 HH:mm（现有 `FlipCard`）。 */
+    /** 时间：T6 只画 HH:mm 数字；T1/T2/T5 各自的排版也由它负责。 */
     @SerialName("time")
     TIME,
+
+    /**
+     * 刻度尺（任务 90JL6 从 time:T6 里拆出来的独立模块）。
+     *
+     * 一根 48 格横刻度 + 一个 accent 指针 + 00/06/12/18/24 五个标签。
+     * 参数与拆分前 T6 内部的刻度**完全一致**，所以升级后视觉位置不变；
+     * 拆开的意义是它可以单独拖动 / 缩放 / 显隐，编辑框也不再和数字绑在一起。
+     */
+    @SerialName("rail")
+    RAIL,
 
     /** 秒：顶端中点向左右对称延伸的细线（现有 `SecondsLine`）。 */
     @SerialName("seconds")
@@ -67,6 +78,7 @@ enum class ClockModuleKind {
     val id: String
         get() = when (this) {
             TIME -> "time"
+            RAIL -> "rail"
             SECONDS -> "seconds"
             DATE -> "date"
             STATUS -> "status"
@@ -231,7 +243,8 @@ const val CLOCK_PERF_PLACEHOLDER: String = "—"
  *
  * | 模块 | 变体 | x | y | w | h | 对应基准设备像素（2924×1440 可用区） |
  * |---|---|---|---|---|---|---|
- * | time | **T6 日刻度** | 0.1207 | 0.1681 | 0.7585 | 0.6646 | 左 491、上 242、2218×957（主视觉） |
+ * | time | **T6 日刻度** | 0.1207 | 0.1681 | 0.7585 | 0.6646 | 左 491、上 242、2218×957（主视觉；**只画数字**） |
+ * | rail | **R1 刻度尺** | 0.1207 | 0.8327 | 0.7585 | 0.06595 | 与 time 同宽、紧接其下；48 格刻度 + 指针 + 标签（90JL6 拆出） |
  * | seconds | **S1 顶线** | 0.0 | 0.0 | 1.0 | 0.0403 | 贴顶满宽；h 只是命中区，线本身 3dp |
  * | date | **D1 单行** | 0.0 | 0.0 | 1.0 | 0.125 | 贴顶满宽 |
  * | status | **C2 文字行** | 0.0 | 0.0 | **0.196** | 0.0625 | **左上角**；宽度为容纳电脑名而加宽 |
@@ -243,6 +256,16 @@ const val CLOCK_PERF_PLACEHOLDER: String = "—"
  * 2. `brand` 改为默认显示（原文案 MMMIKUUU + 版本号，低对比 50%）；
  * 3. 六个模块全部指定了变体（**T6 / S1 / D1 / C2 / P1 / B1**）；其中 `status` 的 C2 需要
  *    完整显示电脑名，按 §四.4 的实测把框宽从 0.0961 加宽到 **0.196**。
+ *
+ * **90JL6 增加 `rail`（刻度尺）**：原来 T6 把数字与刻度画在同一个框里，拖动 time 时刻度
+ * 被迫跟着走、编辑框也只能把两块一起框住。现在刻度成为独立模块：
+ * - 宽度 = time 的框宽（0.7585），左边 = time 的左边（0.1207）；
+ * - 高度 = 原 T6 刻度区域的精确高度 = `0.6646 × 0.13 ÷ 1.31 ≈ 0.06595`
+ *   （0.13 = 刻度尺 0.055 + 标签 0.075；1.31 = T6 整列总比例）；
+ * - 顶边 = time 的底边（0.1681 + 0.6646 = **0.8327**）——
+ *   因为原刻度"下落 0.13 × 字号"恰好等于刻度区域自身高度，所以这条顶边可以精确复现，
+ *   升级前后的视觉位置一致（单测 `railBoxMatchesTheOldT6RailRegion` 守住）；
+ * - z = **25**（在 time 30 之下、perf 20 之上，使用者 2026-11-29 拍板）。
  *
  * **已知重叠（不是 bug，是数据本身如此）**：`seconds`、`date`、`status` 三者都以 y = 0 起框，
  * 在归一化坐标里互相重叠；层级（z）决定谁在上：`status 50 > seconds 40 > date 35`。
@@ -262,6 +285,26 @@ val DEFAULT_CLOCK_MODULES: List<ClockModule> = listOf(
         scale = 1f,
         z = 30,
         style = "T6"
+    ),
+    // 刻度尺：**R1 日刻度**（90JL6 从 time:T6 拆出的独立模块）。
+    //
+    // 位置与尺寸是**独立值**，不跟随 time 的框：
+    // - x / w 与 time 相同（刻度原来就横贯数字所在的宽度）；
+    // - y = time 的底边 0.8327（原刻度"下落 0.13df"恰好等于刻度区域自身高度）；
+    // - h = 0.6646 × 0.13 ÷ 1.31 ≈ 0.06595（刻度尺 0.055df + 标签 0.075df）。
+    //
+    // 于是拆分前后的像素位置完全一致；而它现在是一个普通模块，可以单独拖动 / 缩放 / 隐藏。
+    ClockModule(
+        id = "rail",
+        kind = ClockModuleKind.RAIL,
+        visible = true,
+        x = 0.1207f,
+        y = 0.8327f,
+        w = 0.7585f,
+        h = 0.06595f,
+        scale = 1f,
+        z = 25,
+        style = "R1"
     ),
     // 秒线：**S1 顶线**；贴框顶、满宽（h 只是给编辑器留的命中区，线本身固定 3dp）
     ClockModule(
@@ -521,6 +564,29 @@ object ClockVariants {
         fallbackStyle = "T1"
     )
 
+    // ---- rail：只收 R1（任务 90JL6 从 T6 拆出的刻度尺，本期唯一变体）----
+
+    /**
+     * R1 日刻度尺：48 格横刻度 + accent 指针 + 00/06/12/18/24 五个标签。
+     *
+     * 参数从 T6 内部**原样照搬**（线宽 1px、48 格、刻度尺 0.055df、标签 0.075df、
+     * 指针帽 0.07df、下落量 0.13df），所以拆分后观感与改造前一致。
+     *
+     * 尺寸口径：默认布局 0.7585 × 0.06595，基准设备（2924×1440）约 2218×95px；
+     * 推荐最小高 0.06（≈86px）—— 低于它刻度与标签会明显挤在一起。
+     */
+    val RAIL_R1 = ClockVariant(
+        kind = ClockModuleKind.RAIL,
+        style = "R1",
+        name = "日刻度尺",
+        minW = 0.34f,
+        minH = 0.06f,
+        floorW = 0.22f,
+        floorH = 0.04f,
+        font = "自绘缩放：字号 = 框高 ÷ 0.13（沿用 T6 口径）；标签 Monospace 0.075 × 字号",
+        fallbackStyle = ""
+    )
+
     // ---- seconds：只收 S1（现状的顶线；其它 4 种未被选定）----
 
     /** S1 顶线：现状形态，贴框顶向两侧生长。 */
@@ -696,10 +762,12 @@ object ClockVariants {
     /**
      * 全部已登记的变体（顺序 = 文档顺序；每类的**第一个是默认变体**）。
      *
-     * 只收使用者选定的：time 4 种、seconds 1 种、date 2 种、status 3 种、perf 4 种、brand 2 种，共 16 个。
+     * 只收使用者选定的：time 4 种、rail 1 种（90JL6 新增）、seconds 1 种、date 2 种、
+     * status 3 种、perf 4 种、brand 2 种，共 17 个。
      */
     val all: List<ClockVariant> = listOf(
         TIME_T1, TIME_T2, TIME_T5, TIME_T6,
+        RAIL_R1,
         SECONDS_S1,
         DATE_D1, DATE_D2,
         STATUS_C1, STATUS_C2, STATUS_C5,

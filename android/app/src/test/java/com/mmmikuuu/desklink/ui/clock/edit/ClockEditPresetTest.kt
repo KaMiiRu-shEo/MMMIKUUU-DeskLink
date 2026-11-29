@@ -429,7 +429,7 @@ class ClockEditPresetTest {
     @Test
     fun editingTargetsDefaultStillOnlyVisible() {
         val targets = ClockEditLogic.editTargets(DEFAULT_CLOCK_LAYOUT, editing = true)
-        assertEquals("默认仍是 5 个可见模块", 5, targets.size)
+        assertEquals("默认仍是 6 个可见模块（90JL6 新增 rail）", 6, targets.size)
         assertFalse("perf 不在里面", targets.any { it.id == "perf" })
         assertTrue("全都不带隐藏标记", targets.none { it.hidden })
     }
