@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -71,6 +73,7 @@ import kotlin.math.roundToInt
  * @param editing 是否在编辑态；**false 时本函数不产生任何内容**
  * @param areaWidthPx 可用区域宽（px，与 [ClockLayoutMath] 同一参照系）
  * @param areaHeightPx 可用区域高（px）
+ * @param onDragStart 单指按下、**第一帧位移之前**（90JL6）：上层据此记下原位置画虚影
  * @param onDrag 单指拖动中：给的是**归一化位移**（已除以可用区域宽高）
  * @param onDragEnd 单指松手：上层据此吸附 + 钳制
  * @param onScale 双指捏合：给的是**相对倍数**（1.02 = 放大 2%），只看 zoom、不看位移
@@ -84,6 +87,9 @@ import kotlin.math.roundToInt
  *   （换算与钳制都在 ClockEditLogic.resizedByHandle 里，可单测）。
  *   注意这不是"倍数"——倍数那是 [onScale] 的口径，两者不要混。
  * @param onResizeEnd 松手：**只做收尾，不吸附**（把手缩放不引入吸附，任务卡原话）
+ * @param dragOrigins 90JL6：正在被拖动的模块在**按下那一刻**的矩形（id → 像素框，已按可用区域换算好）。
+ *   有值时在那个位置画一个虚线虚影，用来对照"原来在哪、现在挪到哪"。
+ *   **空 Map = 没在拖**，所以查看态与静止编辑态都不会多画任何东西。
  */
 @Composable
 internal fun ClockEditOverlay(
@@ -91,6 +97,7 @@ internal fun ClockEditOverlay(
     editing: Boolean,
     areaWidthPx: Float,
     areaHeightPx: Float,
+    onDragStart: (id: String) -> Unit = {},
     onDrag: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit,
     onDragEnd: (id: String) -> Unit,
     onScale: (id: String, factor: Float) -> Unit,
@@ -99,6 +106,7 @@ internal fun ClockEditOverlay(
     onResizeStart: (id: String) -> Unit,
     onResize: (id: String, dx: Float, dy: Float) -> Unit,
     onResizeEnd: (id: String) -> Unit,
+    dragOrigins: Map<String, Rect> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     // 唯一的开关：查看态在这里就结束，后面一行代码都不执行。
@@ -134,6 +142,17 @@ internal fun ClockEditOverlay(
     )
 
     Box(modifier = modifier.fillMaxSize()) {
+        // ⓪ 吸附网格（2026-11-29 新增）：把「松手后会落到哪」画出来。
+        //    为什么必须画：吸附从 1/8 改成 1/32 后，一横格只有 91px、一竖格 45px，
+        //    肉眼数不出来 —— 不画网格的话用户根本不知道自己为什么停在那个位置。
+        //    画在最底层（其它东西都压在它上面），且只是细线，不影响判读模块。
+        //    位置全部来自 ClockEditLogic.gridColumns / gridRows，与吸附共用同一个 GRID_STEPS。
+        EditGridLines(
+            areaWidthPx = areaWidthPx,
+            areaHeightPx = areaHeightPx,
+            color = t.line.copy(alpha = GRID_ALPHA)
+        )
+
         targets.forEach { target ->
             // 隐藏的模块只留一个显隐小方块：不画框、不挂手势。
             // 否则用户会拖到一块看不见的内容（90JL4 明确不做「隐藏模块参与编辑」）。
@@ -196,6 +215,10 @@ internal fun ClockEditOverlay(
                             shouldIgnoreAt = { local ->
                                 ClockEditLogic.handleAt(target, toArea(local))
                             },
+                            // 按下就通知上层：记下"原来在哪"（拖动虚影用）。
+                            // 双指捏合也会走到这里，但那种情况下不会产生 `pan`，
+                            // 松手走的是 onScaleEnd 分支，虚影也就不会留在屏幕上。
+                            onStart = { onDragStart(target.id) },
                             onGesture = { pan, zoom ->
                                 // 双指：zoom 才是我们要的；单指时 zoom 恒为 1f。
                                 // **只动 scale**（→ ClockEditSession.scaleBy），不改 w / h。
@@ -213,7 +236,7 @@ internal fun ClockEditOverlay(
                             onEnd = { zoomed ->
                                 // 手势结束（松手 / 被打断）都要收尾，两条路互不干扰：
                                 // 缩放过 → 只钳 scale（不吸附坐标，缩一下不该跳一格）；
-                                // 纯拖动过 → 吸附 1/8 网格 + 钳制出界。
+                                // 纯拖动过 → 吸附到网格 + 钳制出界。
                                 if (zoomed) onScaleEnd(target.id) else onDragEnd(target.id)
                             }
                         )
@@ -261,6 +284,42 @@ internal fun ClockEditOverlay(
             }
         }
 
+        // ④-2 拖动虚影（2026-11-29 新增）：正在拖的模块，在**按下那一刻的位置**留一个虚线框。
+        //     为什么需要它：1/32 网格下模块动得很细，没有参照就分不清"我挪了多少"。
+        //     虚影只是视觉层 —— 不挂任何 pointerInput，不吃事件、不影响命中分流。
+        //     dragOrigins 为空（没在拖）时这一段一个 Box 都不会创建。
+        dragOrigins.forEach { (id, origin) ->
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(origin.left.roundToInt(), origin.top.roundToInt()) }
+                    .size(
+                        width = with(density) { origin.width.coerceAtLeast(1f).toDp() },
+                        height = with(density) { origin.height.coerceAtLeast(1f).toDp() }
+                    )
+                    // 虚线框：用 drawBehind 画短线段，不额外起一个 Composable
+                    .drawBehind {
+                        val dash = EDIT_GHOST_DASH_PX
+                        val stroke = EDIT_BORDER_DP.toPx()
+                        val c = t.lineStrong.copy(alpha = EDIT_GHOST_ALPHA)
+                        // 四条边各画一串短线段（横向边短线段沿 x、纵向边沿 y）
+                        var x = 0f
+                        while (x < size.width) {
+                            val end = (x + dash).coerceAtMost(size.width)
+                            drawLine(c, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(end, 0f), stroke)
+                            drawLine(c, androidx.compose.ui.geometry.Offset(x, size.height), androidx.compose.ui.geometry.Offset(end, size.height), stroke)
+                            x += dash * 2f
+                        }
+                        var y = 0f
+                        while (y < size.height) {
+                            val end = (y + dash).coerceAtMost(size.height)
+                            drawLine(c, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(0f, end), stroke)
+                            drawLine(c, androidx.compose.ui.geometry.Offset(size.width, y), androidx.compose.ui.geometry.Offset(size.width, end), stroke)
+                            y += dash * 2f
+                        }
+                    }
+            )
+        }
+
         // ⑤ 显隐小方块：**每个模块都有**（含隐藏的），画在框与热区之上，最后绘制所以在最上层。
         //    可见 = 实心（accent 填充）；隐藏 = 空心（只有描边）。
         toggles.forEach { toggle ->
@@ -297,6 +356,7 @@ internal fun ClockEditOverlay(
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTransformWithEnd(
     shouldIgnoreAt: (local: Offset) -> Boolean = { false },
+    onStart: () -> Unit = {},
     onGesture: (pan: Offset, zoom: Float) -> Unit,
     onEnd: (zoomed: Boolean) -> Unit
 ) {
@@ -305,6 +365,10 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTr
         // 90JL5：按在把手上就让位（90JL4A 的拖动 / 双指行为一点没动 —— 默认参数恒为 false）。
         // 这里**不消费**事件：让上面的把手层照常接管，本层这一轮什么都不做。
         if (shouldIgnoreAt(down.position)) return@awaitEachGesture
+        // 90JL6：按下就回调一次"开始了"，上层据此记下原位置（虚影）与起手状态。
+        // 放在这里而不是第一帧位移里：只要手指按下去、上层就能拿到"原来在哪"，
+        // 哪怕用户只是按住不动，也不影响后续任何一帧的判断。
+        onStart()
         var zoomed = false
         var pressed: Boolean
         do {
@@ -375,6 +439,42 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectHa
     }
 }
 
+/**
+ * 吸附网格：把「松手会落到哪」画成细线（2026-11-29 新增）。
+ *
+ * 三条口径：
+ * 1. **位置只从 ClockEditLogic 取**（`gridColumns` / `gridRows`），不在这里重算步长 ——
+ *    否则一旦改了 GRID_STEPS，画出来的网格和实际吸附位置就会对不上；
+ * 2. 只画**内部**格线，不画 0 / 1 两条边框（那两条由模块框和屏幕边体现）；
+ * 3. 用 `drawBehind` 一次画完，不起 31 + 31 个 Composable（那样每帧要重新组合几十个节点）。
+ */
+@Composable
+private fun EditGridLines(
+    areaWidthPx: Float,
+    areaHeightPx: Float,
+    color: Color
+) {
+    // 网格线数量固定（由 GRID_STEPS 决定），与尺寸无关，所以 remember 一次即可
+    val cols = remember { ClockEditLogic.gridColumns() }
+    val rows = remember { ClockEditLogic.gridRows() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                val stroke = EDIT_BORDER_DP.toPx()
+                cols.forEach { fx ->
+                    val x = fx * areaWidthPx
+                    drawLine(color, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, areaHeightPx), stroke)
+                }
+                rows.forEach { fy ->
+                    val y = fy * areaHeightPx
+                    drawLine(color, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(areaWidthPx, y), stroke)
+                }
+            }
+    )
+}
+
 /** 编辑态边框粗细：1dp（任务卡明确要求「每个模块显示 1dp 细边框」）。 */
 private val EDIT_BORDER_DP = 1.dp
 
@@ -389,6 +489,25 @@ private val EDIT_TOGGLE_DP = 16.dp
 
 /** 显隐方块相对模块框右上角向外的让位：4dp（不压住模块内容）。 */
 private val EDIT_TOGGLE_OUT_DP = 4.dp
+
+/**
+ * 网格线的不透明度：28%。
+ *
+ * 取值理由：要能看清（太淡等于没画），又不能盖过模块内容（太浓整屏都是格子）。
+ * 用的颜色是 `line`（比 `lineStrong` 更弱的一档），乘 28% 之后在深底上是一层很轻的刻度。
+ */
+private const val GRID_ALPHA = 0.28f
+
+/**
+ * 拖动虚影的不透明度：45%。
+ *
+ * 比网格线（28%）明显，因为它是"我刚才在哪"的唯一线索；
+ * 又不像实线框（模块框 100%）那样抢注意力，一眼能分出哪个是当前的、哪个是原位的。
+ */
+private const val EDIT_GHOST_ALPHA = 0.45f
+
+/** 虚影虚线的每段长度（px）：约 8dp 一短划。 */
+private const val EDIT_GHOST_DASH_PX = 28f
 
 /**
  * 编辑态遮罩透明度：8%。

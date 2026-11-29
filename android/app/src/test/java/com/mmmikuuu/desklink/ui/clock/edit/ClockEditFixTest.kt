@@ -165,4 +165,78 @@ class ClockEditFixTest {
         assertEquals("visible 不许变", start.visible, after.visible);
         assertEquals("kind 不许变", start.kind, after.kind);
     }
+    /* ============================================================
+     * 2026-11-29 第二轮反馈：缩放不许变形 / 网格 / 虚影
+     * ============================================================ */
+
+    /**
+     * **缩放不变形**：无论拖多远，w / h / scale 的倍率必须完全一致。
+     *
+     * 这是本轮真机反馈「时钟部件的缩放有问题」的根因回归：
+     * 上一版先算系数、再分别对 w 和 h 做 coerceIn，
+     * 模块离右边近、离下边远时宽被截住而高继续长 → 宽高比例变了 → 模块被拉变形。
+     */
+    @Test
+    fun resizeNeverDeformsTheBoxAtAnyDragDistance() {
+        // 故意选一个"离右边近、离下边远"的模块：这正是上一版会变形的形状
+        val start = module(x = 0.75f, y = 0.2f, w = 0.2f, h = 0.5f, scale = 1f)
+
+        val distances = listOf(50f, 200f, 600f, 1200f, 3000f, -50f, -200f, -400f)
+        distances.forEach { d ->
+            val after = ClockEditLogic.resizedByHandle(start, d, d, areaW, areaH)
+            val kw = after.w / start.w
+            val kh = after.h / start.h
+            val ks = after.scale / start.scale
+            assertEquals("位移 $d 时宽高必须等比（变形就是 bug）", kw, kh, 0.0001f)
+            assertEquals("位移 $d 时字号必须与框同比例", kw, ks, 0.0001f)
+        }
+    }
+
+    /** 顶到屏幕边界时也**不许**只截一边：要么一起停，要么一起缩。 */
+    @Test
+    fun resizeStopsTogetherWhenHittingTheScreenEdge() {
+        val start = module(x = 0.7f, y = 0.7f, w = 0.3f, h = 0.3f, scale = 1f)
+        val after = ClockEditLogic.resizedByHandle(start, areaW * 2f, areaH * 2f, areaW, areaH)
+
+        assertEquals("右边不许出屏", 1f, after.x + after.w, 0.0001f)
+        assertEquals("下边不许出屏", 1f, after.y + after.h, 0.0001f)
+        assertEquals("宽高仍等比", after.w / start.w, after.h / start.h, 0.0001f)
+    }
+
+    /** 网格线位置：只在 (0, 1) 内部，数量 = 格数 - 1，且与吸附步长严格对齐。 */
+    @Test
+    fun gridLinesAreInsideAndAlignedWithSnap() {
+        val cols = ClockEditLogic.gridColumns()
+        val rows = ClockEditLogic.gridRows()
+
+        assertEquals("竖线数量 = 格数 - 1", ClockEditLogic.GRID_STEPS - 1, cols.size)
+        assertEquals("横线数量 = 格数 - 1", ClockEditLogic.GRID_STEPS - 1, rows.size)
+
+        cols.forEachIndexed { i, x ->
+            assertTrue("网格线必须在屏幕内", x > 0f && x < 1f)
+            assertEquals("第 $i 条线必须正好是格子边界", (i + 1) * ClockEditLogic.GRID, x, 0.000001f)
+            // 画出来的线必须就是吸附会落到的位置
+            assertEquals("线位置必须是吸附格点", x, ClockEditLogic.snapToGrid(x), 0.000001f)
+        }
+    }
+
+    /** 网格与吸附共用一个步长：改 GRID_STEPS 时两边自动同步（防止"画 1/8 吸 1/32"）。 */
+    @Test
+    fun gridAndSnapShareTheSameStep() {
+        assertEquals(ClockEditLogic.GRID, 1f / ClockEditLogic.GRID_STEPS, 0f)
+        // 第一条线在 1 格处、第二条在 2 格处 —— 相邻两条线的间距才是"一格"
+        val first = ClockEditLogic.gridColumns()[0]
+        val second = ClockEditLogic.gridColumns()[1]
+        assertEquals("第一条线在 1 格处", ClockEditLogic.GRID, first, 0.000001f)
+        assertEquals("相邻两条线间距 = 一格", ClockEditLogic.GRID, second - first, 0.000001f)
+    }
+
+    /** 网格比以前细：同一屏内的格数从 8 变成 32（可微调的前提）。 */
+    @Test
+    fun gridIsFinerThanTheOldOneEighth() {
+        assertTrue("格数必须比原来的 8 多", ClockEditLogic.GRID_STEPS > 8)
+        assertTrue("一格必须比 0.125 细", ClockEditLogic.GRID < 0.125f)
+        // 基准设备上竖向一格 45px，小于一个手指肚（约 100px）—— 这才叫能微调
+        assertTrue("竖向一格必须小于 60px", areaH * ClockEditLogic.GRID < 60f)
+    }
 }

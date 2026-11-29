@@ -57,12 +57,13 @@ class ClockEditLogicTest {
     @Test
     fun gridPointsStayExactlyOnGrid() {
         assertEquals("0 是格点", 0f, ClockEditLogic.snapToGrid(0f), 0f)
-        assertEquals("1/8", 0.125f, ClockEditLogic.snapToGrid(0.125f), 0f)
-        assertEquals("4/8 = 0.5", 0.5f, ClockEditLogic.snapToGrid(0.5f), 0f)
+        // 1/8 = 4/32，在 1/32 网格上仍然是格点
+        assertEquals("0.125 仍是格点（= 4/32）", 0.125f, ClockEditLogic.snapToGrid(0.125f), 0f)
+        assertEquals("0.5 仍是格点（= 16/32）", 0.5f, ClockEditLogic.snapToGrid(0.5f), 0f)
         assertEquals("1.0 是最后一格", 1f, ClockEditLogic.snapToGrid(1f), 0f)
     }
 
-    /** 任意值都必须落到最近的 1/8 格：误差不许超过半格（0.0625）。 */
+    /** 任意值都必须落到最近的 1/32 格：误差不许超过半格。 */
     @Test
     fun anyValueSnapsToNearestEighthWithinHalfCell() {
         val samples = listOf(0.01f, 0.07f, 0.13f, 0.2499f, 0.3f, 0.4321f, 0.71f, 0.999f)
@@ -81,18 +82,31 @@ class ClockEditLogicTest {
         }
     }
 
-    /** 正好两格中间时**向上取整**（0.0625 → 0.125、0.1875 → 0.25）——这条被单测锁死，防止改实现。 */
+    /**
+     * 正好两格中间时**向上取整** —— 这条被单测锁死，防止改实现。
+     *
+     * 网格从 1/8 改成 1/32 之后，半格是 0.015625：
+     * 0.015625 → 0.03125、0.046875 → 0.0625。
+     */
     @Test
     fun exactHalfCellRoundsUp() {
-        assertEquals(0.125f, ClockEditLogic.snapToGrid(0.0625f), 0.0001f)
-        assertEquals(0.25f, ClockEditLogic.snapToGrid(0.1875f), 0.0001f)
+        assertEquals(0.03125f, ClockEditLogic.snapToGrid(0.015625f), 0.0001f)
+        assertEquals(0.0625f, ClockEditLogic.snapToGrid(0.046875f), 0.0001f)
     }
 
-    /** 1/8 的真实宽度：0.125（写成常量是为了别处不再出现魔法数 8）。 */
+    /**
+     * 网格步长的真实值：1/32 = 0.03125（写成常量是为了别处不再出现魔法数）。
+     *
+     * 2026-11-29 从 1/8 改细：使用者反馈「吸附格子太大，没法微调」。
+     * 基准设备上一横格 91px / 一竖格 45px，手指肚级别，够细了。
+     */
     @Test
-    fun gridStepIsOneEighth() {
-        assertEquals(8, ClockEditLogic.GRID_STEPS)
-        assertEquals(0.125f, ClockEditLogic.GRID, 0f)
+    fun gridStepIsOneThirtySecond() {
+        assertEquals(32, ClockEditLogic.GRID_STEPS)
+        assertEquals(0.03125f, ClockEditLogic.GRID, 0f)
+        // 基准设备上的实际步长：91px 横 / 45px 竖 —— 都比一个手指肚小
+        assertEquals("横向一格的像素数", 2924f / 32f, 91.375f, 0.01f)
+        assertEquals("纵向一格的像素数", 1440f / 32f, 45f, 0.01f)
     }
 
     /* ============================================================

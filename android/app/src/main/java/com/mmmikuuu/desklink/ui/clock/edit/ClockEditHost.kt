@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -98,6 +99,13 @@ internal fun ClockEditHost(
     // 用计数器会让计时协程一秒重启六十次（能跑，但纯属浪费）。时间戳只写状态、
     // 不重启协程；下面那个 while 循环每次醒来重新读一次它，自然就是「交互 → 重新数 30 秒」。
     var lastInteractionAt by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+
+    // 90JL6：拖动时"原位置"的虚影（id → 按下那一刻的像素矩形）。
+    //
+    // 为什么要在编辑层之上再放一份矩形：模块自己每帧都在动，没有另一个参照物就
+    // 分不清"我把它挪了多远"（1/32 网格下一横格只有 91px，很容易挪过头而不自知）。
+    // Map 为空 = 没在拖，所以静止编辑态与查看态都不会多画任何东西。
+    var dragOrigins by remember { mutableStateOf<Map<String, Rect>>(emptyMap()) }
 
     // 90JL5：拖右下角把手时，按下那一刻的**模块快照**（框 + 字号都在里面）。
     //
@@ -192,15 +200,28 @@ internal fun ClockEditHost(
                 editing = true,
                 areaWidthPx = areaW,
                 areaHeightPx = areaH,
+                onDragStart = { id ->
+                    // 第一帧位移之前记下"原来在哪"，用作拖动虚影。
+                    // 只记一次：之后每帧都拿它当参照，而不是跟着模块一起漂。
+                    touch()
+                    val m = session?.draft?.modules?.firstOrNull { it.id == id }
+                    dragOrigins = if (m != null) {
+                        mapOf(id to ClockEditLogic.pixelRectOf(m, areaW, areaH))
+                    } else {
+                        emptyMap()
+                    }
+                },
                 onDrag = { id, dx, dy ->
                     // 拖动中：实时改草稿（不吸附、不钳制，跟手优先）
                     touch()
                     session = session?.moveBy(id, dx, dy)
                 },
                 onDragEnd = { id ->
-                    // 松手：吸附 1/8 网格 + 钳制到 [0, 1-w] / [0, 1-h]
+                    // 松手：吸附到网格 + 钳制到 [0, 1-w] / [0, 1-h]
                     touch()
                     session = session?.settle(id)
+                    // 松手后就不需要虚影了：那时模块已经落在最终位置
+                    dragOrigins = emptyMap()
                 },
                 onScale = { id, factor ->
                     // 双指：**只乘字号系数**，w / h 不动（硬性要求 2）
@@ -245,7 +266,8 @@ internal fun ClockEditHost(
                     touch()
                     handleStartModule = null
                     session = session?.settleScale(id)
-                }
+                },
+                dragOrigins = dragOrigins
             )
 
             // 提示条最后画，保证它在最上面、不被模块边框压住

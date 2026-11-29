@@ -69,10 +69,19 @@ internal object ClockEditLogic {
     fun remainingAutoExitMs(startElapsedMs: Long, nowElapsedMs: Long): Long =
         (AUTO_EXIT_MS - (nowElapsedMs - startElapsedMs)).coerceIn(0L, AUTO_EXIT_MS)
 
-    /** 网格格数：1/8 屏。使用者定的是「1/8 网格」，不是 8 格像素。 */
-    const val GRID_STEPS: Int = 8
+    /**
+     * 网格格数：**1/32 屏**（2026-11-29 使用者反馈「吸附格子太大，没法微调」后从 1/8 改细）。
+     *
+     * 换算成基准设备（可用区 2924 × 1440）就是**一横格 91px / 一竖格 45px**：
+     * 上一版 1/8 是 366px × 180px，手指稍微一偏就跳过两格，根本没法微调。
+     *
+     * 为什么不再更细：再细（1/64）会让"吸附"几乎等于没吸附，松手后的对齐感消失；
+     * 45px 的竖向步长已经小于一个手指肚，够用了。**要改就改这一个常量**（网格绘制、
+     * 吸附、单测都从它派生）。
+     */
+    const val GRID_STEPS: Int = 32
 
-    /** 一格（归一化宽度）：0.125。 */
+    /** 一格（归一化宽度）：0.03125。 */
     const val GRID: Float = 1f / GRID_STEPS.toFloat()
 
     /**
@@ -236,6 +245,28 @@ internal object ClockEditLogic {
      */
     const val EDGE_EPSILON: Float = 0.005f
 
+    /* ============================================================
+     * 2026-11-29 新增：编辑态网格（吸附格的可见化）
+     * ============================================================ */
+
+    /**
+     * 吸附网格的竖线位置（归一化 x，**不含 0 和 1 两条边**）。
+     *
+     * 为什么要把它做成纯函数：网格是"用户能不能微调"的唯一视觉依据 ——
+     * 吸附格子从 1/8 改成 1/32 之后，肉眼根本数不清，必须画出来才算数。
+     * 位置全从 [GRID_STEPS] 派生，改格数时绘制与吸附自动同步，不会出现
+     * "画的是 1/8、吸的是 1/32"这种对不上的情况。
+     */
+    fun gridColumns(): List<Float> = (1 until GRID_STEPS).map { it * GRID }
+
+    /**
+     * 吸附网格的横线位置（归一化 y，**不含 0 和 1 两条边**）。
+     *
+     * 单独的横线列表（而不是复用竖线）：以后若要改成"横竖不同密度"只改这里一处；
+     * 现在两者同一个 [GRID_STEPS]，语义上仍然是独立的两个轴。
+     */
+    fun gridRows(): List<Float> = (1 until GRID_STEPS).map { it * GRID }
+
     /**
      * 算出一个模块**右下角拖拽把手**的热区矩形（任务卡第 1 条要求的纯函数）。
      *
@@ -371,40 +402,53 @@ internal object ClockEditLogic {
         val dw = dx / areaWidth
         val dh = dy / areaHeight
 
-        // ② 等比系数：横向与纵向各算一个，取**较小**的那个
-        //    （取大的那个，另一边就会顶出屏幕）。w0 / h0 为 0 时该方向不参与，避免除零。
-        val kx = if (module.w > 0f) (module.w + dw) / module.w else Float.POSITIVE_INFINITY
-        val ky = if (module.h > 0f) (module.h + dh) / module.h else Float.POSITIVE_INFINITY
-        var k = minOf(kx, ky)
-        if (!k.isFinite()) k = 1f
+        // ② 目标尺寸 = 按下时的尺寸 + 位移，**两个方向各自先算出来**
+        val wantW = module.w + dw
+        val wantH = module.h + dh
 
-        // ③ 下限一：框不许小于协议下限（按当前框能被缩到多小换算成系数）
+        // ③ 等比系数：横向与纵向各算一个，取**较小**的那个。
+        //    （取大的那个，另一边就会超出我们想要的尺寸）。w0 / h0 为 0 时该方向不参与，避免除零。
+        val kx = if (module.w > 0f) wantW / module.w else Float.POSITIVE_INFINITY
+        val ky = if (module.h > 0f) wantH / module.h else Float.POSITIVE_INFINITY
+        var k = minOf(kx, ky)
+        if (!k.isFinite() || k <= 0f) k = 1f
+
+        // ④ 上限一：框的右边 / 下边不许越出可用区域。
+        //    x / y 不动、只长 w / h，所以最大可用尺寸就是 (1 - x) / (1 - y)。
+        //
+        //    **2026-11-29 修的一个变形 bug**：上一版是先算出 k、再分别对 w 和 h 做 coerceIn，
+        //    于是当只有一边顶到屏幕（例如模块离右边近、离下边远）时，
+        //    宽被截住、高继续长 —— 宽高比例不一致，模块被拉变形。
+        //    现在把"能用多大"也算进系数上限里，保证 w / h 永远同一个比例。
+        val maxW = (1f - module.x).coerceAtLeast(ClockModule.MIN_SIZE)
+        val maxH = (1f - module.y).coerceAtLeast(ClockModule.MIN_SIZE)
+        val kMaxByScreen = minOf(
+            if (module.w > 0f) maxW / module.w else Float.POSITIVE_INFINITY,
+            if (module.h > 0f) maxH / module.h else Float.POSITIVE_INFINITY
+        )
+
+        // ⑤ 下限一：框不许小于协议下限（按当前框能被缩到多小换算成系数）
         val minKByBox = maxOf(
             if (module.w > 0f) ClockModule.MIN_SIZE / module.w else 0f,
             if (module.h > 0f) ClockModule.MIN_SIZE / module.h else 0f
         )
 
-        // ④ 下限二 / 上限：scale 与框同比例，所以把 scale 的 0.5–3.0 也换算成系数范围
+        // ⑥ 下限二 / 上限二：scale 与框同比例，所以把 scale 的 0.5–3.0 也换算成系数范围
         val scaleMinK = if (module.scale > 0f) ClockModule.SCALE_MIN / module.scale else 1f
         val scaleMaxK = if (module.scale > 0f) ClockModule.SCALE_MAX / module.scale else 1f
 
-        // ⑤ 取交集。下限取两者较大值（两个下限都必须满足），上限取 scale 的上限；
-        //    若两者矛盾（不可能满足），以"不变形 + 不越界"为准，直接钉在可用下限上。
+        // ⑦ 取五者的交集：系数必须同时满足「够大不越界」「够大不超字号上限」「够小不小于下限」。
         val lower = maxOf(minKByBox, scaleMinK)
-        val upper = maxOf(scaleMaxK, lower)
+        val upper = maxOf(minOf(scaleMaxK, kMaxByScreen), lower)
         k = k.coerceIn(lower, upper)
 
-        // ⑥ 右 / 下边不许越出可用区域：x / y 不动，只把 w / h 压回 1 - x / 1 - y
-        //    （模块原本贴着右边时放大就会顶出去，这一道是硬保险）
-        val maxW = (1f - module.x).coerceAtLeast(ClockModule.MIN_SIZE)
-        val maxH = (1f - module.y).coerceAtLeast(ClockModule.MIN_SIZE)
-        val newW = (module.w * k).coerceIn(ClockModule.MIN_SIZE, maxW)
-        val newH = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH)
-
-        // ⑦ 字号跟着框走，但仍然钳在 0.5–3.0
-        val newScale = (module.scale * k).coerceIn(ClockModule.SCALE_MIN, ClockModule.SCALE_MAX)
-
-        return module.copy(w = newW, h = newH, scale = newScale)
+        // ⑧ 一个 k 同时乘宽高与字号 —— **这就是"等比"的保证**：
+        //    三个值用同一个系数，比例天然一致，不需要事后各自再钳一次。
+        return module.copy(
+            w = (module.w * k).coerceIn(ClockModule.MIN_SIZE, maxW),
+            h = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH),
+            scale = (module.scale * k).coerceIn(ClockModule.SCALE_MIN, ClockModule.SCALE_MAX)
+        )
     }
 
     /**
