@@ -6,8 +6,10 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.Box
@@ -24,12 +26,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -107,6 +113,8 @@ internal fun ClockEditOverlay(
     onResize: (id: String, dx: Float, dy: Float) -> Unit,
     onResizeEnd: (id: String) -> Unit,
     dragOrigins: Map<String, Rect> = emptyMap(),
+    /** 正在拖把手缩放的模块 id（null = 没在缩放）。只用于画十字准星。 */
+    resizingId: String? = null,
     modifier: Modifier = Modifier
 ) {
     // 唯一的开关：查看态在这里就结束，后面一行代码都不执行。
@@ -147,10 +155,21 @@ internal fun ClockEditOverlay(
         //    肉眼数不出来 —— 不画网格的话用户根本不知道自己为什么停在那个位置。
         //    画在最底层（其它东西都压在它上面），且只是细线，不影响判读模块。
         //    位置全部来自 ClockEditLogic.gridColumns / gridRows，与吸附共用同一个 GRID_STEPS。
+        // 正在拖 / 缩的那个模块，用它当前对齐的格线位置画十字准星；静止时为 null。
+        // 「对齐的格线」= 它的左上角（x / y）落在哪一条格线上 —— 那正是松手会吸附到的位置。
+        val guideModule = (dragOrigins.keys.firstOrNull() ?: resizingId)
+            ?.let { id -> targets.firstOrNull { it.id == id }?.module }
+        val guideX = guideModule?.let { ClockEditLogic.nearestGridLine(it.x) }
+        val guideY = guideModule?.let { ClockEditLogic.nearestGridLine(it.y) }
+
         EditGridLines(
             areaWidthPx = areaWidthPx,
             areaHeightPx = areaHeightPx,
-            color = t.line.copy(alpha = GRID_ALPHA)
+            // 主刻度用 accent：与背景那种极暗的 line 网格一眼分得开
+            tickColor = t.accent.copy(alpha = GRID_TICK_ALPHA),
+            guideColor = t.accent.copy(alpha = GRID_GUIDE_ALPHA),
+            guideX = guideX,
+            guideY = guideY
         )
 
         targets.forEach { target ->
@@ -440,21 +459,34 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectHa
 }
 
 /**
- * 吸附网格：把「松手会落到哪」画成细线（2026-11-29 新增）。
+ * 吸附网格：把「松手会落到哪」画成可见的刻度（2026-11-29 新增，同日重做）。
  *
- * 三条口径：
- * 1. **位置只从 ClockEditLogic 取**（`gridColumns` / `gridRows`），不在这里重算步长 ——
- *    否则一旦改了 GRID_STEPS，画出来的网格和实际吸附位置就会对不上；
- * 2. 只画**内部**格线，不画 0 / 1 两条边框（那两条由模块框和屏幕边体现）；
- * 3. 用 `drawBehind` 一次画完，不起 31 + 31 个 Composable（那样每帧要重新组合几十个节点）。
+ * **为什么不画成满屏格线**（使用者反馈「格子与背景格子重合不好分辨」）：
+ * 表盘本来就有底纹（`ClockBackdrop`：32dp 一格的暗网格），再加一层 91×45px 的吸附格线，
+ * 两套互不整除的网格叠在一起，屏幕上就是一片密密麻麻的乱纹 —— 既看不清哪条是吸附线，
+ * 也分不清哪些是背景装饰。上一版就是这么画失败的。
+ *
+ * **现在改成「边尺 + 十字准星」**：
+ * 1. 只在可用区域的**四条边**上画短刻度条（像尺子），不在画面上铺满线条；
+ * 2. 每条刻度用**实心短条**（而不是 1px 细线），长度 8dp、颜色用 `accent`，
+ *    与背景那种极暗的 `line` 网格一眼就能分开；
+ * 3. 拖动 / 缩放某个模块时，额外画两条**贯穿的虚线**标出它当前对齐的格线位置；
+ * 4. 静止时不画十字准星，只留边尺 —— 画面始终干净。
+ *
+ * 位置全部来自 `ClockEditLogic.gridColumns()` / `gridRows()`，与吸附共用同一个 GRID_STEPS。
+ *
+ * @param guideX / guideY 需要画贯穿虚线的归一化坐标（null = 不画）。
+ *   由调用方在拖动时传入「最近的那条格线」，于是用户能直接看到"我现在对齐到哪一格"。
  */
 @Composable
 private fun EditGridLines(
     areaWidthPx: Float,
     areaHeightPx: Float,
-    color: Color
+    tickColor: Color,
+    guideColor: Color,
+    guideX: Float? = null,
+    guideY: Float? = null
 ) {
-    // 网格线数量固定（由 GRID_STEPS 决定），与尺寸无关，所以 remember 一次即可
     val cols = remember { ClockEditLogic.gridColumns() }
     val rows = remember { ClockEditLogic.gridRows() }
 
@@ -462,14 +494,44 @@ private fun EditGridLines(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
-                val stroke = EDIT_BORDER_DP.toPx()
-                cols.forEach { fx ->
+                val barLong = 8.dp.toPx()      // 主刻度
+                val barShort = 4.dp.toPx()     // 次刻度（每 4 格一条长的）
+                val barThick = 2.dp.toPx()
+
+                // ① 上 / 下两条边尺：横向每一格一条竖着的短条
+                cols.forEachIndexed { i, fx ->
                     val x = fx * areaWidthPx
-                    drawLine(color, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, areaHeightPx), stroke)
+                    // 每 4 格（即 1/8 屏）加长一档，便于数格
+                    val len = if ((i + 1) % 4 == 0) barLong else barShort
+                    drawRect(tickColor, topLeft = Offset(x - barThick / 2f, 0f), size = Size(barThick, len))
+                    drawRect(tickColor, topLeft = Offset(x - barThick / 2f, areaHeightPx - len), size = Size(barThick, len))
                 }
-                rows.forEach { fy ->
+
+                // ② 左 / 右两条边尺：纵向每一格一条横着的短条
+                rows.forEachIndexed { i, fy ->
                     val y = fy * areaHeightPx
-                    drawLine(color, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(areaWidthPx, y), stroke)
+                    val len = if ((i + 1) % 4 == 0) barLong else barShort
+                    drawRect(tickColor, topLeft = Offset(0f, y - barThick / 2f), size = Size(len, barThick))
+                    drawRect(tickColor, topLeft = Offset(areaWidthPx - len, y - barThick / 2f), size = Size(len, barThick))
+                }
+
+                // ③ 当前对齐的格线：贯穿全屏的虚线（只在拖动 / 缩放时出现）
+                val dash = 6.dp.toPx()
+                guideX?.let { fx ->
+                    val x = fx * areaWidthPx
+                    var yy = 0f
+                    while (yy < areaHeightPx) {
+                        drawRect(guideColor, topLeft = Offset(x - 1f, yy), size = Size(2f, (yy + dash).coerceAtMost(areaHeightPx) - yy))
+                        yy += dash * 2f
+                    }
+                }
+                guideY?.let { fy ->
+                    val y = fy * areaHeightPx
+                    var xx = 0f
+                    while (xx < areaWidthPx) {
+                        drawRect(guideColor, topLeft = Offset(xx, y - 1f), size = Size((xx + dash).coerceAtMost(areaWidthPx) - xx, 2f))
+                        xx += dash * 2f
+                    }
                 }
             }
     )
@@ -491,12 +553,20 @@ private val EDIT_TOGGLE_DP = 16.dp
 private val EDIT_TOGGLE_OUT_DP = 4.dp
 
 /**
- * 网格线的不透明度：28%。
+ * 吸附刻度（边尺）的不透明度：60%。
  *
- * 取值理由：要能看清（太淡等于没画），又不能盖过模块内容（太浓整屏都是格子）。
- * 用的颜色是 `line`（比 `lineStrong` 更弱的一档），乘 28% 之后在深底上是一层很轻的刻度。
+ * 为什么从 28% 提上来、并且换成 accent 色（使用者反馈「格子与背景格子重合不好分辨」）：
+ * 底纹是 line 色 55% 的 32dp 网格；如果吸附刻度也用 line 色，两者在深底上几乎同亮度，
+ * 屏幕上就是一片分不清来源的乱纹。换成 accent（青色）后一眼可辨，60% 又不盖过内容。
  */
-private const val GRID_ALPHA = 0.28f
+private const val GRID_TICK_ALPHA = 0.60f
+
+/**
+ * 十字准星（贯穿虚线）的不透明度：50%。
+ *
+ * 比边尺（60%）略淡：它是辅助参考线，不该比刻度更抢眼。
+ */
+private const val GRID_GUIDE_ALPHA = 0.50f
 
 /**
  * 拖动虚影的不透明度：45%。
@@ -540,8 +610,17 @@ private val EDIT_MIN_TOUCH_DP = 48.dp
  *    说明文字在首次进入时用一次 Toast 说清就够了，不该常驻挡住画面；
  * 3. **底色降到 72%**，透出一点表盘，视觉上更像一层浮在画面上的工具条。
  *
- * 为什么仍然放在顶部：底部留给刻度尺与 brand，中间是主视觉数字，
- * 顶部右侧是唯一"本来就空着"的位置（status 在左上、date 横贯但文字居中）。
+ * 2026-11-29 第三次调整：整条可拖动（使用者反馈「编辑模式菜单栏需要可移动」）。
+ *
+ * 为什么必须能拖：时钟页是沉浸式全屏，屏幕不同方向上哪块地方是空的完全取决于
+ * 当前布局 —— 用户可能把模块挪到了右上角，那时工具条正好压在自己要编辑的东西上。
+ * 固定位置永远会挡到某一种布局，所以让它跟着手指走。
+ *
+ * 实现口径：
+ * 1. 拖动的是整条工具条的偏移量（dx / dy，跟着手指累计），不是绝对坐标；
+ * 2. 偏移量按可用区域钳制，拖不出屏幕；
+ * 3. 只在不落在按钮上的位置起拖（按钮自己优先响应点击，不会被拖走）；
+ * 4. 位置在一次编辑会话内保留，退出编辑后回到默认位置（不写盘、不新增设置项）。
  *
  * @param onPreset 点「预设」：打开预设面板（套用 / 另存为 / 删除）
  * @param onSave 点「保存」：写盘退出编辑
@@ -555,10 +634,16 @@ internal fun ClockEditHintBar(
     modifier: Modifier = Modifier
 ) {
     val t = LocalTokens.current
+    val density = LocalDensity.current
     // 时钟页是沉浸式的（系统栏被隐藏），但 inset 依然有效，用它避开刘海 / 挖孔。
     val statusBarPadding = WindowInsets.statusBars.asPaddingValues()
 
-    Box(
+    // 拖动偏移量（px）。remember 住，所以一次编辑会话内位置不丢；
+    // 退出编辑后本 Composable 离开组合，下次进来回到默认位置。
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .padding(statusBarPadding)
@@ -566,10 +651,43 @@ internal fun ClockEditHintBar(
             .padding(horizontal = Tokens.Space.md, vertical = Tokens.Space.sm),
         contentAlignment = Alignment.TopEnd
     ) {
+        // 可用区域尺寸，用来把偏移量钳在屏幕内
+        val areaWpx = with(density) { maxWidth.toPx() }
+        val areaHpx = with(density) { maxHeight.toPx() }
+
         Row(
             modifier = Modifier
                 // 只包住按钮本身：wrapContentWidth 让这条工具条尽可能窄
                 .wrapContentWidth()
+                // 拖动偏移：先把工具条摆在右上角，再叠加用户拖出来的位移
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                // 拖动条本身：手指落在按钮上时按钮优先响应，其余位置可以拖着走
+                .pointerInput(areaWpx, areaHpx) {
+                    // **必须按下就 consume**，不能用 detectDragGestures：
+                    // 那个要等手指移动超过 touchSlop 才开始消费，而这段时间里
+                    // 事件会先落到下面编辑层的拖动热区上 —— 实测表现就是
+                    // 「想拖菜单栏，结果把表盘模块拖走了、菜单栏纹丝不动」。
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        var pressed: Boolean
+                        do {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull()
+                            if (change != null) {
+                                val d = change.positionChange()
+                                if (d.x != 0f || d.y != 0f) {
+                                    // 钳制：偏移量不许把工具条拖出可用区域。
+                                    // 上限取 0（只能往左 / 上拖），下限取负的区域尺寸。
+                                    offsetX = (offsetX + d.x).coerceIn(-areaWpx, 0f)
+                                    offsetY = (offsetY + d.y).coerceIn(-areaHpx, 0f)
+                                }
+                                change.consume()
+                            }
+                            pressed = event.changes.any { it.pressed }
+                        } while (pressed)
+                    }
+                }
                 .background(
                     color = t.page.copy(alpha = HINT_BAR_BG_ALPHA),
                     shape = RoundedCornerShape(Tokens.Radius.sm)

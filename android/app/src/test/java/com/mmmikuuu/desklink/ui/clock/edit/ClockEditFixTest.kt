@@ -31,7 +31,7 @@ class ClockEditFixTest {
      * 「缩放应该随框拖动」：拖把手要同时改框与字号
      * ============================================================ */
 
-    /** 往右下拖 = 框和字号一起变大，且**等比**（不会变形）。 */
+    /** 往右下拖 = 框变大且**等比**（不会变形）；scale 由框驱动，拖把手不再改它。 */
     @Test
     fun dragOutwardsGrowsBoxAndScaleTogether() {
         val start = module(w = 0.4f, h = 0.4f, scale = 1f)
@@ -40,27 +40,27 @@ class ClockEditFixTest {
             start, areaW * 0.1f, areaH * 0.1f, areaW, areaH
         )
 
-        assertTrue("框要变大", after.w > start.w);
-        assertTrue("框要变大", after.h > start.h);
-        assertTrue("字号要跟着变大", after.scale > start.scale);
+        assertTrue("框要变大", after.w > start.w)
+        assertTrue("框要变大", after.h > start.h)
 
         // 等比：w / h 的放大倍数必须相同
         val kw = after.w / start.w
         val kh = after.h / start.h
-        assertEquals("宽高必须等比（模块不许变形）", kw, kh, 0.0001f);
-        // 字号倍率与框倍率一致
-        assertEquals("字号与框同比例", kw, after.scale / start.scale, 0.0001f);
+        assertEquals("宽高必须等比（模块不许变形）", kw, kh, 0.0001f)
+        // 字号由框驱动（各模块按框尺寸算），拖把手不许再改 scale
+        assertEquals("拖把手不许改 scale", start.scale, after.scale, 0f)
     }
 
-    /** 往左上拖 = 框和字号一起变小。 */
+    /** 往左上拖 = 框变小（字号随框自动变小）。 */
     @Test
     fun dragInwardsShrinksBoxAndScaleTogether() {
         val start = module(w = 0.4f, h = 0.4f, scale = 1f)
         val after = ClockEditLogic.resizedByHandle(
             start, -areaW * 0.05f, -areaH * 0.05f, areaW, areaH
         )
-        assertTrue("框要变小", after.w < start.w);
-        assertTrue("字号要变小", after.scale < start.scale);
+        assertTrue("框要变小", after.w < start.w)
+        assertTrue("框高也要变小", after.h < start.h)
+        assertEquals("scale 不许动", start.scale, after.scale, 0f)
     }
 
     /** 位置不许动：拖角缩放的语义是「右下角固定，只动右上那条对角」。 */
@@ -186,9 +186,11 @@ class ClockEditFixTest {
             val after = ClockEditLogic.resizedByHandle(start, d, d, areaW, areaH)
             val kw = after.w / start.w
             val kh = after.h / start.h
-            val ks = after.scale / start.scale
             assertEquals("位移 $d 时宽高必须等比（变形就是 bug）", kw, kh, 0.0001f)
-            assertEquals("位移 $d 时字号必须与框同比例", kw, ks, 0.0001f)
+            // 2026-11-29 第三次改口径：拖把手**只改框、不改 scale**。
+            // 因为 T6 / T5 / T2 / D2 的字号是由框尺寸算出来的，不读 scale；
+            // 同时改两个字段会让字号被算两遍，那正是「缩放不正常」的根因。
+            assertEquals("位移 $d 时 scale 不许被拖把手改动", start.scale, after.scale, 0f)
         }
     }
 
@@ -238,5 +240,41 @@ class ClockEditFixTest {
         assertTrue("一格必须比 0.125 细", ClockEditLogic.GRID < 0.125f)
         // 基准设备上竖向一格 45px，小于一个手指肚（约 100px）—— 这才叫能微调
         assertTrue("竖向一格必须小于 60px", areaH * ClockEditLogic.GRID < 60f)
+    }
+
+    /** 拖把手**只改框**：w / h 变、scale 不变（字号由框驱动）。 */
+    @Test
+    fun handleResizeOnlyChangesBoxNotScale() {
+        val start = module(x = 0.1f, y = 0.1f, w = 0.4f, h = 0.4f, scale = 1.2f)
+        val after = ClockEditLogic.resizedByHandle(start, areaW * 0.05f, areaH * 0.05f, areaW, areaH)
+
+        assertTrue("框必须变大", after.w > start.w)
+        assertTrue("框必须变大", after.h > start.h)
+        assertEquals("scale 一个字节都不许动", 1.2f, after.scale, 0f)
+    }
+
+    /** scale 的上下限不再限制拖把手的缩放范围：框只受屏幕与 MIN_SIZE 约束。 */
+    @Test
+    fun scaleBoundsNoLongerLimitHandleResize() {
+        // scale 已经在 3.0 上限，但框还很小 → 仍然可以继续拉大框
+        val start = module(x = 0.1f, y = 0.1f, w = 0.1f, h = 0.1f, scale = 3f)
+        val after = ClockEditLogic.resizedByHandle(start, areaW * 0.1f, areaH * 0.1f, areaW, areaH)
+        assertTrue("scale 到顶不该阻止框继续变大", after.w > start.w * 1.5f)
+        assertEquals("scale 仍停在 3.0（没被拖把手改）", 3f, after.scale, 0f)
+    }
+
+    /** 十字准星：nearestGridLine 必须与 snapToGrid 给出同一个答案（画错一格比不画更糟）。 */
+    @Test
+    fun nearestGridLineMatchesSnap() {
+        listOf(0.01f, 0.1f, 0.125f, 0.2f, 0.37f, 0.5f, 0.83f, 0.99f).forEach { v ->
+            assertEquals("$v 的准星位置必须就是吸附位置", ClockEditLogic.snapToGrid(v), ClockEditLogic.nearestGridLine(v), 0f)
+        }
+    }
+
+    /** 准星位置会被钳到 [0,1]：越界的模块不会画出屏幕外的参考线。 */
+    @Test
+    fun nearestGridLineIsClampedToScreen() {
+        assertEquals(0f, ClockEditLogic.nearestGridLine(-5f), 0f)
+        assertEquals(1f, ClockEditLogic.nearestGridLine(5f), 0f)
     }
 }

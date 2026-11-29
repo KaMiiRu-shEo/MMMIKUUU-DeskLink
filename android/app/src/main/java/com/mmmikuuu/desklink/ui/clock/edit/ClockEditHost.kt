@@ -107,6 +107,10 @@ internal fun ClockEditHost(
     // Map 为空 = 没在拖，所以静止编辑态与查看态都不会多画任何东西。
     var dragOrigins by remember { mutableStateOf<Map<String, Rect>>(emptyMap()) }
 
+    // 90JL6：正在拖把手缩放的模块 id（null = 没在缩）。
+    // 只用来给网格画十字准星 —— 缩放时用户同样需要看到「现在对齐到哪一格」。
+    var resizingId by remember { mutableStateOf<String?>(null) }
+
     // 90JL5：拖右下角把手时，按下那一刻的**模块快照**（框 + 字号都在里面）。
     //
     // 为什么要快照而不是逐帧累加：累加会把每帧的舍入误差、以及被 0.5/3.0 钳制掉的部分
@@ -244,6 +248,7 @@ internal fun ClockEditHost(
                     // 创建那一刻的 target 快照，值变了也读不到 —— 起点会算错。
                     touch()
                     handleStartModule = session?.draft?.modules?.firstOrNull { it.id == id }
+                    resizingId = id
                 },
                 onResize = { id, dx, dy ->
                     // 90JL5（2026-11-29 修订）：拖右下角把手 = **从右下角把框拉大 / 缩小**，
@@ -265,9 +270,11 @@ internal fun ClockEditHost(
                     // **把手缩放不引入吸附**，这一条与双指捏合完全一致。
                     touch()
                     handleStartModule = null
+                    resizingId = null
                     session = session?.settleScale(id)
                 },
-                dragOrigins = dragOrigins
+                dragOrigins = dragOrigins,
+                resizingId = resizingId
             )
 
             // 提示条最后画，保证它在最上面、不被模块边框压住

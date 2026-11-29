@@ -57,8 +57,14 @@ internal fun BrandModule(
 
     Box(
         modifier = modifier.fillMaxSize(),
-        // 右下角对齐：样片 .b1 的 justify-content:flex-end
-        contentAlignment = Alignment.BottomEnd
+        // 2026-11-29 修：从 BottomEnd 改为 CenterEnd。
+        //
+        // 使用者反馈「各部件的外框大小与实际内容大小不符」+「编辑模式位置与实际位置不符」，
+        // 根因就在这里：brand 的框是 530 x 198 px，而字只有 caption 12sp 约 42px 高。
+        // 用 BottomEnd 时字贴在框最底部，于是编辑框画的是 198px 高的一整块，
+        // 用户看到的字只占底下 42px —— 框和内容差了一整个框高，拖起来当然对不上。
+        // 改成垂直居中后，字始终落在框的正中，框的四条边就是它真正的活动范围。
+        contentAlignment = Alignment.CenterEnd
     ) {
         Text(
             text = stringResource(R.string.clock_brand_text, BuildConfig.VERSION_NAME),

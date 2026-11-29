@@ -268,6 +268,15 @@ internal object ClockEditLogic {
     fun gridRows(): List<Float> = (1 until GRID_STEPS).map { it * GRID }
 
     /**
+     * 离某个归一化坐标**最近的那条格线**（0 与 1 也算格线，是边界）。
+     *
+     * 用途：拖动时画一条贯穿的虚线，告诉用户「现在对齐到哪一格」。
+     * 它和 [snapToGrid] 必须给同一个答案 —— 否则画出来的线和实际吸附位置会差一格，
+     * 那比不画更糟。单测 `nearestGridLineMatchesSnap` 守这条。
+     */
+    fun nearestGridLine(value: Float): Float = snapToGrid(value.coerceIn(0f, 1f))
+
+    /**
      * 算出一个模块**右下角拖拽把手**的热区矩形（任务卡第 1 条要求的纯函数）。
      *
      * 四条口径：
@@ -433,21 +442,34 @@ internal object ClockEditLogic {
             if (module.h > 0f) ClockModule.MIN_SIZE / module.h else 0f
         )
 
-        // ⑥ 下限二 / 上限二：scale 与框同比例，所以把 scale 的 0.5–3.0 也换算成系数范围
-        val scaleMinK = if (module.scale > 0f) ClockModule.SCALE_MIN / module.scale else 1f
-        val scaleMaxK = if (module.scale > 0f) ClockModule.SCALE_MAX / module.scale else 1f
-
-        // ⑦ 取五者的交集：系数必须同时满足「够大不越界」「够大不超字号上限」「够小不小于下限」。
-        val lower = maxOf(minKByBox, scaleMinK)
-        val upper = maxOf(minOf(scaleMaxK, kMaxByScreen), lower)
+        // ⑥ 系数只受**框**的两条约束：不许小于 MIN_SIZE、不许越出屏幕。
+        //
+        //    **scale 的 0.5–3.0 不再参与**（2026-11-29 第三次改口径）：
+        //    拖把手只改框，字号由框驱动。若还把 scale 的范围折算进来，
+        //    会出现「scale 已经 3.0，所以框不许再变大」这种反直觉的限制 ——
+        //    而那种情况下用户明明只是想把这个模块的视觉尺寸拉大。
+        val lower = minKByBox
+        val upper = maxOf(kMaxByScreen, lower)
         k = k.coerceIn(lower, upper)
 
-        // ⑧ 一个 k 同时乘宽高与字号 —— **这就是"等比"的保证**：
-        //    三个值用同一个系数，比例天然一致，不需要事后各自再钳一次。
+        // ⑧ 一个 k 同时乘宽高 —— **这就是"等比"的保证**：
+        //    两个值用同一个系数，比例天然一致，不需要事后各自再钳一次。
+        //
+        //    **缩放到底该改什么（2026-11-29 第三次反馈后的定论）**：
+        //    拖把手**只改框（w / h）**，**不再改 scale**。
+        //
+        //    为什么：T6（日刻度）、T5、T2、D2 这些变体的字号是由**框尺寸**算出来的
+        //    （TimeModule 的 rememberFitFontPx 吃的是 slot.width / slot.height，
+        //    压根不读 scale）。上一版同时改框和 scale，等于让「框驱动」和「系数驱动」
+        //    两套机制同时生效 —— 拖一次框，字号被算两遍，表现就是使用者看到的「缩放不正常」。
+        //
+        //    现在职责很清楚：
+        //    · 拖把手 = 改框，字号由各模块按框自动算（这正是「缩放随框拖动」的本意）；
+        //    · 双指捏合 = 改 scale，给那些**读 scale** 的变体做微调（S1 / C1 / C2 / B1 / P1 等）；
+        //    两条通道各管一个字段，不再互相打架。
         return module.copy(
             w = (module.w * k).coerceIn(ClockModule.MIN_SIZE, maxW),
-            h = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH),
-            scale = (module.scale * k).coerceIn(ClockModule.SCALE_MIN, ClockModule.SCALE_MAX)
+            h = (module.h * k).coerceIn(ClockModule.MIN_SIZE, maxH)
         )
     }
 
