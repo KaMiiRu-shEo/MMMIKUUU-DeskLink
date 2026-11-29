@@ -7,9 +7,9 @@ package com.mmmikuuu.desklink.ui
  * 一旦把它们写成 Activity 里的私有字段，就只能靠真机肉眼看。这里不 import 任何 Android 类，
  * 因此 `gradlew test` 里能直接断言（见 `ui/ClockPageTransitionTest`）。
  *
- * 口径（与任务书一致）：
- * 1. 进入时钟页：**220ms 淡入**；
- * 2. 退出时钟页：**180ms 淡出**；
+ * 口径（与任务书一致；风格按使用者 2026-11-29 的拍板）：
+ * 1. 进入时钟页：**220ms 淡入 + 8dp 上滑**（纯淡入容易被看成"闪一下"，加一点位移更像个页面）；
+ * 2. 退出时钟页：**180ms 淡出**（不加位移：露出来的是主面板 / 桌面，多一次位移反而乱）；
  * 3. `appearance.reduceMotion=true` 时两个方向都**瞬时**（0ms），不做任何动画 ——
  *    这是「减少动效」开关的既有语义，时钟页内部的翻页 / 漂移动画也走同一套判断。
  *
@@ -18,11 +18,18 @@ package com.mmmikuuu.desklink.ui
  */
 object PageTransition {
 
-    /** 进入时钟页的淡入时长（毫秒）。必须与 `res/anim/clock_page_fade_in.xml` 的 duration 一致。 */
+    /** 进入时钟页的时长（毫秒）。必须与 `res/anim/clock_page_enter.xml` 的 `android:duration` 一致。 */
     const val ENTER_MS: Int = 220
 
-    /** 退出时钟页的淡出时长（毫秒）。必须与 `res/anim/clock_page_fade_out.xml` 的 duration 一致。 */
+    /** 退出时钟页的时长（毫秒）。必须与 `res/anim/clock_page_exit.xml` 的 `android:duration` 一致。 */
     const val EXIT_MS: Int = 180
+
+    /**
+     * 进入时向上滑动的距离（dp）。必须与 `res/anim/clock_page_enter.xml` 的 `android:fromYDelta` 一致。
+     *
+     * 起点在下方 8dp、终点归位 = 视觉上的"上滑 8dp"。只改窗口整体位移，不改页面内部布局。
+     */
+    const val ENTER_OFFSET_DP: Int = 8
 
     /** 「瞬时」的时长：reduceMotion 打开时两个方向都用它，目标状态直达、不播动画。 */
     const val NONE_MS: Int = 0

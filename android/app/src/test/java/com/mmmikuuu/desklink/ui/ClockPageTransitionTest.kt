@@ -12,6 +12,7 @@ import java.io.File
  *
  * 覆盖三件事：
  * 1. **时长常量**：进入 220ms、退出 180ms（任务书 §五 的硬指标，改数字先改这里）；
+ *    进入还带 8dp 上滑（使用者 2026-11-29 拍板选的风格）；
  * 2. **reduceMotion 目标直达**：开关打开时两个方向都是 0ms、`animated=false`
  *    （不许出现「关了动效还在淡入」）；
  * 3. **三份 XML 与常量不许各说各话**：动画资源的 duration 必须与常量逐字相等；
@@ -32,6 +33,7 @@ class ClockPageTransitionTest {
         assertEquals("进入时钟页必须是 220ms", 220, PageTransition.ENTER_MS)
         assertEquals("退出时钟页必须是 180ms", 180, PageTransition.EXIT_MS)
         assertEquals("「瞬时」就是 0ms", 0, PageTransition.NONE_MS)
+        assertEquals("进入时上滑 8dp", 8, PageTransition.ENTER_OFFSET_DP)
         assertTrue("进入方向必须比退出方向长（220 > 180）", PageTransition.ENTER_MS > PageTransition.EXIT_MS)
     }
 
@@ -70,13 +72,30 @@ class ClockPageTransitionTest {
     // ------------------------------------------------------------------
 
     @Test
-    fun 淡入资源时长与常量一致() {
-        assertXmlDuration("clock_page_fade_in.xml", PageTransition.ENTER_MS)
+    fun 进入资源时长与常量一致() {
+        assertXmlDuration("clock_page_enter.xml", PageTransition.ENTER_MS)
     }
 
     @Test
-    fun 淡出资源时长与常量一致() {
-        assertXmlDuration("clock_page_fade_out.xml", PageTransition.EXIT_MS)
+    fun 退出资源时长与常量一致() {
+        assertXmlDuration("clock_page_exit.xml", PageTransition.EXIT_MS)
+    }
+
+    @Test
+    fun 进入资源的上滑距离与常量一致() {
+        // 8dp 是使用者在「纯淡入 / 淡入 + 8dp 上滑」里选的后者：改幅度必须同时改常量与 XML
+        val text = readAnim("clock_page_enter.xml")
+        val match = Regex("android:fromYDelta=\"(\\d+)dp\"").find(text)
+            ?: fail("clock_page_enter.xml 里没有 android:fromYDelta=\"…dp\"（上滑距离）。").let { return }
+        assertEquals(
+            "fromYDelta 必须等于 PageTransition.ENTER_OFFSET_DP",
+            PageTransition.ENTER_OFFSET_DP,
+            match.groupValues[1].toInt()
+        )
+        assertTrue(
+            "进入过渡必须是 alpha + translate 的组合（纯 alpha 就是「纯淡入」，不是拍板选的风格）",
+            text.contains("<alpha") && text.contains("<translate")
+        )
     }
 
     @Test
@@ -120,19 +139,24 @@ class ClockPageTransitionTest {
     // 小工具
     // ------------------------------------------------------------------
 
-    /** 读 `src/main/res/anim/<名字>`，断言里面的 `android:duration` 等于 [expectedMs]。 */
-    private fun assertXmlDuration(fileName: String, expectedMs: Int) {
+    /** 读一份 `res/anim` 下的动画资源；读不到直接让用例失败并给出路径。 */
+    private fun readAnim(fileName: String): String {
         val file = locateMain("res/anim/$fileName")
-        val text = try {
+        return try {
             file.readText()
         } catch (e: Exception) {
             fail("读取动画资源失败：${file.path}（${e.message}）")
-            return
+            ""
         }
+    }
+
+    /** 读 `src/main/res/anim/<名字>`，断言里面的 `android:duration` 等于 [expectedMs]。 */
+    private fun assertXmlDuration(fileName: String, expectedMs: Int) {
+        val text = readAnim(fileName)
         val match = Regex("android:duration=\"(\\d+)\"").find(text)
-            ?: fail("动画资源 ${file.path} 里没有 android:duration").let { return }
+            ?: fail("动画资源 $fileName 里没有 android:duration").let { return }
         assertEquals(
-            "${file.path} 的 duration 必须与 PageTransition 的常量一致",
+            "$fileName 的 duration 必须与 PageTransition 的常量一致",
             expectedMs,
             match.groupValues[1].toInt()
         )

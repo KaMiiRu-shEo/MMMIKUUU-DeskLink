@@ -75,7 +75,7 @@ class ClockActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideSystemBars()
 
-        // ⑤ 页面过渡（任务 90JL8）：进入 220ms 淡入、退出 180ms 淡出。
+        // ⑤ 页面过渡（任务 90JL8）：进入 220ms「淡入 + 8dp 上滑」、退出 180ms 淡出。
         //    为什么现在才需要它：本页与主面板已经改成**同一个任务**（Manifest 里去了
         //    taskAffinity 与 excludeFromRecents），系统不再播「App 之间」的任务切换动画，
         //    于是我们自己补一层页面过渡，让「主面板 → 时钟」看起来是同一应用里翻了一页。
@@ -210,10 +210,10 @@ class ClockActivity : ComponentActivity() {
         applyExitTransition()
     }
 
-    /** 进入方向的过渡：本页淡入 220ms，同时压在下面的页面保持不动。 */
+    /** 进入方向的过渡：本页淡入 + 上滑 8dp（220ms），同时压在下面的页面保持不动。 */
     private fun applyEnterTransition() {
         val plan = PageTransition.plan(reduceMotionNow())
-        val enter = if (plan.animated) R.anim.clock_page_fade_in else R.anim.clock_page_none
+        val enter = if (plan.animated) R.anim.clock_page_enter else R.anim.clock_page_none
         val hold = R.anim.clock_page_none
         applyTransition(opening = true, enterAnim = enter, exitAnim = hold)
         // 34+ 的关闭方向要在「关闭之前」登记好，否则那一刻再设可能已经晚了：
@@ -222,12 +222,13 @@ class ClockActivity : ComponentActivity() {
             applyTransition(
                 opening = false,
                 enterAnim = hold,
-                exitAnim = if (plan.animated) R.anim.clock_page_fade_out else hold
+                exitAnim = if (plan.animated) R.anim.clock_page_exit else hold
             )
         }
         Log.i(
             TAG,
-            "页面过渡（进入）：淡入 ${plan.enterMs}ms、背景保持不动（reduceMotion=${!plan.animated}）"
+            "页面过渡（进入）：淡入 + ${PageTransition.ENTER_OFFSET_DP}dp 上滑 ${plan.enterMs}ms、" +
+                "背景保持不动（reduceMotion=${!plan.animated}）"
         )
     }
 
@@ -235,7 +236,7 @@ class ClockActivity : ComponentActivity() {
     private fun applyExitTransition() {
         val plan = PageTransition.plan(reduceMotionNow())
         val hold = R.anim.clock_page_none
-        val exit = if (plan.animated) R.anim.clock_page_fade_out else hold
+        val exit = if (plan.animated) R.anim.clock_page_exit else hold
         applyTransition(opening = false, enterAnim = hold, exitAnim = exit)
         Log.i(
             TAG,

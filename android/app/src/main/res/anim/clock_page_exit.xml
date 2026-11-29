@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    任务 90JL8：退出时钟页的 180ms 淡出。
+    任务 90JL8：退出时钟页的 180ms 淡出（使用者拍板：保持 180ms，不下调到 120ms）。
+
+    退出**不加位移**：退出时底下露出来的是主面板或系统桌面，加位移会让"露出来"的过程多一次
+    视觉扰动；退场只要干净地消失即可。
+
     duration 必须与 ui/PageTransition.kt 的 PageTransition.EXIT_MS（180）一致，
     ClockPageTransitionTest 会读这份 XML 做交叉校验。
 -->
