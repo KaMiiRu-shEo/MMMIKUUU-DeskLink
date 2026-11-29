@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
@@ -81,6 +82,15 @@ class ClockActivity : ComponentActivity() {
         //    于是我们自己补一层页面过渡，让「主面板 → 时钟」看起来是同一应用里翻了一页。
         //    reduceMotion=true 时 enter/exit 都是 0ms（目标直达，见 PageTransition.plan）。
         applyEnterTransition()
+
+        // ④b 返回手势（任务 90JL8）：时钟页按返回时没有页面接盘，任务要一起移除，
+        //     否则最近任务里会留下一个空的 DeskLink 卡片（真机实测）。
+        //     编辑态里 Compose 的 BackHandler 后注册、优先级更高，会先吃掉返回（取消编辑），
+        //     所以这里不会抢"退出编辑"的手势。
+        onBackPressedDispatcher.addCallback(this) {
+            Log.i(TAG, "时钟页按返回：关闭并移除任务（没有下一个页面接盘）")
+            finishAndRemoveTask()
+        }
 
         // ④ 只读模式：模式一变（进桌面 / 回主面板 / 断链自动冻结）就自己退场，
         //    这是「时钟页不许留在后台」的第二道保险（第一道是状态机主动 finish）。
@@ -292,6 +302,18 @@ class ClockActivity : ComponentActivity() {
         @Volatile
         private var showing: WeakReference<ClockActivity>? = null
 
+        /**
+         * 时钟页此刻是否还在（任务 90JL8 的"回主面板"路径要用）。
+         *
+         * 为什么需要它：从悬浮面板点「回到主面板」时，主面板会**先**启动、时钟页随后才被状态机
+         * `finish()`。主面板在 `onCreate` 里据此判断"这次是从时钟页返回的"，从而把倒放交给
+         * 正在关闭的时钟页（主面板自己保持不动），否则主面板的默认进场动画会把时钟的倒放盖住。
+         */
+        fun isShowing(): Boolean {
+            val activity = showing?.get() ?: return false
+            return !activity.isFinishing
+        }
+
         /** 拉起时钟页（只能由状态机在「进桌搭」时调用）。 */
         fun start(context: Context) {
             val app = context.applicationContext
@@ -316,7 +338,7 @@ class ClockActivity : ComponentActivity() {
          *
          * 没有实例时什么都不做（不是错误：从桌面模式直接切主面板时本来就没开过）。
          */
-        fun finishIfShowing() {
+        fun finishIfShowing(removeTask: Boolean = false) {
             val activity = showing?.get()
             if (activity == null) {
                 Log.i(TAG, "离开桌搭：当前没有时钟页在显示，无需收尾")
@@ -324,17 +346,19 @@ class ClockActivity : ComponentActivity() {
             }
             activity.runOnUiThread {
                 if (!activity.isFinishing) {
-                    // 任务 90JL8：这里从 finishAndRemoveTask() 改成 finish()。
-                    //
-                    // 为什么必须改：同任务之后，「移除任务」= 把主面板所在的整个任务一起拔掉。
-                    // 实测路径是「悬浮面板点『回到主面板』」—— 它先投 ReturnToConsole，再立刻
-                    // startActivity(MainActivity)，而本方法的 hideClock 稍后才执行；旧写法会把
-                    // 刚刚起来的、已经在同一个任务里的主面板一起删掉（屏幕闪一下又回桌面）。
-                    // 只结束自己，任务交给系统判断：任务里还有主面板就留在最近任务里，
-                    // 没有别的页面就自动从最近任务消失（等价于原来想要的「不留孤零零的时钟」）。
-                    // 退场转场在 finish() 的覆写里补（180ms 淡出）。
-                    Log.i(TAG, "离开桌搭：关闭内部时钟页（只 finish 自己，不删任务）")
-                    activity.finish()
+                    if (removeTask) {
+                        // 任务 90JL8（2026-11-29 真机修正）：**没有页面接盘**的路径（进桌面模式 /
+                        // 断链回面板）必须连任务一起移除。只 finish() 在这台 ROM 上会留下一个空的
+                        // DeskLink 卡片（桌面模式"没隐藏"就是这么来的）。
+                        Log.i(TAG, "离开桌搭：关闭内部时钟页并移除任务（没有页面接盘，最近任务不许留空卡片）")
+                        activity.finishAndRemoveTask()
+                    } else {
+                        // 回主面板：主面板正在进同一个任务，绝不能删任务 —— 否则会把刚起来的主面板
+                        // 一起拔掉（悬浮面板「回到主面板」实测：先 startActivity 再 hideClock）。
+                        // 只结束自己；退场转场在 finish() 的覆写里补（180ms 淡出 + 8dp 下滑）。
+                        Log.i(TAG, "离开桌搭：关闭内部时钟页（只 finish 自己，任务留给主面板）")
+                        activity.finish()
+                    }
                 }
             }
         }

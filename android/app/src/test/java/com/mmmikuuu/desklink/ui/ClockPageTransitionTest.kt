@@ -177,16 +177,34 @@ class ClockPageTransitionTest {
         }
     }
 
-    /** 读 `src/main/res/anim/<名字>`，断言里面的 `android:duration` 等于 [expectedMs]。 */
+    /**
+     * 读 `src/main/res/anim/<名字>`，断言**每一个** `android:duration` 都等于 [expectedMs]。
+     *
+     * 为什么要求"每一个"：`<set android:duration>` 不会下发给子动画，子动画会退回 300ms 默认值
+     * （2026-11-29 真机踩到：看起来"时长不对"）。所以两个子动画各写一份 duration 才是真生效，
+     * 只写在 `<set>` 上会被这条测试抓出来。
+     */
     private fun assertXmlDuration(fileName: String, expectedMs: Int) {
         val text = readAnim(fileName)
-        val match = Regex("android:duration=\"(\\d+)\"").find(text)
-            ?: fail("动画资源 $fileName 里没有 android:duration").let { return }
-        assertEquals(
-            "$fileName 的 duration 必须与 PageTransition 的常量一致",
-            expectedMs,
-            match.groupValues[1].toInt()
+        val values = Regex("android:duration=\"(\\d+)\"")
+            .findAll(text)
+            .map { it.groupValues[1].toInt() }
+            .toList()
+        if (values.isEmpty()) {
+            fail("动画资源 $fileName 里没有 android:duration")
+            return
+        }
+        assertTrue(
+            "$fileName 的 duration 必须写在每个子动画上（只写在 <set> 上不会生效）",
+            values.size >= 2 || expectedMs == 0
         )
+        values.forEachIndexed { index, value ->
+            assertEquals(
+                "$fileName 第 ${index + 1} 处 duration 必须等于 $expectedMs",
+                expectedMs,
+                value
+            )
+        }
     }
 
     /**

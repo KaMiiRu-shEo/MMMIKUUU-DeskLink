@@ -530,7 +530,8 @@ class ModeController(
                 currentAction = null
 
                 // 任务 90JL：应急解冻的落点是主面板，时钟页必须一起收掉（否则钟还在走）。
-                actions.hideClock()
+                // 90JL8：落点是主面板 → 任务保留（主面板就在同一任务里），removeTask=false。
+                actions.hideClock(removeTask = false)
 
                 val settings = settingsProvider()
                 // 任务 90JK：默认硬保护名单每次现算（基础两项 + 当前默认桌面），不写死桌面包名
@@ -960,7 +961,9 @@ class ModeController(
         }
 
         // 任务 90JL：断链也要把时钟页收掉 —— 落点是 PANEL，时钟页不能留在屏幕上。
-        actions.hideClock()
+        // 90JL8：断链回面板不主动拉起主面板，没有页面接盘 → 连任务一起移除，
+        // 否则最近任务里会留下一个空的 DeskLink 卡片（真机实测）。
+        actions.hideClock(removeTask = true)
         Log.i(TAG, "WsDown：已收掉内部时钟页（落点是主面板，时钟页不该继续显示）")
 
         val settings = settingsProvider()
@@ -1221,7 +1224,8 @@ class ModeController(
         // 「最近任务 + 前台」两个位置，冻结桌搭应用时也不会消失（它不在桌搭应用清单里）。
         // 顺序上也不许挪到冻结之后：冻结要跑 su（0.5–2 秒），这期间时钟页还亮着，
         // 用户看到的就是「点了桌面模式，钟还在走」。
-        actions.hideClock()
+        // 90JL8：桌面模式没有接盘页面 → 连任务一起移除，最近任务里不许留空卡片。
+        actions.hideClock(removeTask = true)
         Log.i(TAG, "桌面模式：已收掉内部时钟页（避免它留在后台被再次拉起）")
 
         // 第一步：先回系统桌面，再在后台冻结。
@@ -1253,7 +1257,8 @@ class ModeController(
     private suspend fun enterConsole(extras: List<String>) {
         // 任务 90JL：回主面板同样先收掉时钟页（它此刻可能还画在屏幕上）。
         // 放在冻结之前，理由与 enterDesktop 相同：冻结要跑 su，时钟页不能在这期间还亮着。
-        actions.hideClock()
+        // 90JL8：回主面板时主面板正在进同一个任务 → 只 finish 时钟页，removeTask=false。
+        actions.hideClock(removeTask = false)
         Log.i(TAG, "回到主面板：已收掉内部时钟页（避免它留在后台被再次拉起）")
 
         val settings = settingsProvider()

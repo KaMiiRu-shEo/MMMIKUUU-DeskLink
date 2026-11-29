@@ -1,6 +1,7 @@
 package com.mmmikuuu.desklink.ui
 
 import com.mmmikuuu.desklink.mode.UiMode
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +12,9 @@ import org.junit.Test
  * 4 号问题的两条入口（主面板的两个模式按钮 / 悬浮面板的切换键）最终都落到同一条规则上：
  * **模式离开 PANEL 就收尾，回到 PANEL 或模式没变就不收尾**。
  * 这条规则是纯函数 [shouldExitConsole]，状态机本身由 ModeControllerTest 负责驱动。
+ *
+ * 任务 90JL8 追加：收尾**方式**由 [consoleExitAction] 决定 —— 桌面模式必须把任务从最近任务
+ * 移除（DeskLink 继续隐藏），桌搭模式只能结束主面板（任务留给时钟页）。
  */
 class ConsoleExitTest {
 
@@ -46,5 +50,27 @@ class ConsoleExitTest {
     fun unchangedModeNeverExits() {
         assertFalse(shouldExitConsole(UiMode.DESK, UiMode.DESK))
         assertFalse(shouldExitConsole(UiMode.DESKTOP, UiMode.DESKTOP))
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90JL8 追加：收尾方式（结束并移除任务 / 只结束自己）
+    // ------------------------------------------------------------------
+
+    /** 桌面模式：必须移除任务 —— 使用者要求桌面模式下 DeskLink 继续"隐藏"（最近任务里没有卡片）。 */
+    @Test
+    fun desktopRemovesTaskFromRecents() {
+        assertEquals(ConsoleExitAction.FINISH_AND_REMOVE_TASK, consoleExitAction(UiMode.DESKTOP))
+    }
+
+    /** 桌搭模式：只结束主面板，任务留给时钟页；删任务会把时钟页一起拔掉。 */
+    @Test
+    fun deskKeepsTaskForClock() {
+        assertEquals(ConsoleExitAction.FINISH_TASK, consoleExitAction(UiMode.DESK))
+    }
+
+    /** PANEL 本来就不该收尾；万一被误调，也走"结束并移除"这个安全分支，绝不留一半。 */
+    @Test
+    fun panelFallsBackToRemoveTask() {
+        assertEquals(ConsoleExitAction.FINISH_AND_REMOVE_TASK, consoleExitAction(UiMode.PANEL))
     }
 }

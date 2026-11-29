@@ -4,21 +4,21 @@
 
     进入是「起点在下方 8dp，淡入同时上滑归位」；
     退出就是它的倒放：「淡出同时从原位下移 8dp 离开」。
-    两段动画的距离相同、方向相反，观感上才像同一页在"推进 / 退回"，而不是两段无关的淡入淡出。
 
-    时长：使用者 2026-11-29 先拍板"退出保持 180ms"（比进入 220ms 略快），
-    随后要求"按进入倒放"，所以这里保留 180ms、只把轨迹改成倒放。
-    时长必须与 ui/PageTransition.kt 的 PageTransition.EXIT_MS（180）一致，
-    toYDelta 必须与 PageTransition.EXIT_OFFSET_DP（8）一致，
-    ClockPageTransitionTest 会读这份 XML 做交叉校验。
+    **duration 必须写在每个子动画上**：<set> 自己的 android:duration 不会下发给子动画，
+    子动画会退回 300ms 默认值（2026-11-29 实测踩到）。
+
+    时长：使用者先拍板"退出保持 180ms"，随后要求"按进入倒放"，所以保留 180ms、只把轨迹倒放。
+    duration 必须与 PageTransition.EXIT_MS（180）一致，toYDelta 必须与 EXIT_OFFSET_DP（8）一致。
 -->
 <set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:duration="180"
     android:interpolator="@android:interpolator/fast_out_linear_in">
     <alpha
         android:fromAlpha="1.0"
-        android:toAlpha="0.0" />
+        android:toAlpha="0.0"
+        android:duration="180" />
     <translate
         android:fromYDelta="0"
-        android:toYDelta="8dp" />
+        android:toYDelta="8dp"
+        android:duration="180" />
 </set>

@@ -92,10 +92,15 @@ interface ModeDeviceActions {
     /**
      * 收掉内部时钟页（离开桌搭时调用）。
      *
+     * @param removeTask 任务 90JL8 追加：收掉时钟页之后，这个任务还要不要留？
+     *   - `false`（默认）：有别的页面接盘（回主面板时主面板会进同一个任务）→ 只 finish 时钟页；
+     *   - `true`：没有接盘页面（进桌面模式 / 断链回面板）→ 连任务一起从最近任务移除，
+     *     否则这台 ROM 会留下一个空的 DeskLink 卡片（2026-11-29 真机实测）。
+     *
      * 默认空实现：不是每个实现都需要收尾（例如 JVM 单测里的假实现只记录调用）。
      * 生产实现见 `service/AndroidModeActions`，真正收尾在 `ui/ClockActivity.finishIfShowing`。
      */
-    suspend fun hideClock(): Unit = Unit
+    suspend fun hideClock(removeTask: Boolean = false): Unit = Unit
 
     /**
      * 给用户一条「一次性中文引导」（例如全屏通知权限没开）。

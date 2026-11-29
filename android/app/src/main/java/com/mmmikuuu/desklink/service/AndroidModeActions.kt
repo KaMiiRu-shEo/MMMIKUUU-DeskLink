@@ -87,10 +87,14 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
         }
     }
 
-    /** 收掉内部时钟页（离开桌搭时调用）；没有实例时是空操作。 */
-    override suspend fun hideClock() {
+    /**
+     * 收掉内部时钟页（离开桌搭时调用）；没有实例时是空操作。
+     *
+     * @param removeTask true = 连任务一起从最近任务移除（进桌面模式 / 断链回面板：没有页面接盘）
+     */
+    override suspend fun hideClock(removeTask: Boolean) {
         withContext(Dispatchers.Main) {
-            ClockActivity.finishIfShowing()
+            ClockActivity.finishIfShowing(removeTask)
         }
     }
 

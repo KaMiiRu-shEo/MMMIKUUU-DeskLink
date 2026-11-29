@@ -5,18 +5,21 @@
     为什么是「上滑 8dp」而不是纯淡入：纯淡入在深色底上容易被看成"闪一下"，
     加一点点上滑能把"这是一页新内容进来了"表达清楚，幅度只有 8dp，不会像转场页那样抢戏。
 
-    注意：只动 alpha 与整窗 Y 位移，不动任何页面内部的渲染内容 / 布局 / 编辑手势。
+    **duration 必须写在每个子动画上**：<set> 自己的 android:duration 不会下发给子动画，
+    子动画会退回 300ms 默认值（2026-11-29 实测踩到：看起来"时长不对"）。
+
     duration 必须与 ui/PageTransition.kt 的 PageTransition.ENTER_MS（220）一致，
     fromYDelta 必须与 PageTransition.ENTER_OFFSET_DP（8）一致，
     ClockPageTransitionTest 会读这份 XML 做交叉校验（改一处忘另一处会变红）。
 -->
 <set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:duration="220"
     android:interpolator="@android:interpolator/fast_out_slow_in">
     <alpha
         android:fromAlpha="0.0"
-        android:toAlpha="1.0" />
+        android:toAlpha="1.0"
+        android:duration="220" />
     <translate
         android:fromYDelta="8dp"
-        android:toYDelta="0" />
+        android:toYDelta="0"
+        android:duration="220" />
 </set>

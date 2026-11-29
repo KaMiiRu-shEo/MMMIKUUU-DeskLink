@@ -216,6 +216,17 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = systemBarStyle(shellDark)
         )
 
+        // 任务 90JL8「退出动画按进入倒放」的关键一步（2026-11-29 真机修正）：
+        // 从时钟页点「回到主面板」时，系统播的是一条 **OPEN 转场**（主面板启动），
+        // 用主面板自己的 OPEN 规格，**不听**时钟页的 CLOSE 规格 —— 所以只给时钟页设倒放，
+        // 会被主面板的默认进场动画整个盖掉（真机看到的"退出动画没生效"就是这个）。
+        // 这里反过来：主面板保持不动（0ms），把 180ms「淡出 + 8dp 下滑」交给正在关闭的时钟页，
+        // 于是屏幕上只有"时钟页向下退场、主面板就位"。
+        // 只在「时钟页还在」时这么设，正常从桌面点图标启动主面板不受影响。
+        if (ClockActivity.isShowing()) {
+            applyReturnFromClockTransition()
+        }
+
         // 全应用唯一的前台服务：连接从这里开始，通知权限没给也照常跑
         CoreService.start(this)
         requestNotificationPermissionIfNeeded()
@@ -393,6 +404,29 @@ class MainActivity : ComponentActivity() {
         }
 
     /**
+     * 「从时钟页返回主面板」这一条路的转场（任务 90JL8）。
+     *
+     * 口径：**主面板不动、时钟页倒放**。34+ 用新 API，26–33 退回 `overridePendingTransition`
+     * （在那个系统上它同样要"由被启动的一方在 onCreate 里设"才生效）。
+     *
+     * 为什么时钟页那边也设了 CLOSE：按返回（没有下一个页面）时走的是 CLOSE 转场，
+     * 那条路由时钟页自己的 CLOSE 规格负责；这里只管"有主面板接盘"的 OPEN 转场。
+     */
+    @Suppress("DEPRECATION")
+    private fun applyReturnFromClockTransition() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(
+                OVERRIDE_TRANSITION_OPEN,
+                R.anim.clock_page_none, // 主面板自己：不动
+                R.anim.clock_page_exit  // 正在关闭的时钟页：180ms 淡出 + 8dp 下滑
+            )
+        } else {
+            overridePendingTransition(R.anim.clock_page_none, R.anim.clock_page_exit)
+        }
+        Log.i(TAG, "从时钟页返回主面板：主面板保持不动，倒放交给时钟页（exit=180ms 淡出 + 8dp 下滑）")
+    }
+
+    /**
      * 只改系统栏图标的明暗，不动边到边设置（边到边在 onCreate 里设过一次就不再变）。
      *
      * 主题切到浅色时必须把图标换深色，否则白图标会消失在白底上 —— 这是「全面屏适配」的另一半：
@@ -445,17 +479,27 @@ class MainActivity : ComponentActivity() {
      *
      * 幂等：Activity 已经在 finish 时再调一次不会出事（[consoleFinished] 兜住重复调用）。
      *
-     * **任务 90JL8 起这里用 finish()，不再用 finishAndRemoveTask()**：
-     * 时钟页已经改成和主面板**同一个任务**；「移除任务」会把此刻可能已经在任务里的
-     * 时钟页一起拔掉（2026-11-27 实测过：时钟页画出来 0.6 秒就没了）。
-     * 只结束本页就够了 —— 主面板是任务的根页面，它一关，任务里若没有别的页面，
-     * 系统会自己把空任务从最近任务里移除；若时钟页还在，任务由时钟页继续持有。
+     * **任务 90JL8：收尾方式按模式分两种（见 [consoleExitAction]）**：
+     * - **桌搭模式**：只能 `finish()`。同任务下「移除任务」会把时钟页一起拔掉
+     *   （2026-11-27 实测：时钟页画出来 0.6 秒就没了）；
+     * - **桌面模式等**：必须 `finishAndRemoveTask()`。2026-11-29 真机修正 —— 只 `finish()` 时
+     *   任务变空后这台 ROM 不会把它从最近任务里收走，桌面模式下会多出一张 DeskLink 卡片，
+     *   而使用者明确要求桌面模式**继续隐藏**。
      */
     private fun finishConsole(reason: String) {
         if (consoleFinished) return
         consoleFinished = true
-        Log.i(TAG, "控制台退场（${reason}）：只结束主面板本身（任务交给时钟页/系统处理）")
-        finish()
+        when (consoleExitAction(ModeController.get(this).state.value.uiMode)) {
+            ConsoleExitAction.FINISH_AND_REMOVE_TASK -> {
+                Log.i(TAG, "控制台退场（${reason}）：结束主面板并从最近任务移除（桌面模式下不占卡片）")
+                finishAndRemoveTask()
+            }
+
+            ConsoleExitAction.FINISH_TASK -> {
+                Log.i(TAG, "控制台退场（${reason}）：只结束主面板本身（任务交给时钟页持有）")
+                finish()
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1522,6 +1566,30 @@ private const val BACKGROUND_TAG = "MainActivity"
  */
 internal fun shouldExitConsole(previous: UiMode, current: UiMode): Boolean =
     previous != current && current != UiMode.PANEL
+
+/**
+ * 控制台收尾时**怎么处理它所在的任务**（任务 90JL8，纯函数、有 JVM 单测）。
+ *
+ * 两个方向的要求刚好相反，所以必须分开：
+ * - **桌面模式**（以及任何非桌搭落点）：DeskLink 要继续"隐藏"，任务必须**从最近任务移除**
+ *   → [ConsoleExitAction.FINISH_AND_REMOVE_TASK]。2026-11-29 真机证明：只 `finish()` 时
+ *   空任务不会被这台 ROM 收走，最近任务里会多一张卡片；
+ * - **桌搭模式**：任务里有时钟页要接着显示，只能结束主面板自己
+ *   → [ConsoleExitAction.FINISH_TASK]。这时若删任务，时钟页会一起被拔掉（2026-11-27 实测）。
+ *
+ * @param current 收尾后要落到的模式（实际只会传 DESK / DESKTOP，PANEL 走安全分支）
+ */
+internal fun consoleExitAction(current: UiMode): ConsoleExitAction =
+    if (current == UiMode.DESK) ConsoleExitAction.FINISH_TASK else ConsoleExitAction.FINISH_AND_REMOVE_TASK
+
+/** 控制台收尾时对任务的处理方式，见 [consoleExitAction]。 */
+internal enum class ConsoleExitAction {
+    /** 结束主面板**并把任务从最近任务移除**（桌面模式：DeskLink 继续隐藏）。 */
+    FINISH_AND_REMOVE_TASK,
+
+    /** 只结束主面板自己，任务留给同一任务里的时钟页（桌搭模式）。 */
+    FINISH_TASK
+}
 
 /**
  * 主面板上的点击回调集合。

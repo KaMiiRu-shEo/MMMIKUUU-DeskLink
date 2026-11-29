@@ -222,9 +222,9 @@ class ModeControllerTest {
             return true
         }
 
-        /** 任务 90JL：收掉内部时钟页。 */
-        override suspend fun hideClock() {
-            clockCalls += "hide"
+        /** 任务 90JL：收掉内部时钟页；90JL8 起记录"要不要连任务一起移除"。 */
+        override suspend fun hideClock(removeTask: Boolean) {
+            clockCalls += if (removeTask) "hide+removeTask" else "hide"
             clockShown = false
         }
     }
@@ -1142,7 +1142,8 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.EnterDesktop)
         advanceUntilIdle()
 
-        assertEquals("必须调一次时钟页收尾", listOf("hide"), h.actions.clockCalls)
+        // 90JL8：桌面模式没有页面接盘 → 收尾时连任务一起移除（否则最近任务留空卡片）
+        assertEquals("必须调一次时钟页收尾（连任务移除）", listOf("hide+removeTask"), h.actions.clockCalls)
         assertFalse("收尾之后时钟页不该还显示着", h.actions.clockShown)
         assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
     }
@@ -1174,7 +1175,8 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.WsDown)
         advanceUntilIdle()
 
-        assertEquals("断链落点是主面板，时钟页必须一起收", listOf("hide"), h.actions.clockCalls)
+        // 90JL8：断链回面板不主动拉起主面板 → 没有页面接盘，任务一起移除
+        assertEquals("断链落点是主面板，时钟页必须一起收（连任务移除）", listOf("hide+removeTask"), h.actions.clockCalls)
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
     }
 
