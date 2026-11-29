@@ -373,4 +373,71 @@ class ClockEditFixTest {
         assertFalse("防烧屏漂移必须默认关闭（LCD 无收益，且会让编辑态位置跳）",
             com.mmmikuuu.desklink.ui.clock.CLOCK_DRIFT_ENABLED)
     }
+
+    /* ============================================================
+     * 2026-11-29 第五轮：内容宽度也要收缩（日期框比字宽 6.8 倍）
+     * ============================================================ */
+
+    /** date 的内容矩形宽度必须远小于框宽（框是满宽，字只占中间一小段）。 */
+    @Test
+    fun dateContentRectIsMuchNarrowerThanBox() {
+        val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0f, y = 0f, w = 1f, h = 0.125f)
+        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+
+        assertTrue("内容宽必须明显小于满框宽", content.width < box.width * 0.3f)
+        assertTrue("内容宽必须大于 0", content.width > 0f)
+        assertEquals("测量值约 430px，内容框应在 400–600px 之间",
+            true, content.width in 400f..600f)
+    }
+
+    /** 宽度收缩必须**水平居中**：左右留白相等，否则日期框会缩到左边去。 */
+    @Test
+    fun contentRectIsHorizontallyCentered() {
+        val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0f, y = 0f, w = 1f, h = 0.125f)
+        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+
+        assertEquals("左留白 = 右留白", box.left - content.left, content.right - box.right, 0.01f)
+        assertEquals("内容中心 = 框中心", box.center.x, content.center.x, 0.01f)
+    }
+
+    /** 宽度与高度**同时**居中：两个轴都不许偏。 */
+    @Test
+    fun contentRectIsCenteredOnBothAxes() {
+        ClockModuleKind.entries.forEach { kind ->
+            val m = ClockModule(id = "probe", kind = kind, x = 0.2f, y = 0.3f, w = 0.6f, h = 0.4f)
+            val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+            val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+            assertEquals("$kind 水平未居中", box.center.x, content.center.x, 0.01f)
+            assertEquals("$kind 垂直未居中", box.center.y, content.center.y, 0.01f)
+        }
+    }
+
+    /** time 与 seconds 的宽度不许收缩（一个填满框、一个横贯）。 */
+    @Test
+    fun timeAndSecondsKeepFullWidth() {
+        assertEquals(1f, ClockEditLogic.contentWidthRatio(ClockModuleKind.TIME), 0f)
+        assertEquals(1f, ClockEditLogic.contentWidthRatio(ClockModuleKind.SECONDS), 0f)
+    }
+
+    /** 所有类型的内容宽高比例都必须在 (0, 1]。 */
+    @Test
+    fun everyKindHasSaneContentWidthRatio() {
+        ClockModuleKind.entries.forEach { kind ->
+            val ratio = ClockEditLogic.contentWidthRatio(kind)
+            assertTrue("$kind 的宽度比例必须在 (0, 1]", ratio > 0f && ratio <= 1f)
+        }
+    }
+
+    /** 收窄之后热区仍然不小于 48dp（否则拖不住）。 */
+    @Test
+    fun contentTouchRectStaysTappableAfterShrink() {
+        ClockModuleKind.entries.forEach { kind ->
+            val m = ClockModule(id = "probe", kind = kind, x = 0.1f, y = 0.1f, w = 0.3f, h = 0.2f)
+            val touch = ClockEditLogic.contentTouchRect(m, areaW, areaH, 48f * 3.5f)
+            assertTrue("$kind 热区宽不小于 48dp", touch.width >= 48f * 3.5f - 0.01f)
+            assertTrue("$kind 热区高不小于 48dp", touch.height >= 48f * 3.5f - 0.01f)
+        }
+    }
 }

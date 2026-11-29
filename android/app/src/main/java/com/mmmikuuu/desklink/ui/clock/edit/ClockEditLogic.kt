@@ -285,13 +285,42 @@ internal object ClockEditLogic {
     }
 
     /**
-     * 一个模块的**内容矩形**（px）：宽度仍取整个框，高度收缩到内容占比，**垂直居中**。
+     * 每种模块的**内容宽占框宽的比例**（2026-11-29 新增：修「日期的外框长度明显超出内容」）。
+     *
+     * 为什么高度之外还要管宽度：`date` 的框是**满宽**（w = 1.0 = 2924px），
+     * 而「2026 年 11 月 29 日 星期日」实测只有 430px 宽 —— 框比字宽 **6.8 倍**，
+     * 编辑框画出来就是一整条横贯屏幕的框，左边一大片、右边一大片全是空的。
+     *
+     * 数值来源：按基准设备实测「文字像素宽 ÷ 框宽」标定（见各分支注释）。
+     * 只对**居中排版**的模块启用（date / status / brand / perf）：
+     * 它们的文字都在框里水平居中，所以内容区也居中收缩，位置不变。
+     * `time` 与 `seconds` 保持 1.0 —— 前者自己填满框，后者是横贯的秒线。
+     */
+    fun contentWidthRatio(kind: ClockModuleKind): Float = when (kind) {
+        // time：T6 的刻度尺是满框宽，内容就是框
+        ClockModuleKind.TIME -> 1f
+        // seconds：秒线从框中点向两侧生长，满宽
+        ClockModuleKind.SECONDS -> 1f
+        // date：实测文字 430px / 框 2924px ≈ 0.147，留 15% 余量取 0.17
+        ClockModuleKind.DATE -> 0.17f
+        // status：C2 一行约 532px / 框 573px ≈ 0.93，留余量取 0.96
+        ClockModuleKind.STATUS -> 0.96f
+        // brand：实测文字约 400px / 框 530px ≈ 0.75
+        ClockModuleKind.BRAND -> 0.78f
+        // perf：占位符很短，接真数据后会变长，给一半宽度
+        ClockModuleKind.PERF -> 0.55f
+    }
+
+    /**
+     * 一个模块的**内容矩形**（px）：宽高都收缩到内容占比，**水平 + 垂直双居中**。
      *
      * 三条口径：
-     * 1. 宽度不减：文字本来就按框宽排列（超宽走省略号），框宽就是内容宽；
-     * 2. 高度按 [contentHeightRatio] 收缩，垂直居中 —— 各模块的渲染都是「在框里居中」，
-     *    所以内容区也居中，两者才对得上；
-     * 3. 编辑框画在这个矩形上，**它才是用户看到的那个范围**。
+     * 1. 高度按 [contentHeightRatio] 收缩 —— 布局框是命中区，比字高得多（brand 198px 框 vs 42px 字）；
+     * 2. 宽度按 [contentWidthRatio] 收缩 —— 满宽模块（date）的框比字宽 6.8 倍；
+     * 3. **两个方向都居中**：各模块的渲染本来就是在框里居中排的，所以内容区也居中，
+     *    收缩之后位置不变，只是框收紧了。
+     *
+     * 编辑框 / 拖动热区 / 把手位置三者都基于这个矩形，所以「看到的框 = 拖得住的区域 = 把手所在的角」。
      */
     fun contentRectOf(
         module: ClockModule,
@@ -299,11 +328,16 @@ internal object ClockEditLogic {
         areaHeight: Float
     ): Rect {
         val box = pixelRectOf(module, areaWidth, areaHeight)
-        val ratio = contentHeightRatio(module.kind).coerceIn(0f, 1f)
-        val h = (box.height * ratio).coerceAtLeast(1f)
-        // 垂直居中：上下各留 (框高 - 内容高) / 2
+
+        val hRatio = contentHeightRatio(module.kind).coerceIn(0f, 1f)
+        val h = (box.height * hRatio).coerceAtLeast(1f)
         val top = box.top + (box.height - h) / 2f
-        return Rect(box.left, top, box.right, top + h)
+
+        val wRatio = contentWidthRatio(module.kind).coerceIn(0f, 1f)
+        val w = (box.width * wRatio).coerceAtLeast(1f)
+        val left = box.left + (box.width - w) / 2f
+
+        return Rect(left, top, left + w, top + h)
     }
 
     /**
