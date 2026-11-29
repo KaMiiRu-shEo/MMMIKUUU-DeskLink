@@ -209,8 +209,14 @@ internal fun ClockEditHost(
                     // 只记一次：之后每帧都拿它当参照，而不是跟着模块一起漂。
                     touch()
                     val m = session?.draft?.modules?.firstOrNull { it.id == id }
+                    // 90JL7 追加修复：虚影必须画在**用户看到的那个框**（内容矩形）上。
+                    //
+                    // 为什么：这里原来用 pixelRectOf（布局框）。布局框是命中区，比内容矩形大一圈
+                    // （time 大 186/203/21/49px、date 大 1126px），于是拖动时屏幕上会同时出现
+                    // 「实线框（内容矩形）」和「虚线框（布局框）」一大一小两个框 ——
+                    // 使用者 2026-11-29 反馈「移动吸附还是有问题，吸附的边框比模块边框大」就是它。
                     dragOrigins = if (m != null) {
-                        mapOf(id to ClockEditLogic.pixelRectOf(m, areaW, areaH))
+                        mapOf(id to ClockEditLogic.contentRectOf(m, areaW, areaH))
                     } else {
                         emptyMap()
                     }
