@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    任务 90JL8：退出时钟页的 180ms 淡出。
+    duration 必须与 ui/PageTransition.kt 的 PageTransition.EXIT_MS（180）一致，
+    ClockPageTransitionTest 会读这份 XML 做交叉校验。
+-->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromAlpha="1.0"
+    android:toAlpha="0.0"
+    android:duration="180"
+    android:interpolator="@android:interpolator/fast_out_linear_in" />

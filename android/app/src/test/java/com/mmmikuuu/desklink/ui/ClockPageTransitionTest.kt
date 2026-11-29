@@ -1,0 +1,156 @@
+package com.mmmikuuu.desklink.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.File
+
+/**
+ * 任务 90JL8 的纯逻辑单测：时钟页的页面过渡。
+ *
+ * 覆盖三件事：
+ * 1. **时长常量**：进入 220ms、退出 180ms（任务书 §五 的硬指标，改数字先改这里）；
+ * 2. **reduceMotion 目标直达**：开关打开时两个方向都是 0ms、`animated=false`
+ *    （不许出现「关了动效还在淡入」）；
+ * 3. **三份 XML 与常量不许各说各话**：动画资源的 duration 必须与常量逐字相等；
+ *    顺带守着 Manifest —— 时钟页一旦又被配成独立任务 / 排除出最近任务，这条会变红。
+ *
+ * 为什么读源码文件：`res/anim` 里的三份动画 XML 与 `AndroidManifest.xml` 都是**结构**而不是某个函数的
+ * 返回值，JVM 里拿不到 Android 资源表；用文件扫描才能在没有真机的时候也守住它们
+ * （同仓库 NoOrientationWritesTest 就是这么做的）。
+ */
+class ClockPageTransitionTest {
+
+    // ------------------------------------------------------------------
+    // ① 过渡时长常量
+    // ------------------------------------------------------------------
+
+    @Test
+    fun 进入220ms_退出180ms() {
+        assertEquals("进入时钟页必须是 220ms", 220, PageTransition.ENTER_MS)
+        assertEquals("退出时钟页必须是 180ms", 180, PageTransition.EXIT_MS)
+        assertEquals("「瞬时」就是 0ms", 0, PageTransition.NONE_MS)
+        assertTrue("进入方向必须比退出方向长（220 > 180）", PageTransition.ENTER_MS > PageTransition.EXIT_MS)
+    }
+
+    @Test
+    fun 正常动效_两个方向都带时长() {
+        val plan = PageTransition.plan(reduceMotion = false)
+        assertEquals("正常模式进入 220ms", 220, plan.enterMs)
+        assertEquals("正常模式退出 180ms", 180, plan.exitMs)
+        assertTrue("正常模式要播动画", plan.animated)
+    }
+
+    // ------------------------------------------------------------------
+    // ② reduceMotion 时目标直达
+    // ------------------------------------------------------------------
+
+    @Test
+    fun reduceMotion_目标直达_两个方向都是0ms() {
+        val plan = PageTransition.plan(reduceMotion = true)
+        assertEquals("reduceMotion 时进入时长必须是 0", 0, plan.enterMs)
+        assertEquals("reduceMotion 时退出时长必须是 0", 0, plan.exitMs)
+        assertFalse("reduceMotion 时必须标记为不播动画（调用方据此选 0ms 资源）", plan.animated)
+    }
+
+    @Test
+    fun reduceMotion_不改变开关本身() {
+        // 纯函数：同一输入多次调用必须一致，且不能把常量改掉（防止哪天写成可变字段）
+        repeat(3) {
+            assertEquals(PageTransition.Plan(0, 0, false), PageTransition.plan(reduceMotion = true))
+        }
+        assertEquals(PageTransition.ENTER_MS, 220)
+        assertEquals(PageTransition.EXIT_MS, 180)
+    }
+
+    // ------------------------------------------------------------------
+    // ③ XML / Manifest 结构守护
+    // ------------------------------------------------------------------
+
+    @Test
+    fun 淡入资源时长与常量一致() {
+        assertXmlDuration("clock_page_fade_in.xml", PageTransition.ENTER_MS)
+    }
+
+    @Test
+    fun 淡出资源时长与常量一致() {
+        assertXmlDuration("clock_page_fade_out.xml", PageTransition.EXIT_MS)
+    }
+
+    @Test
+    fun 无动画资源时长是0() {
+        // reduceMotion 时用的就是它：0ms 才算「瞬时」，不能写成 1ms 这种「几乎瞬时」
+        assertXmlDuration("clock_page_none.xml", PageTransition.NONE_MS)
+    }
+
+    @Test
+    fun 时钟页不再使用独立任务_也不再排除出最近任务() {
+        val manifest = locateMain("AndroidManifest.xml")
+        val text = try {
+            manifest.readText()
+        } catch (e: Exception) {
+            fail("读取 AndroidManifest.xml 失败：${manifest.path}（${e.message}）")
+            return
+        }
+        // 只取 ClockActivity 这一个节点（到第一个 "/>" 为止），别误伤 TransitionOverlay 等
+        val start = text.indexOf("android:name=\".ui.ClockActivity\"")
+        assertTrue("AndroidManifest.xml 里找不到 ClockActivity 节点", start >= 0)
+        val open = text.lastIndexOf("<activity", start)
+        val end = text.indexOf("/>", start)
+        assertTrue("ClockActivity 节点没有正常闭合（找不到 \"/>\"）", end > start)
+        val node = text.substring(open, end)
+
+        assertFalse(
+            "时钟页不许再配 taskAffinity（独立任务会让切换变成「切 App」）：\n$node",
+            node.contains("taskAffinity")
+        )
+        assertFalse(
+            "时钟页不许再配 excludeFromRecents（最近任务里要能看到 DeskLink）：\n$node",
+            node.contains("excludeFromRecents")
+        )
+        assertTrue(
+            "时钟页应当保留 launchMode=\"singleTop\"（连点不会叠出第二个）：\n$node",
+            node.contains("launchMode=\"singleTop\"")
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // 小工具
+    // ------------------------------------------------------------------
+
+    /** 读 `src/main/res/anim/<名字>`，断言里面的 `android:duration` 等于 [expectedMs]。 */
+    private fun assertXmlDuration(fileName: String, expectedMs: Int) {
+        val file = locateMain("res/anim/$fileName")
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            fail("读取动画资源失败：${file.path}（${e.message}）")
+            return
+        }
+        val match = Regex("android:duration=\"(\\d+)\"").find(text)
+            ?: fail("动画资源 ${file.path} 里没有 android:duration").let { return }
+        assertEquals(
+            "${file.path} 的 duration 必须与 PageTransition 的常量一致",
+            expectedMs,
+            match.groupValues[1].toInt()
+        )
+    }
+
+    /**
+     * 找 `src/main` 下的文件。
+     *
+     * Gradle 单测的工作目录通常是模块目录（`app/`），IDE 里可能是仓库根，两种都兜住。
+     */
+    private fun locateMain(relative: String): File {
+        val candidates = listOf(
+            File("src/main/$relative"),
+            File("app/src/main/$relative")
+        )
+        return candidates.firstOrNull { it.isFile }
+            ?: throw AssertionError(
+                "找不到 src/main/$relative（当前目录=${File(".").absolutePath}）"
+            )
+    }
+}

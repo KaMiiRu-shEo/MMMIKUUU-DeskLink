@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    任务 90JL8：进入时钟页的 220ms 淡入。
+    duration 必须与 ui/PageTransition.kt 的 PageTransition.ENTER_MS（220）一致，
+    ClockPageTransitionTest 会读这份 XML 做交叉校验（改一处忘另一处会变红）。
+    只动 alpha，不动位移：页面的渲染内容、布局、编辑手势都不受它影响。
+-->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromAlpha="0.0"
+    android:toAlpha="1.0"
+    android:duration="220"
+    android:interpolator="@android:interpolator/fast_out_slow_in" />

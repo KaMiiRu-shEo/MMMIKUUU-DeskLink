@@ -2,6 +2,7 @@ package com.mmmikuuu.desklink.ui
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
@@ -18,6 +19,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.ui.clock.SettingsDraft
@@ -72,6 +74,13 @@ class ClockActivity : ComponentActivity() {
         //    enableEdgeToEdge 必须早于 setContent（铁律 19）。
         enableEdgeToEdge()
         hideSystemBars()
+
+        // ⑤ 页面过渡（任务 90JL8）：进入 220ms 淡入、退出 180ms 淡出。
+        //    为什么现在才需要它：本页与主面板已经改成**同一个任务**（Manifest 里去了
+        //    taskAffinity 与 excludeFromRecents），系统不再播「App 之间」的任务切换动画，
+        //    于是我们自己补一层页面过渡，让「主面板 → 时钟」看起来是同一应用里翻了一页。
+        //    reduceMotion=true 时 enter/exit 都是 0ms（目标直达，见 PageTransition.plan）。
+        applyEnterTransition()
 
         // ④ 只读模式：模式一变（进桌面 / 回主面板 / 断链自动冻结）就自己退场，
         //    这是「时钟页不许留在后台」的第二道保险（第一道是状态机主动 finish）。
@@ -181,6 +190,93 @@ class ClockActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
+    // ------------------------------------------------------------------
+    // 页面过渡（任务 90JL8）
+    // ------------------------------------------------------------------
+
+    /**
+     * 本页关闭时补一次 180ms 淡出。
+     *
+     * 为什么要覆写 finish()：时钟页有三种退出方式 —— ① 用户按返回 / 手势返回；
+     * ② 状态机进「桌面模式」或「回主面板」时调 [finishIfShowing]；③ 模式不是桌搭时的自保关闭。
+     * 三条最终都会走到 finish()，所以把退场转场挂在这里，一处覆盖三条，不会漏。
+     *
+     * 先调 super.finish() 再设转场：这是 overridePendingTransition 的官方用法
+     * （"Call immediately after ... finish()"）；34+ 的 overrideActivityTransition
+     * 在 onCreate 里已经登记过关闭方向，这里再设一次是幂等的保险。
+     */
+    override fun finish() {
+        super.finish()
+        applyExitTransition()
+    }
+
+    /** 进入方向的过渡：本页淡入 220ms，同时压在下面的页面保持不动。 */
+    private fun applyEnterTransition() {
+        val plan = PageTransition.plan(reduceMotionNow())
+        val enter = if (plan.animated) R.anim.clock_page_fade_in else R.anim.clock_page_none
+        val hold = R.anim.clock_page_none
+        applyTransition(opening = true, enterAnim = enter, exitAnim = hold)
+        // 34+ 的关闭方向要在「关闭之前」登记好，否则那一刻再设可能已经晚了：
+        // 这里顺手把 CLOSE 也登记一次（26–33 不用，它们在 finish() 里现场设）。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            applyTransition(
+                opening = false,
+                enterAnim = hold,
+                exitAnim = if (plan.animated) R.anim.clock_page_fade_out else hold
+            )
+        }
+        Log.i(
+            TAG,
+            "页面过渡（进入）：淡入 ${plan.enterMs}ms、背景保持不动（reduceMotion=${!plan.animated}）"
+        )
+    }
+
+    /** 退出方向的过渡：本页淡出 180ms，不再等背景页面配合。 */
+    private fun applyExitTransition() {
+        val plan = PageTransition.plan(reduceMotionNow())
+        val hold = R.anim.clock_page_none
+        val exit = if (plan.animated) R.anim.clock_page_fade_out else hold
+        applyTransition(opening = false, enterAnim = hold, exitAnim = exit)
+        Log.i(
+            TAG,
+            "页面过渡（退出）：淡出 ${plan.exitMs}ms（reduceMotion=${!plan.animated}）"
+        )
+    }
+
+    /**
+     * 把「进入 / 退出」落到系统 API 上。
+     *
+     * - Android 14（API 34）起：`overridePendingTransition` 被标记为废弃，官方替代是
+     *   `overrideActivityTransition`，所以 targetSdk 34 的包在 34+ 上走新 API；
+     * - API 26–33：继续用 `overridePendingTransition`（新 API 在那些系统上不存在）。
+     *
+     * 两条路线上拿到的都是同一对资源 id，时长完全由 `res/anim/` 里的 XML 决定，
+     * 而 XML 的时长由 PageTransition 的常量交叉校验（见 ClockPageTransitionTest）。
+     *
+     * @param opening true = 本页正在打开；false = 本页正在关闭
+     * @param enterAnim 进入资源的动画（打开方）
+     * @param exitAnim 退场资源的动画（关闭方）
+     */
+    @Suppress("DEPRECATION")
+    private fun applyTransition(opening: Boolean, enterAnim: Int, exitAnim: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val type = if (opening) OVERRIDE_TRANSITION_OPEN else OVERRIDE_TRANSITION_CLOSE
+            overrideActivityTransition(type, enterAnim, exitAnim)
+        } else {
+            overridePendingTransition(enterAnim, exitAnim)
+        }
+    }
+
+    /**
+     * 当前「减少动效」开关。
+     *
+     * 只读进程内单例的 StateFlow（**不碰磁盘**，不是主线程 IO）：与 FloatingPanelView /
+     * TransitionOverlay 读法一致。设置还没从磁盘加载完时拿到的是默认值（false，有动画），
+     * 这是唯一一种会「该瞬时却动了」的边界，写进 90JL8 报告的可接受项。
+     */
+    private fun reduceMotionNow(): Boolean =
+        SettingsStore.get(applicationContext).settings.value.appearance.reduceMotion
+
     companion object {
         /** 日志 tag：`adb logcat -s ClockActivity`。 */
         const val TAG: String = "ClockActivity"
@@ -226,8 +322,17 @@ class ClockActivity : ComponentActivity() {
             }
             activity.runOnUiThread {
                 if (!activity.isFinishing) {
-                    Log.i(TAG, "离开桌搭：关闭内部时钟页，避免它留在后台被再次拉起")
-                    activity.finishAndRemoveTask()
+                    // 任务 90JL8：这里从 finishAndRemoveTask() 改成 finish()。
+                    //
+                    // 为什么必须改：同任务之后，「移除任务」= 把主面板所在的整个任务一起拔掉。
+                    // 实测路径是「悬浮面板点『回到主面板』」—— 它先投 ReturnToConsole，再立刻
+                    // startActivity(MainActivity)，而本方法的 hideClock 稍后才执行；旧写法会把
+                    // 刚刚起来的、已经在同一个任务里的主面板一起删掉（屏幕闪一下又回桌面）。
+                    // 只结束自己，任务交给系统判断：任务里还有主面板就留在最近任务里，
+                    // 没有别的页面就自动从最近任务消失（等价于原来想要的「不留孤零零的时钟」）。
+                    // 退场转场在 finish() 的覆写里补（180ms 淡出）。
+                    Log.i(TAG, "离开桌搭：关闭内部时钟页（只 finish 自己，不删任务）")
+                    activity.finish()
                 }
             }
         }

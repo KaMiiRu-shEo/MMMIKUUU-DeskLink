@@ -78,11 +78,27 @@
             - exported=false：只能由本应用（状态机）拉起，外部应用无法唤出时钟页；
             - launchMode="singleTop"：配合 startActivity 时的 CLEAR_TOP / SINGLE_TOP，
               连点切换也只会有一个时钟页，不会叠出第二个；
-            - taskAffinity="" + excludeFromRecents="true"：**必须是独立任务**。
-              真机实测（2026-11-27，任务 90JL）：时钟页如果留在主面板那个任务里，
-              主面板进模式后调 finishAndRemoveTask() 会把整个任务连根拔掉，
-              时钟页刚画出来 0.6 秒就被一起收掉（logcat：打开 21:29:58.796 → 关闭 21:29:59.465）。
-              独立任务之后两者互不牵连；同时它不占最近任务，用户不会看到孤零零的时钟；
+            - **2026-11-29（任务 90JL8）去掉了 taskAffinity="" 与 excludeFromRecents="true"**：
+              它们把时钟页放进**独立任务栈**，代价是① 系统播「任务切换动画」（App 之间那种），
+              不像同一个应用里翻页；② 切任务时状态栏 / 导航栏会整块重建、闪一下；
+              ③ 最近任务里根本看不到 DeskLink。这三条合起来的观感就是「像在两个应用之间切」，
+              比当初那条收益（不让后台主面板被一起拉到前台）重要得多。
+              同任务之后，进入 / 退出走 ui/PageTransition 的 220ms 淡入 / 180ms 淡出
+              （reduceMotion=true 时瞬时），最近任务里 DeskLink 作为一张卡片可见。
+              **当初为什么独立任务**（保留这段历史，别再踩一遍）：真机实测（2026-11-27，任务 90JL）
+              主面板进模式后调 finishAndRemoveTask() 会把整个任务连根拔掉，时钟页刚画出来
+              0.6 秒就一起被收掉（logcat：打开 21:29:58.796 → 关闭 21:29:59.465）。
+              同任务之后这一条改由**收尾顺序**解决，而不是靠拆任务：
+              · MainActivity 离开控制台改用 finish()（只关自己，不删任务）；
+              · ClockActivity 被状态机收掉也用 finish()，不再 finishAndRemoveTask()；
+              · 主面板一旦被时钟页盖住（onStop 且模式=DESK）立刻 finish()，
+                这样「退出时钟」时任务里不会还压着一个活着的主面板。
+              **同任务后必须验证（缺一条都不算过，步骤见 docs/验收报告/90JL8-报告.md）**：
+              ① 主面板 → 时钟 → 主面板，观感是同一应用内的页面切换（录屏）；
+              ② 最近任务里 DeskLink **有且只有一张**卡片，进出时钟后仍是一张；
+              ③ 时钟页按返回 / 被状态机收掉时，**不会**露出还活着的主面板；
+              ④ 进出有 220ms 淡入 / 180ms 淡出，reduceMotion=true 时瞬时；
+              ⑤ 状态栏 / 导航栏不再整块重建闪烁。
             - configChanges：横竖屏、尺寸变化时不重建（避免重建那一瞬黑一下）。
         -->
         <activity
@@ -91,8 +107,6 @@
             android:label="@string/clock_screen_label"
             android:launchMode="singleTop"
             android:screenOrientation="fullSensor"
-            android:taskAffinity=""
-            android:excludeFromRecents="true"
             tools:ignore="DiscouragedApi"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 

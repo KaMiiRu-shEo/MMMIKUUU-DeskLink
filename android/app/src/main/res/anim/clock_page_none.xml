@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    任务 90JL8：「不播动画」的占位资源（0ms，alpha 保持不变）。
+
+    两种用法：
+    1. `appearance.reduceMotion=true` 时，进入 / 退出都用它 —— 不新建动画器、不插一帧过渡，
+       目标状态直达；
+    2. 进入时钟页时，压在下面的主面板窗口用它「保持不动」，让时钟页的淡入是**盖在**
+       主面板上完成的，而不是先让主面板闪掉再淡入。
+
+    不用 `overridePendingTransition(0, 0)` 那种「资源 id 传 0」的写法：0 在不同 ROM 上的
+    含义（默认动画 / 无动画）不一致，传一份明确 0ms 的资源更可控。
+    duration 必须是 0，ClockPageTransitionTest 会校验。
+-->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromAlpha="1.0"
+    android:toAlpha="1.0"
+    android:duration="0" />

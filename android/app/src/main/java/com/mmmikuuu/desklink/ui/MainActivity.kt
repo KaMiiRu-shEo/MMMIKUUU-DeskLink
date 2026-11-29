@@ -180,7 +180,8 @@ class MainActivity : ComponentActivity() {
      * 控制台是否已经请求过收尾（任务 90A）。
      *
      * 为什么要这个标记：主面板点按钮会立刻收尾，紧接着「模式离开 PANEL」的状态观察者还会再收到一次，
-     * 没有标记就会重复 `finishAndRemoveTask()`。它只是去重，不参与任何业务判断。
+     * 没有标记就会重复 `finish()`（任务 90JL8 之前是 `finishAndRemoveTask()`）。
+     * 它只是去重，不参与任何业务判断。
      */
     @Volatile
     private var consoleFinished = false
@@ -264,6 +265,16 @@ class MainActivity : ComponentActivity() {
     /** 面板不可见 → 轮询立刻停（内部取消 HTTP 调用，1 秒内停住）。 */
     override fun onStop() {
         Log.i(TAG, "主面板不可见 → 停止 /status 轮询")
+        // 任务 90JL8（硬性要求 3：退出时钟时**不许**把后台的主面板带出来）：
+        // 时钟页一盖住本页，主面板就必须立刻结束自己。
+        //
+        // 为什么不能在「桌搭动作跑完」才收（那是原有逻辑）：桌搭动作要解冻 + 等 1 秒 + 拉起，
+        // 这段时间里本页还活在时钟页下面 —— 用户这时按返回，露出来的就是主面板，
+        // 看起来像「退出时钟又跳回了另一个 App」。onStop 发生在时钟页真正盖住本页之后，
+        // 此刻 finish() 不会露出系统桌面，也不会再有这个窗口。
+        if (!consoleFinished && ModeController.get(this).state.value.uiMode == UiMode.DESK) {
+            finishConsole("时钟页已盖住本页（桌搭模式），主面板退出任务，避免退出时钟时被翻出来")
+        }
         // 任务 90C 追加（2026-11-19）：主面板被 Home / 其他 App / 进模式顶走后，把入口小条放回来
         SidebarOverlay.onMainPanelHidden(this)
         PcStateProvider.setPanelVisible(false)
@@ -398,7 +409,7 @@ class MainActivity : ComponentActivity() {
      *
      * 为什么移除：控制台只是起点，进入桌面/桌搭之后用户不该再把它当成一个还可以「返回」的页面；
      * 留在最近任务里既容易误触（一划又回到面板），也会和桌搭模式抢前台。
-     * 前台服务、悬浮小条、状态机都不依赖这个 Activity，finishAndRemoveTask() 不会影响它们。
+     * 前台服务、悬浮小条、状态机都不依赖这个 Activity，关掉它不会影响它们。
      *
      * 任务 90A：这里不再自己调 finishAndRemoveTask()，而是和「悬浮面板进模式」那条路径
      * 共用同一个收尾方法 [finishConsole]（悬浮面板那条由 MainPanelScreen 里的状态观察者触发）。
@@ -414,15 +425,17 @@ class MainActivity : ComponentActivity() {
         // 进桌搭时**不能**立刻 finish —— 否则本页面一关，下面就是系统桌面，屏幕上会先闪一下
         // 桌面再被时钟替换掉。这里改成等桌搭动作（解冻 + 启动 + 置顶）跑完，由
         // [MainPanelScreen] 里的状态观察者统一收尾；进桌面模式仍然按下即收尾。
+        // 任务 90JL8：收尾改成「只关自己」之后，这里更不需要提前关 —— 时钟页一盖住本页，
+        // onStop 里就会立刻 finish()，露出桌面的窗口比原来还短。
         if (event == ModeEvent.EnterDesk) {
-            Log.i(TAG, "进桌搭：先不收尾，等桌搭动作完成后再移除本任务（避免露出桌面）")
+            Log.i(TAG, "进桌搭：先不收尾，等时钟页盖住本页后由 onStop 收尾（避免露出桌面）")
             return
         }
         finishConsole("从主面板进模式：${event.name}")
     }
 
     /**
-     * 控制台的**唯一收尾实现**（任务 90A）：记一行日志，然后把本任务从「最近任务」移除。
+     * 控制台的**唯一收尾实现**（任务 90A）：记一行日志，然后结束主面板自己。
      *
      * 两个触发点都只调这一个方法，别的任何地方都不许再直接调 finishAndRemoveTask()：
      * 1. **主面板**点「桌面模式 / 桌搭模式」→ [leaveConsole] 投完事件立刻收尾
@@ -431,12 +444,18 @@ class MainActivity : ComponentActivity() {
      *    ModeController.state 观察者在模式真正离开 PANEL 时收尾。
      *
      * 幂等：Activity 已经在 finish 时再调一次不会出事（[consoleFinished] 兜住重复调用）。
+     *
+     * **任务 90JL8 起这里用 finish()，不再用 finishAndRemoveTask()**：
+     * 时钟页已经改成和主面板**同一个任务**；「移除任务」会把此刻可能已经在任务里的
+     * 时钟页一起拔掉（2026-11-27 实测过：时钟页画出来 0.6 秒就没了）。
+     * 只结束本页就够了 —— 主面板是任务的根页面，它一关，任务里若没有别的页面，
+     * 系统会自己把空任务从最近任务里移除；若时钟页还在，任务由时钟页继续持有。
      */
     private fun finishConsole(reason: String) {
         if (consoleFinished) return
         consoleFinished = true
-        Log.i(TAG, "控制台退场（${reason}）：已从最近任务移除")
-        finishAndRemoveTask()
+        Log.i(TAG, "控制台退场（${reason}）：只结束主面板本身（任务交给时钟页/系统处理）")
+        finish()
     }
 
     // ------------------------------------------------------------------
