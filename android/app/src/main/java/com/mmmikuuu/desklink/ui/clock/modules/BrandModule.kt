@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
@@ -83,14 +84,26 @@ private fun VerticalBrand(
 ) {
     val t = LocalTokens.current
     val density = LocalDensity.current
-    // 竖排时字号按**框宽**收：一行一个字的宽度就是框宽
-    val fontPx = (slot.width * 0.72f).coerceAtLeast(1f)
     val name = stringResource(R.string.clock_brand_name)
+
+    // 字号必须**同时**满足两个方向，取较小者（2026-11-29 真机修正）：
+    // ① 横向：一个字不许比框宽还宽（否则左右被裁）；
+    // ② 纵向：8 个字竖排的总高不许超过框高。
+    //
+    // 上一版只按宽度算（`width × 0.72`），于是 0.05 宽的框算出约 100px 的字，
+    // 8 个字叠起来 800px，远超 0.16 高的框（约 230px）—— 真机上只露出最上面两个「M」。
+    // 宽度用 0.92 而不是 0.78：竖排侧标的框只有 0.05 宽（≈146px），
+    // 留太多余量字会小到看不清（2026-11-29 第一次修正后实测就是"能显示但太小"）。
+    // 高度按字数均分，同样是"刚好放下"，不额外留白。
+    val byWidth = slot.width * 0.92f
+    val byHeight = if (name.isEmpty()) byWidth else slot.height / name.length
+    val fontPx = minOf(byWidth, byHeight).coerceAtLeast(1f)
 
     Column(
         modifier = modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        // 字距为 0：竖排时行与行之间不该有额外空隙，否则 8 个字又会超出框高
+        verticalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterVertically)
     ) {
         name.forEach { ch ->
             Text(

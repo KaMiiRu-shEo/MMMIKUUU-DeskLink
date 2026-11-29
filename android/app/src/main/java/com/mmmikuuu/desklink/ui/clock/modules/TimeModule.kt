@@ -326,20 +326,28 @@ private fun StackedTime(
     val minuteText = ClockLogic.pad2(tick.minute)
     val labelSizePx = with(density) { Tokens.Font.caption.toPx() } * slot.scale
 
-    // 每列可用高 = 框高 - 列头 - 间距；数字字号取列宽/列高能容纳的较小值
-    val labelH = labelSizePx * 1.4f
-    val gap = slot.height * 0.04f
-    val numberAreaH = (slot.height - labelH * 2 - gap * 2).coerceAtLeast(1f)
+    // 每列可用高 = 框高 - 列头（上下各一条） - 间距；数字字号取列宽与列高的较小值。
+    //
+    // 2026-11-29 真机修正：上一版把 numberAreaH 当成"数字行框高"传给按高度收字号，
+    // 但列头占掉的高度算重复了（labelH 只该扣一次，不是两次），而且没有把
+    // 「数字本身的行高」和「列头」分开算 —— 结果 1503 的 "3" 被切在框外。
+    // 现在改为：列头各占一行、数字独占剩下的全部高度，且宽高都只收一次。
+    val labelH = labelSizePx * 1.6f
+    val gap = slot.height * 0.03f
+    val numberAreaH = (slot.height - labelH - gap * 2f).coerceAtLeast(1f)
 
-    val fontPx = remember(hourText, colWidthPx, numberAreaH, slot.scale) {
-        // 先按列宽套一版，再按高度收一次 —— 两个方向都不许溢出
-        val byWidth = measureFittingFont(measurer, hourText, colWidthPx * 0.92f, density, numberAreaH)
-        byWidth.coerceAtLeast(1f)
+    val fontPx = remember(hourText, colWidthPx, numberAreaH) {
+        measureFittingFont(
+            measurer = measurer,
+            text = hourText,
+            maxWidthPx = colWidthPx * 0.88f,
+            density = density,
+            maxHeightPx = numberAreaH
+        ).coerceAtLeast(1f)
     }
 
     Row(
         modifier = modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 时
