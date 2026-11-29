@@ -304,7 +304,8 @@ class ClockEditFixTest {
     fun contentRectAppliesFourIndependentInsets() {
         val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0.2f, y = 0.2f, w = 0.4f, h = 0.3f)
         val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
-        val ins = ClockEditLogic.contentInsetsOf(ClockModuleKind.DATE)
+        // 90JL7：insets 现在按**变体**算（D1 是「尺寸固定」型），所以要传模块而不是类型
+        val ins = ClockEditLogic.contentInsetsOf(m)
         val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
 
         assertEquals("左边 = 框左边 + 框宽 × 左内缩", box.left + box.width * ins.left, content.left, 0.001f)
@@ -596,10 +597,16 @@ class ClockEditFixTest {
         }
     }
 
-    /** 缩放松手后，内容矩形的右/下边也必须落在格线上。 */
+    /**
+     * 缩放松手后，**随框缩放**的变体（T6 / C2）的内容右/下边必须落在格线上。
+     *
+     * 90JL7：D1 / B1 / C1 / P1 这些「尺寸固定」的变体（ContentSpec.ByAreaSize）在缩放时
+     * 内容尺寸不变（字号是死的），只有位置变化 —— 它们的右/下边不可能跟着格子走，
+     * 所以这里只验随框缩放的变体；固定尺寸的单独在下面一个用例里验。
+     */
     @Test
     fun resizeSnapsContentRectRightAndBottomToGrid() {
-        listOf(ClockModuleKind.DATE, ClockModuleKind.STATUS, ClockModuleKind.BRAND).forEach { kind ->
+        listOf(ClockModuleKind.TIME, ClockModuleKind.STATUS).forEach { kind ->
             val m = ClockModule(id = "probe", kind = kind, x = 0.11f, y = 0.13f, w = 0.35f, h = 0.2f)
             val after = ClockEditLogic.resizedByHandle(m, areaW * 0.03f, areaH * 0.03f, areaW, areaH)
             val content = ClockEditLogic.contentRectOf(after, areaW, areaH)
@@ -615,6 +622,51 @@ class ClockEditFixTest {
                 0f, distanceToNearestGridLine(bottomNorm), 0.02f
             )
         }
+    }
+
+    /**
+     * 「尺寸固定」型内容（D1/B1/C1/P）的框**与模块框大小无关** —— 这是 90JL7 的新模型。
+     *
+     * 为什么必须钉住：同一个 D1 在「默认定稿」里框是 876×180、在「仪表读数」里是 2921×86，
+     * 旧的「按比例内缩」必然有一边对不上；改成「内容尺寸 = 可用区比例 + 对齐」之后两边都对。
+     */
+    @Test
+    fun fixedSizeContentIgnoresBoxSize() {
+        val small = ClockModule(id = "d", kind = ClockModuleKind.DATE, x = 0f, y = 0f, w = 0.3f, h = 0.125f, style = "D1")
+        val big = ClockModule(id = "d", kind = ClockModuleKind.DATE, x = 0f, y = 0.02f, w = 1.0f, h = 0.06f, style = "D1")
+        val a = ClockEditLogic.contentRectOf(small, areaW, areaH)
+        val b = ClockEditLogic.contentRectOf(big, areaW, areaH)
+        assertEquals("D1 的框宽与模块框大小无关", a.width, b.width, 1f)
+        assertEquals("D1 的框高与模块框大小无关", a.height, b.height, 1f)
+        assertEquals("D1 宽 ≈ 可用区的 0.227", areaW * 0.227f, a.width, 2f)
+        assertEquals("D1 在框里居中", a.center.x, ClockEditLogic.pixelRectOf(small, areaW, areaH).center.x, 1f)
+    }
+
+    /** 三套预设里每个变体的内容框都必须「贴住墨迹」：抽查 4 个非默认变体的标定值。 */
+    @Test
+    fun nonDefaultVariantsUseTheirOwnCalibration() {
+        fun m(kind: ClockModuleKind, style: String, w: Float, h: Float) =
+            ClockModule(id = "p", kind = kind, x = 0.2f, y = 0.2f, w = w, h = h, style = style)
+
+        val t5 = ClockEditLogic.contentInsetsOf(m(ClockModuleKind.TIME, "T5", 0.22f, 0.62f))
+        assertEquals("T5 左内缩", 0.0649f, t5.left, 0.002f)
+        assertEquals("T5 上内缩", 0.2056f, t5.top, 0.002f)
+
+        val d2 = ClockEditLogic.contentInsetsOf(m(ClockModuleKind.DATE, "D2", 0.12f, 0.24f))
+        assertEquals("D2 左内缩", 0.0439f, d2.left, 0.002f)
+
+        val c5 = ClockEditLogic.contentInsetsOf(m(ClockModuleKind.STATUS, "C5", 0.26f, 0.05f))
+        assertEquals("C5 左内缩", 0.0946f, c5.left, 0.002f)
+
+        val b3 = ClockEditLogic.contentInsetsOf(m(ClockModuleKind.BRAND, "B3", 0.05f, 0.16f))
+        assertEquals("B3 左内缩", 0.4331f, b3.left, 0.002f)
+
+        val t2 = ClockEditLogic.contentInsetsOf(m(ClockModuleKind.TIME, "T2", 0.84f, 0.60f))
+        assertEquals("T2 左内缩", 0.2573f, t2.left, 0.002f)
+
+        // 未登记 / 空串 → 回到该类型的默认口径（T6）
+        val t0 = ClockEditLogic.contentInsetsOf(m(ClockModuleKind.TIME, "", 0.7585f, 0.6646f))
+        assertEquals("空 style 回落 T6", 0.0465f, t0.left, 0.002f)
     }
 
     /** 吸附之后仍然不许出屏。 */

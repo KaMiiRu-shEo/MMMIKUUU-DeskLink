@@ -120,7 +120,7 @@ internal object ClockEditLogic {
      * （使用者 2026-11-29：「为什么右下角的版本模块上下不能贴边」）。
      */
     fun clampContentStartX(start: Float, module: ClockModule): Float {
-        val insets = contentInsetsOf(module.kind)
+        val insets = contentInsetsOf(module)
         val min = -module.w * insets.left
         val max = 1f - module.w * (1f - insets.right)
         return start.coerceIn(min, max.coerceAtLeast(min))
@@ -128,7 +128,7 @@ internal object ClockEditLogic {
 
     /** 纵向钳制：与 [clampContentStartX] 对称。 */
     fun clampContentStartY(start: Float, module: ClockModule): Float {
-        val insets = contentInsetsOf(module.kind)
+        val insets = contentInsetsOf(module)
         val min = -module.h * insets.top
         val max = 1f - module.h * (1f - insets.bottom)
         return start.coerceIn(min, max.coerceAtLeast(min))
@@ -160,7 +160,7 @@ internal object ClockEditLogic {
         // 换过来之后：**内容矩形的边精确落在格线上**，而它正是用户看到的框。
         // 90JL7：内缩量改成**四边各自**的比例（内容不一定在框里居中，见 [contentInsetsOf]），
         // 所以这里只用左 / 上两条边，右边 / 下边由 [resizedByHandle] 负责。
-        val insets = contentInsetsOf(module.kind)
+        val insets = contentInsetsOf(module)
         val insetX = module.w * insets.left
         val insetY = module.h * insets.top
         // 90JL7：钳制基准从「布局框」换成「内容矩形」—— 允许布局框出屏，只保证外边框不出屏。
@@ -254,11 +254,11 @@ internal object ClockEditLogic {
      * `x + w × 左内缩`；两者差一个内缩量。若准星还按 module.x 画，线就会落在框外。
      */
     fun contentLeftNorm(module: ClockModule): Float =
-        module.x + module.w * contentInsetsOf(module.kind).left
+        module.x + module.w * contentInsetsOf(module).left
 
     /** 内容矩形上边（归一化）。与 [contentLeftNorm] 同理。 */
     fun contentTopNorm(module: ClockModule): Float =
-        module.y + module.h * contentInsetsOf(module.kind).top
+        module.y + module.h * contentInsetsOf(module).top
 
     /** 显隐方块的边长：16dp。与 [com.mmmikuuu.desklink.ui.clock.edit.ClockEditOverlay] 的同名常量一值。 */
     const val TOGGLE_DP: Int = 16
@@ -381,6 +381,120 @@ internal object ClockEditLogic {
         ClockModuleKind.BRAND -> ContentInsets(left = 0.2288f, top = 0.4091f, right = 0f, bottom = 0.4192f)
     }
 
+    /* ============================================================
+     * 90JL7 追加：按**变体**标定内容矩形（使用者：「所有变体都按这个标准」）
+     * ========================================================== */
+
+    /** 内容块的横向摆放方式（尺寸固定的变体才有意义）。 */
+    enum class AlignX { START, CENTER, END }
+
+    /**
+     * 内容矩形的两种标定方式。
+     *
+     * 为什么不能只用「四边内缩比例」：真机量下来内容有两种截然不同的性质 ——
+     * 1. **随框缩放**：T6 的数字由框高算字号、T5/T2 两列填满框、D2 按框自动缩、C5 胶囊 ——
+     *    这类用「四边内缩比例」正好；
+     * 2. **尺寸固定**：D1 的日期是死字号、B1 的版本号、C1 的圆点、P1/P4 的占位符 ——
+     *    字有多大由字体和字符串决定，跟框无关。同一个 D1 在「默认定稿」里框是 876×180、
+     *    在「仪表读数」里框是 2921×86，用一套比例去收必然有一边对不上。
+     *    这类改成「内容尺寸 = 可用区域的比例 + 对齐方式」，框多大都能摆对。
+     */
+    sealed interface ContentSpec {
+        /** 四边内缩比例（随框缩放的变体）。 */
+        data class ByInsets(val insets: ContentInsets) : ContentSpec
+
+        /**
+         * 尺寸固定的内容块：宽高按**可用区域**的比例给（换密度 / 分辨率不失真），
+         * 在框内按 [alignX] 摆放、垂直居中。
+         */
+        data class ByAreaSize(
+            val w: Float,
+            val h: Float,
+            val alignX: AlignX
+        ) : ContentSpec
+    }
+
+    /**
+     * 按 **(类型, 变体短码)** 给内容标定。空串 / 未知短码走该类型的默认口径。
+     *
+     * 数值来源：2026-11-29 真机（3200×1440、560dpi）分别套用三套预设后逐模块量的
+     * 「内容墨迹外接矩形 ÷ 模块框」，原始数据见报告 §五.6。
+     */
+    fun contentSpecOf(kind: ClockModuleKind, style: String): ContentSpec {
+        val s = style.trim().uppercase()
+        return when (kind) {
+            ClockModuleKind.TIME -> when (s) {
+                // T2 读数板：大数字居中 + 右下角秒数 → 墨迹偏左（左 0.257 / 右 0.014）
+                "T2" -> ContentSpec.ByInsets(ContentInsets(left = 0.2573f, top = 0.2958f, right = 0.0144f, bottom = 0f))
+                // T5 竖排两列：两列几乎填满框
+                "T5" -> ContentSpec.ByInsets(ContentInsets(left = 0.0649f, top = 0.2056f, right = 0.0559f, bottom = 0.1996f))
+                // T6 日刻度（默认）：数字按「框高 ÷ 1.31」居中
+                else -> ContentSpec.ByInsets(ContentInsets(left = 0.0465f, top = 0.2017f, right = 0.0465f, bottom = 0.1933f))
+            }
+            // 刻度尺 / 秒线：内容就是框本身
+            ClockModuleKind.RAIL, ClockModuleKind.SECONDS -> ContentSpec.ByInsets(ContentInsets(0f, 0f, 0f, 0f))
+            ClockModuleKind.DATE -> when (s) {
+                // D2 竖排四行：按框自动缩，填满框
+                "D2" -> ContentSpec.ByInsets(ContentInsets(left = 0.0439f, top = 0.0584f, right = 0.0774f, bottom = 0.1314f))
+                // D1 单行：死字号，墨迹 663×53（占可用区 0.2270 × 0.0368），居中
+                else -> ContentSpec.ByAreaSize(w = 0.2270f, h = 0.0368f, alignX = AlignX.CENTER)
+            }
+            ClockModuleKind.STATUS -> when (s) {
+                // C1 圆点：直径固定（占可用区 0.0096 × 0.0194），居中
+                "C1" -> ContentSpec.ByAreaSize(w = 0.0096f, h = 0.0194f, alignX = AlignX.CENTER)
+                // C5 胶囊徽标：随框，左右各收一点点
+                "C5" -> ContentSpec.ByInsets(ContentInsets(left = 0.0946f, top = 0f, right = 0.0772f, bottom = 0.0194f))
+                // C2 文字行（默认）：圆点 + 电脑名靠左排，宽度随电脑名变 → 仍按比例
+                else -> ContentSpec.ByInsets(ContentInsets(left = 0f, top = 0.1444f, right = 0.0290f, bottom = 0.2667f))
+            }
+            ClockModuleKind.PERF -> when (s) {
+                "P4" -> ContentSpec.ByAreaSize(w = 0.0178f, h = 0.0500f, alignX = AlignX.START)
+                "P3", "P5" -> ContentSpec.ByInsets(ContentInsets(0f, 0f, 0f, 0f))
+                else -> ContentSpec.ByAreaSize(w = 0.0103f, h = 0.0583f, alignX = AlignX.START)
+            }
+            ClockModuleKind.BRAND -> when (s) {
+                // B3 竖排侧标：逐字排、按框自动缩
+                "B3" -> ContentSpec.ByInsets(ContentInsets(left = 0.4331f, top = 0.0399f, right = 0.2382f, bottom = 0.0269f))
+                // B1 版本号：死字号、靠框右边排；墨迹 402×33（占可用区 0.1376 × 0.0229）
+                else -> ContentSpec.ByAreaSize(w = 0.1376f, h = 0.0229f, alignX = AlignX.END)
+            }
+        }
+    }
+
+    /**
+     * 某个模块的内容外接矩形（以「框四边内缩比例」表达，供吸附 / 热区 / 把手共用）。
+     *
+     * [ContentSpec.ByAreaSize] 在这里换算成比例：内容宽高按可用区的比例给出，
+     * 在框内居中 / 左对齐 / 右对齐，除出来的留白就是内缩比例。
+     * 于是同一个变体在**不同大小的框**里都能摆对（D1 在 876×180 与 2921×86 两个预设里都成立）。
+     */
+    fun contentInsetsOf(module: ClockModule): ContentInsets {
+        val w = module.w.coerceAtLeast(ClockModule.MIN_SIZE)
+        val h = module.h.coerceAtLeast(ClockModule.MIN_SIZE)
+        return when (val spec = contentSpecOf(module.kind, module.style)) {
+            is ContentSpec.ByInsets -> spec.insets
+            is ContentSpec.ByAreaSize -> {
+                // 这类内容的字号会乘 module.scale（双指捏合），所以内容尺寸也要跟着乘 ——
+                // 否则捏合放大日期之后框不会变大（字从框里跑出去）。
+                val sc = module.scale.coerceAtLeast(0.1f)
+                val cw = (spec.w * sc).coerceAtMost(w)
+                val ch = (spec.h * sc).coerceAtMost(h)
+                val lx = when (spec.alignX) {
+                    AlignX.START -> 0f
+                    AlignX.CENTER -> (w - cw) / 2f
+                    AlignX.END -> w - cw
+                }
+                val ty = (h - ch) / 2f
+                ContentInsets(
+                    left = lx / w,
+                    top = ty / h,
+                    right = (w - cw - lx) / w,
+                    bottom = (h - ch - ty) / h
+                )
+            }
+        }
+    }
+
     /**
      * 内容外接矩形：布局框按 [contentInsetsOf] 四边内缩。
      *
@@ -392,7 +506,7 @@ internal object ClockEditLogic {
         areaHeight: Float
     ): Rect {
         val box = pixelRectOf(module, areaWidth, areaHeight)
-        val insets = contentInsetsOf(module.kind)
+        val insets = contentInsetsOf(module)
 
         val left = box.left + box.width * insets.left
         val top = box.top + box.height * insets.top
@@ -613,7 +727,7 @@ internal object ClockEditLogic {
         //    现在把"能用多大"也算进系数上限里，保证 w / h 永远同一个比例。
         // 90JL7：上限也按**内容矩形**算（内容右边 / 下边贴到可用区边即可，布局框可以探出去）。
         // 与 settle 同一口径，否则会出现「拖能动到边、缩却缩不出去」的不一致。
-        val resizeInsets = contentInsetsOf(module.kind)
+        val resizeInsets = contentInsetsOf(module)
         val rightFactor = (1f - resizeInsets.right).coerceAtLeast(0.05f)
         val bottomFactor = (1f - resizeInsets.bottom).coerceAtLeast(0.05f)
         val maxW = ((1f - module.x) / rightFactor).coerceIn(ClockModule.MIN_SIZE, 1f)
