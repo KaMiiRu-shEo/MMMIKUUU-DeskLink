@@ -103,13 +103,14 @@ class ClockEditFixTest {
         assertTrue("框宽不许小于 MIN_SIZE", tiny.w >= ClockModule.MIN_SIZE);
         assertTrue("框高不许小于 MIN_SIZE", tiny.h >= ClockModule.MIN_SIZE);
 
-        // 贴着右下角的模块放大：x + w / y + h 不许超过 1
+        // 贴着右下角的模块放大：**内容矩形**的右边 / 下边不许出屏（布局框可以探出去，90JL7 起）
         val atCorner = module(x = 0.7f, y = 0.7f, w = 0.3f, h = 0.3f)
         val grown = ClockEditLogic.resizedByHandle(
             atCorner, areaW * 2f, areaH * 2f, areaW, areaH
         );
-        assertTrue("右边不许出屏", grown.x + grown.w <= 1.0001f);
-        assertTrue("下边不许出屏", grown.y + grown.h <= 1.0001f);
+        val grownContent = ClockEditLogic.contentRectOf(grown, areaW, areaH)
+        assertTrue("内容右边不许出屏", grownContent.right <= areaW * 1.0001f);
+        assertTrue("内容下边不许出屏", grownContent.bottom <= areaH * 1.0001f);
     }
 
     /** 位移为 0 = 什么都不变（按一下不动不会让模块抖一下）。 */
@@ -212,11 +213,13 @@ class ClockEditFixTest {
         val start = module(x = 0.7f, y = 0.7f, w = 0.3f, h = 0.3f, scale = 1f)
         val after = ClockEditLogic.resizedByHandle(start, areaW * 2f, areaH * 2f, areaW, areaH)
 
-        assertTrue("右边不许出屏", after.x + after.w <= 1f + 0.0001f)
-        assertTrue("下边不许出屏", after.y + after.h <= 1f + 0.0001f)
-        // 两个轴各自贴格线，倍率允许一格以内的偏差（见上一个用例的说明）
+        // 90JL7：钳制基准是内容矩形，布局框允许探出屏幕
+        val content = ClockEditLogic.contentRectOf(after, areaW, areaH)
+        assertTrue("内容右边不许出屏", content.right <= areaW + 0.01f)
+        assertTrue("内容下边不许出屏", content.bottom <= areaH + 0.01f)
+        // 两个轴各自贴格线 + 内容内缩不同，倍率允许一格多一点以内的偏差
         assertEquals("宽高倍率偏差不许超过一格", true,
-            kotlin.math.abs(after.w / start.w - after.h / start.h) < 0.06f)
+            kotlin.math.abs(after.w / start.w - after.h / start.h) < 0.12f)
     }
 
     /** 网格线位置：只在 (0, 1) 内部，数量 = 格数 - 1，且与吸附步长严格对齐。 */
@@ -394,8 +397,9 @@ class ClockEditFixTest {
     fun snappedResizeStaysLegal() {
         val atCorner = module(x = 0.8f, y = 0.8f, w = 0.2f, h = 0.2f)
         val big = ClockEditLogic.resizedByHandle(atCorner, areaW, areaH, areaW, areaH)
-        assertTrue("右边不许出屏", big.x + big.w <= 1f + 0.001f)
-        assertTrue("下边不许出屏", big.y + big.h <= 1f + 0.001f)
+        val bigContent = ClockEditLogic.contentRectOf(big, areaW, areaH)
+        assertTrue("内容右边不许出屏", bigContent.right <= areaW + 0.01f)
+        assertTrue("内容下边不许出屏", bigContent.bottom <= areaH + 0.01f)
 
         val small = ClockEditLogic.resizedByHandle(module(), -areaW, -areaH, areaW, areaH)
         assertTrue("框不许小于 MIN_SIZE", small.w >= ClockModule.MIN_SIZE - 0.0001f)
@@ -468,28 +472,27 @@ class ClockEditFixTest {
     }
 
     /**
-     * brand 的**已知限制**：框比字高，所以字贴不到上下边缘（离边约 0.054 × 可用区高 ≈ 78px）。
+     * brand 现在**上下都能贴边**（使用者 2026-11-29：「为什么右下角的版本模块上下不能贴边」）。
      *
-     * 使用者 2026-11-29：「为什么右下角的版本模块上下不能贴边」。
-     * 根因：编辑器把**布局框**钳在屏内（y ∈ [0, 1-h]），而框高 0.1375、字只占 0.024。
-     * 曾尝试把框收窄到 438×57px 让字贴边，但 B1 的字在矮框里会贴到框底（不是垂直居中），
-     * 文字整体下移 12px —— 属于渲染层行为，已回滚。正解是让 clamp 按内容矩形算（要动数据层契约）。
-     * 这条用例把现状钉住：**改之前先看报告 §七.8**，别以为这是 bug 又改一遍。
+     * 根因是编辑器按**布局框**钳制（y ∈ [0, 1-h]），而 brand 框高 0.1375、字只占 0.024 ——
+     * 框贴到屏边时字离边约 81px。90JL7 把钳制基准改成**内容矩形**之后：
+     * 布局框允许探出屏幕，只保证外边框不出屏，所以外边框能真正落到 0 / 1。
      */
     @Test
-    fun brandFrameCannotReachTheTopOrBottomEdgeByDesign() {
+    fun brandFrameCanReachTheTopAndBottomEdges() {
         val brand = DEFAULT_CLOCK_LAYOUT.module("brand")!!
-        val content = ClockEditLogic.contentRectOf(brand, areaW, areaH)
-        // 拖到底：内容下边停在离可用区底边约 78px 处
+
+        // 拖到底：外边框的下边必须正好落在可用区底边
         val bottom = ClockEditLogic.settle(brand.copy(y = 5f))
         val bottomContent = ClockEditLogic.contentRectOf(bottom, areaW, areaH)
-        val gap = areaH - bottomContent.bottom
-        assertTrue("现状：底部仍留 $gap px（约 78px）", gap in 60f..100f)
-        // 拖到顶：内容上边同样停在离顶边约 78px 处
+        assertEquals("拖到底：外边框下边 = 可用区底边", areaH, bottomContent.bottom, 0.5f)
+        assertTrue("布局框允许探出屏幕（这就是贴边的前提）", bottom.y + bottom.h > 1f)
+
+        // 拖到顶：外边框的上边必须正好落在可用区顶边
         val top = ClockEditLogic.settle(brand.copy(y = -5f))
         val topContent = ClockEditLogic.contentRectOf(top, areaW, areaH)
-        assertTrue("现状：顶部仍留 ${topContent.top} px", topContent.top in 60f..100f)
-        assertTrue("内容仍在框里", content.top >= 0f)
+        assertEquals("拖到顶：外边框上边 = 可用区顶边", 0f, topContent.top, 0.5f)
+        assertTrue("布局框允许探出屏幕", top.y < 0f)
     }
 
     /** 显隐方块必须贴**外边框**（内容矩形）右上角 —— 使用者 2026-11-29「布局框应该跟随外边框」。 */

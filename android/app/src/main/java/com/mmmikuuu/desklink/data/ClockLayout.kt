@@ -151,8 +151,13 @@ data class ClockModule(
         val safeH = h.coerceIn(MIN_SIZE, 1f)
         return copy(
             id = id.ifBlank { kind.id },
-            x = x.coerceIn(0f, 1f - safeW),
-            y = y.coerceIn(0f, 1f - safeH),
+            // **2026-11-29 放宽（90JL7）**：原来是 [0, 1-w]（布局框必须整个在屏内）。
+            // 但用户看到的是**内容矩形**（框的一个内缩子矩形）—— 布局框比内容大一圈时，
+            // 这条契约会把框钉死在中间，内容永远贴不到屏幕边（使用者反馈「版本模块上下不能贴边」）。
+            // 现在允许多出「一个自身尺寸」：框至少还有一部分在屏内即可（不会彻底找不到）；
+            // 「内容不出屏」由编辑器（ClockEditLogic.settle / resizedByHandle）保证。
+            x = x.coerceIn(-safeW, 1f),
+            y = y.coerceIn(-safeH, 1f),
             w = safeW,
             h = safeH,
             scale = scale.coerceIn(SCALE_MIN, SCALE_MAX),

@@ -118,21 +118,26 @@ class ClockEditLogicTest {
     fun draggingPastTopLeftIsClampedToZero() {
         assertEquals(0f, ClockEditLogic.clampStart(-0.4f, 0.25f), 0f)
         assertEquals(0f, ClockEditLogic.clampStart(-0.0f, 0.25f), 0f)
-        // 终点：松手时整条链路也不能出界
+        // 终点：松手时**外边框**不能出界（布局框允许探出，90JL7 起）
         val settled = ClockEditLogic.settle(module(x = -0.4f, y = -0.4f))
-        assertEquals("左边不许出界", 0f, settled.x, 0f)
-        assertEquals("上边不许出界", 0f, settled.y, 0f)
+        val content = ClockEditLogic.contentRectOf(settled, areaW, areaH)
+        assertEquals("外边框左边贴住 0", 0f, content.left, 0.5f)
+        assertEquals("外边框上边贴住 0", 0f, content.top, 0.5f)
+        assertTrue("布局框允许为负", settled.x < 0f)
     }
 
-    /** 往右下越界：x 被拉回 1 - w、y 拉回 1 - h（**不是** 1）。 */
+    /**
+     * 往右下越界：**外边框**的右边 / 下边被钳到可用区边缘（布局框可以探出去，90JL7 起）。
+     */
     @Test
     fun draggingPastBottomRightIsClampedToRemainingSpace() {
         val m = module(x = 5f, y = 5f, w = 0.25f, h = 0.25f)
         val settled = ClockEditLogic.settle(m)
-        assertEquals("右边贴着 1 - w", 0.75f, settled.x, 0.0001f)
-        assertEquals("下边贴着 1 - h", 0.75f, settled.y, 0.0001f)
-        assertEquals("x + w 不许超过 1", 1f, settled.x + settled.w, 0.0001f)
-        assertEquals("y + h 不许超过 1", 1f, settled.y + settled.h, 0.0001f)
+        val content = ClockEditLogic.contentRectOf(settled, areaW, areaH)
+        assertEquals("外边框右边贴住可用区右边", areaW, content.right, 0.5f)
+        assertEquals("外边框下边贴住可用区底边", areaH, content.bottom, 0.5f)
+        assertTrue("布局框允许探出屏幕", settled.x + settled.w > 1f)
+        assertTrue("布局框允许探出屏幕", settled.y + settled.h > 1f)
     }
 
     /**
@@ -144,17 +149,25 @@ class ClockEditLogicTest {
     @Test
     fun snapHappensBeforeClampSoResultNeverLeavesScreen() {
         val settled = ClockEditLogic.settle(module(x = 0.97f, y = 0.97f, w = 0.25f, h = 0.25f))
-        assertEquals("吸附到 1.0 后必须被钳回 1 - w", 0.75f, settled.x, 0.0001f)
-        assertEquals("吸附到 1.0 后必须被钳回 1 - h", 0.75f, settled.y, 0.0001f)
-        assertTrue("仍然在屏内", settled.x + settled.w <= 1f + 0.0001f)
+        val content = ClockEditLogic.contentRectOf(settled, areaW, areaH)
+        assertTrue("外边框仍在屏内（右边）", content.right <= areaW + 0.5f)
+        assertTrue("外边框仍在屏内（下边）", content.bottom <= areaH + 0.5f)
+        // 「先吸后钳」：钳制可能把吸附好的位置再拉一点，所以这里只要求外边框不出屏、且没被吸到更外面
+        assertTrue("外边框左边不为负", content.left >= -0.5f)
+        assertTrue("外边框上边不为负", content.top >= -0.5f)
     }
 
-    /** 满屏模块（w = h = 1）只能待在 0 —— 1 - 1 = 0，不能算出 -0 或负数。 */
+    /**
+     * 满屏模块（w = h = 1）：外边框会一直顶到可用区右边 / 下边（90JL7 起布局框可探出）。
+     *
+     * 改前是「x 只能为 0」；现在 x 在 [-左内缩, 1 - 右内缩] 之间，钳到上限时外边框右边 = 1。
+     */
     @Test
-    fun fullSizeModuleCanOnlySitAtOrigin() {
+    fun fullSizeModulePinsItsFrameToTheBottomRight() {
         val settled = ClockEditLogic.settle(module(x = 0.5f, y = 0.5f, w = 1f, h = 1f))
-        assertEquals(0f, settled.x, 0f)
-        assertEquals(0f, settled.y, 0f)
+        val content = ClockEditLogic.contentRectOf(settled, areaW, areaH)
+        assertEquals("外边框右边 = 可用区右边", areaW, content.right, 0.5f)
+        assertEquals("外边框下边 = 可用区底边", areaH, content.bottom, 0.5f)
     }
 
     /**
@@ -193,12 +206,13 @@ class ClockEditLogicTest {
     fun saveReturnsEditedDraft() {
         val session = ClockEditSession.begin(DEFAULT_CLOCK_LAYOUT)
         val timeBefore = DEFAULT_CLOCK_LAYOUT.module("time")!!
-        val expectMaxX = 1f - timeBefore.w
         val saved = session.moveBy("time", 0.2f, 0.1f).settle("time").save()
         val timeAfter = saved.module("time")!!
         assertNotEquals("保存后位置必须变了", timeBefore.x, timeAfter.x)
-        assertEquals("松手后 x 落在 1 - w（吸附到 0.375 后又被钳回）", expectMaxX, timeAfter.x, 0.0001f)
-        assertEquals("贴住右边界时 x + w 正好 = 1", 1f, timeAfter.x + timeAfter.w, 0.0001f)
+        // 90JL7：钳制基准是内容矩形 —— 拖到头时**外边框**的右边贴住可用区右边
+        val content = ClockEditLogic.contentRectOf(timeAfter, areaW, areaH)
+        assertTrue("外边框右边不许出屏：${content.right}", content.right <= areaW + 0.5f)
+        assertTrue("确实往右挪了", content.left > ClockEditLogic.contentRectOf(timeBefore, areaW, areaH).left)
     }
 
     /** 保存不会碰其它模块（只动被拖的那一个）。 */
@@ -238,10 +252,15 @@ class ClockEditLogicTest {
         val saved = session.moveBy("time", 9f, 9f).settle("time").save()
         assertEquals("保存结果必须等于自己的归一化副本", saved, saved.normalized())
         saved.modules.forEach {
-            assertTrue("x 不许为负：${it.id}", it.x >= 0f)
-            assertTrue("y 不许为负：${it.id}", it.y >= 0f)
-            assertTrue("x + w 不许超过 1：${it.id}", it.x + it.w <= 1f + 0.0001f)
-            assertTrue("y + h 不许超过 1：${it.id}", it.y + it.h <= 1f + 0.0001f)
+            // 90JL7：数据层的契约放宽为「框至少一部分在屏内」，代替原来的 [0, 1-w]
+            assertTrue("x 不许小于 -w：${it.id}", it.x >= -it.w - 0.0001f)
+            assertTrue("x 不许大于 1：${it.id}", it.x <= 1f + 0.0001f)
+            assertTrue("y 不许小于 -h：${it.id}", it.y >= -it.h - 0.0001f)
+            assertTrue("y 不许大于 1：${it.id}", it.y <= 1f + 0.0001f)
+            // 真正对用户可见的约束在这里：**外边框**必须完全在屏内
+            val content = ClockEditLogic.contentRectOf(it, areaW, areaH)
+            assertTrue("外边框不出屏（左）：${it.id}", content.left >= -0.01f)
+            assertTrue("外边框不出屏（右）：${it.id}", content.right <= areaW + 0.01f)
         }
     }
 
@@ -307,9 +326,11 @@ class ClockEditLogicTest {
         // 布局框本身会因为内容内缩而略往里让一点（time 的上内缩 0.2132），所以不再断言 x/y == 0。
         val timeAfter = moved.module("time")!!
         val content = ClockEditLogic.contentRectOf(timeAfter, areaW, areaH)
-        // 屏幕左上是最外一格：x 会被 clampStart 钳到 0，y 只吸收一格以内的吸附误差。
-        assertEquals("time 被拖到最左（x 钳到 0）", 0f, timeAfter.x, 1e-4f)
-        assertTrue("time 被拖到最上（y 不超过一格）", timeAfter.y <= ClockEditLogic.GRID + 1e-4f)
+        // 90JL7：钳制基准是内容矩形，所以布局框的 x 可以为负（负数 = 探出屏幕的那一截内缩）。
+        val contentAfter = ClockEditLogic.contentRectOf(timeAfter, areaW, areaH)
+        assertTrue("time 的布局框可以探出左边", timeAfter.x <= 0f)
+        // contentRectOf 返回的是**像素**，所以要除以可用区宽再比
+        assertTrue("外边框落在左上角一格以内", contentAfter.left / areaW <= ClockEditLogic.GRID + 1e-4f)
         // 用「看到的框」再确认一次它确实落在左上角区域内（内缩量让框比布局框往里走一点）
         assertTrue("内容框落在左上角区域（x ≤ 10%）", content.left / areaW <= 0.1f)
         assertTrue("内容框落在左上角区域（y ≤ 20%）", content.top / areaH <= 0.2f)

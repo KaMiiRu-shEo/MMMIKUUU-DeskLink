@@ -263,8 +263,10 @@ class ClockLayoutMathTest {
             )
         )
         val slot = ClockLayoutMath.slots(ClockLayoutMath.layoutFor(broken), areaW, areaH).single()
-        assertTrue("右边不许超出可用区域", slot.rect.right <= areaW + 0.01f)
-        assertTrue("下边不许超出可用区域", slot.rect.bottom <= areaH + 0.01f)
+        // 90JL7：data 层只保证「框至少一部分在屏内」（为了允许外边框贴边）；
+        // 「内容不出屏」由编辑器负责，这里验的是不会被钳成负数或跑到屏幕另一头去。
+        assertTrue("左边不许小于 -w（框至少一部分在屏内）", slot.rect.left >= -slot.rect.width - 0.01f)
+        assertTrue("框必须还有一部分在可用区域内", slot.rect.left < areaW && slot.rect.right > 0f)
     }
 
     /* ============================================================

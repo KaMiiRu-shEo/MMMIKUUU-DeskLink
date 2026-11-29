@@ -85,8 +85,9 @@ class ClockLayoutTest {
         ).normalized()
 
         assertEquals("空 id 要回填类型 id", "brand", fixed.id)
-        assertEquals("负数 x 钳到 0", 0f, fixed.x, 0.0001f)
-        assertEquals("超过 1 的 y 钳到 0（因为 h 已经占满）", 0f, fixed.y, 0.0001f)
+        // 90JL7 放宽：x 允许为负（下限 = -w），只为允许布局框探出屏幕、让外边框贴边
+        assertEquals("负数 x 钳到 -w（而不是 0）", -ClockModule.MIN_SIZE, fixed.x, 0.0001f)
+        assertEquals("超过 1 的 y 钳到 1 − h? 不：y 上限是 1", 1f, fixed.y, 0.0001f)
         assertEquals("宽为 0 钳到格式下限", ClockModule.MIN_SIZE, fixed.w, 0.0001f)
         assertEquals("高超过 1 钳到 1", 1f, fixed.h, 0.0001f)
         assertEquals("缩放越大越界钳到上限", ClockModule.SCALE_MAX, fixed.scale, 0.0001f)
@@ -99,10 +100,11 @@ class ClockLayoutTest {
             w = 0.5f,
             h = 0.3f
         ).normalized()
-        assertEquals("贴右边", 0.5f, pushed.x, 0.0001f)
-        assertEquals("贴下边", 0.7f, pushed.y, 0.0001f)
-        assertTrue("模块不许伸出右边界", pushed.x + pushed.w <= 1f + 0.0001f)
-        assertTrue("模块不许伸出下边界", pushed.y + pushed.h <= 1f + 0.0001f)
+        // 90JL7：x 上限放宽到 1，合法值原样保留（0.9 / 0.95 都在范围内）
+        assertEquals("合法值原样保留", 0.9f, pushed.x, 0.0001f)
+        assertEquals("合法值原样保留", 0.95f, pushed.y, 0.0001f)
+        assertTrue("框至少还有一部分在屏内（左边界 ≤ 1）", pushed.x <= 1f)
+        assertTrue("框至少还有一部分在屏内（右边界 ≥ 0）", pushed.x + pushed.w >= 0f)
 
         // 整份布局也要能一键钳制，且不改变合法值
         val safe = ClockLayout(

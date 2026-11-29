@@ -109,6 +109,32 @@ internal object ClockEditLogic {
     }
 
     /**
+     * 横向钳制：让**内容矩形**（而不是布局框）留在可用区域内。
+     *
+     * 值域推导（全部归一化）：
+     * - 内容左边 = x + w × 左内缩 ≥ 0  →  x ≥ −w × 左内缩
+     * - 内容右边 = x + w × (1 − 右内缩) ≤ 1  →  x ≤ 1 − w × (1 − 右内缩)
+     *
+     * 也就是说**布局框允许探出屏幕** —— 探出的量正好是内缩量。
+     * 只有这样，time / brand 这类「框比内容大一圈」的模块，外边框才能真正贴到屏幕边
+     * （使用者 2026-11-29：「为什么右下角的版本模块上下不能贴边」）。
+     */
+    fun clampContentStartX(start: Float, module: ClockModule): Float {
+        val insets = contentInsetsOf(module.kind)
+        val min = -module.w * insets.left
+        val max = 1f - module.w * (1f - insets.right)
+        return start.coerceIn(min, max.coerceAtLeast(min))
+    }
+
+    /** 纵向钳制：与 [clampContentStartX] 对称。 */
+    fun clampContentStartY(start: Float, module: ClockModule): Float {
+        val insets = contentInsetsOf(module.kind)
+        val min = -module.h * insets.top
+        val max = 1f - module.h * (1f - insets.bottom)
+        return start.coerceIn(min, max.coerceAtLeast(min))
+    }
+
+    /**
      * 拖动中的实时位移：原样加减，**不吸附、不钳制**。
      *
      * 为什么不在拖动中也钳制：卡片在手指底下"贴住边缘不动"会让人以为拖丢了；
@@ -137,8 +163,11 @@ internal object ClockEditLogic {
         val insets = contentInsetsOf(module.kind)
         val insetX = module.w * insets.left
         val insetY = module.h * insets.top
-        val x = clampStart(snapToGrid(module.x + insetX) - insetX, module.w)
-        val y = clampStart(snapToGrid(module.y + insetY) - insetY, module.h)
+        // 90JL7：钳制基准从「布局框」换成「内容矩形」—— 允许布局框出屏，只保证外边框不出屏。
+        // 为什么必须换：布局框比内容大一圈时，按布局框钳制会让外边框永远离屏幕边一段距离
+        // （使用者反馈「版本模块上下不能贴边」）。
+        val x = clampContentStartX(snapToGrid(module.x + insetX) - insetX, module)
+        val y = clampContentStartY(snapToGrid(module.y + insetY) - insetY, module)
         return module.copy(x = x, y = y)
     }
 
@@ -582,8 +611,13 @@ internal object ClockEditLogic {
         //    于是当只有一边顶到屏幕（例如模块离右边近、离下边远）时，
         //    宽被截住、高继续长 —— 宽高比例不一致，模块被拉变形。
         //    现在把"能用多大"也算进系数上限里，保证 w / h 永远同一个比例。
-        val maxW = (1f - module.x).coerceAtLeast(ClockModule.MIN_SIZE)
-        val maxH = (1f - module.y).coerceAtLeast(ClockModule.MIN_SIZE)
+        // 90JL7：上限也按**内容矩形**算（内容右边 / 下边贴到可用区边即可，布局框可以探出去）。
+        // 与 settle 同一口径，否则会出现「拖能动到边、缩却缩不出去」的不一致。
+        val resizeInsets = contentInsetsOf(module.kind)
+        val rightFactor = (1f - resizeInsets.right).coerceAtLeast(0.05f)
+        val bottomFactor = (1f - resizeInsets.bottom).coerceAtLeast(0.05f)
+        val maxW = ((1f - module.x) / rightFactor).coerceIn(ClockModule.MIN_SIZE, 1f)
+        val maxH = ((1f - module.y) / bottomFactor).coerceIn(ClockModule.MIN_SIZE, 1f)
         val kMaxByScreen = minOf(
             if (module.w > 0f) maxW / module.w else Float.POSITIVE_INFINITY,
             if (module.h > 0f) maxH / module.h else Float.POSITIVE_INFINITY
@@ -633,10 +667,7 @@ internal object ClockEditLogic {
         //    误差都在半个格以内，肉眼看不出变形。
         //    吸附基准同样是**内容矩形的右 / 下边**（与 settle 对称）：
         //    内容右边 = x + w × (1 + 宽比例) / 2，反解出 w 即可让右边落在格线上。
-        // 90JL7：内容右边 = x + w ×（1 − 右内缩），四条内缩各自独立（brand 的右内缩是负值）。
-        val insets = contentInsetsOf(module.kind)
-        val rightFactor = (1f - insets.right).coerceAtLeast(0.05f)
-        val bottomFactor = (1f - insets.bottom).coerceAtLeast(0.05f)
+        // 90JL7：内容右边 = x + w ×（1 − 右内缩），四条内缩各自独立。
         val contentRight = snapToGrid(module.x + newW * rightFactor)
         val contentBottom = snapToGrid(module.y + newH * bottomFactor)
         val snappedW = ((contentRight - module.x) / rightFactor)
