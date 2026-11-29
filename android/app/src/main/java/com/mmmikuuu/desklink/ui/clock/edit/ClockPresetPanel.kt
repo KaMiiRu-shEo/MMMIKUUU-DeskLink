@@ -76,8 +76,19 @@ internal fun ClockPresetPanel(
         modifier = modifier
             .fillMaxSize()
             .background(t.page.copy(alpha = PRESET_SCRIM_ALPHA))
-            .consumeAllPointerEvents()
     ) {
+        // ① 挡板：**画在内容下面、与内容同级**，只负责把落在空白处的触摸吃掉，
+        //    防止透到表盘的拖动 / 显隐方块上。
+        //
+        //    **为什么不能像以前那样挂在父节点上**（2026-11-29 使用者反馈「预设菜单不能正常滑动」）：
+        //    挂在父节点时它是列表滚动节点的**祖先**，两者抢同一串手势事件；
+        //    真机上表现就是「手指在列表上滑，列表纹丝不动」。
+        //    改成同级垫底之后：落在内容上 = 内容先接（滚动正常），落在空白处 = 被挡板吃掉。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .consumeAllPointerEvents()
+        )
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -275,6 +286,9 @@ private val PRESET_PANEL_MAX_HEIGHT = 520.dp
  * 吃掉落在面板上的所有按下事件，避免穿透到底下的显隐方块 / 拖动热区。
  *
  * 不用 clickable 是因为 clickable 会带涟漪与「点击」语义；这里只是"别让下面收到"。
+ *
+ * **必须挂在「与内容同级、画在内容下面的挡板」上**，不能挂在内容的父节点上 ——
+ * 挂父节点会和内部列表的滚动抢手势（2026-11-29 真机症状：预设列表滑不动）。
  */
 private fun Modifier.consumeAllPointerEvents(): Modifier = this.then(
     Modifier.pointerInput(Unit) {
