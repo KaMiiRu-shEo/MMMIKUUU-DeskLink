@@ -380,11 +380,16 @@ class FloatingPanelView(
                             // 系统把这次操作判成 OPEN 转场，时序上时钟页可能已经被 finish，
                             // Activity 侧拿不到可靠的"这是从时钟页返回"的信号；而 ActivityOptions
                             // 是由**发起方**直接指定的，绕开所有时序与规格优先级问题。
+                            // 减少动效打开时两个方向都瞬时（与时钟页内部、Activity 侧口径一致）
+                            val reduceMotionNow = settings.appearance.reduceMotion
                             val started = runCatching {
                                 val options = ActivityOptions.makeCustomAnimation(
                                     ctx,
-                                    R.anim.clock_page_none, // 进场：主面板原地就位
-                                    R.anim.clock_page_exit  // 出场：正在关闭的时钟页播放倒放
+                                    // 进场：主面板必须**淡入**（180ms）。一上来就不透明会把下面
+                                    // 正在下滑淡出的时钟页整个盖住 —— 真机"看不到退出动画"的真因。
+                                    if (reduceMotionNow) R.anim.clock_page_none else R.anim.main_panel_fade_in,
+                                    // 出场：正在关闭的时钟页播放倒放（淡出 + 8dp 下滑）
+                                    if (reduceMotionNow) R.anim.clock_page_none else R.anim.clock_page_exit
                                 ).toBundle()
                                 ctx.startActivity(
                                     Intent(ctx, MainActivity::class.java).addFlags(
@@ -394,7 +399,7 @@ class FloatingPanelView(
                                     ),
                                     options
                                 )
-                                Log.i(TAG, "回到主面板：已发出启动请求，转场=main(0ms) + clock(180ms 倒放)")
+                                Log.i(TAG, "回到主面板：已发出启动请求，转场=主面板淡入 180ms + clock 倒放 180ms")
                             }.isSuccess
                             if (started) {
                                 Log.i(TAG, "回到主面板：已发出启动 MainActivity 的请求")

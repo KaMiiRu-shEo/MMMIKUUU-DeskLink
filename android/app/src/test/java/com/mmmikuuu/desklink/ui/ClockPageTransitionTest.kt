@@ -126,6 +126,17 @@ class ClockPageTransitionTest {
     }
 
     @Test
+    fun 主面板淡入时长与退出常量一致() {
+        // "回主面板"时主面板必须淡入 180ms，否则不透明的新窗口会把时钟页的倒放整个盖住
+        assertXmlDuration("main_panel_fade_in.xml", PageTransition.EXIT_MS)
+        val text = readAnim("main_panel_fade_in.xml")
+        assertTrue(
+            "主面板进场必须是 alpha 0→1（半透明期间才透得出下面的时钟页）",
+            text.contains("android:fromAlpha=\"0.0\"") && text.contains("android:toAlpha=\"1.0\"")
+        )
+    }
+
+    @Test
     fun 无动画资源时长是0() {
         // reduceMotion 时用的就是它：0ms 才算「瞬时」，不能写成 1ms 这种「几乎瞬时」
         assertXmlDuration("clock_page_none.xml", PageTransition.NONE_MS)
@@ -194,9 +205,10 @@ class ClockPageTransitionTest {
             fail("动画资源 $fileName 里没有 android:duration")
             return
         }
+        val childCount = Regex("<(alpha|translate|scale|rotate)\\b").findAll(text).count()
         assertTrue(
-            "$fileName 的 duration 必须写在每个子动画上（只写在 <set> 上不会生效）",
-            values.size >= 2 || expectedMs == 0
+            "$fileName 的每个子动画都要写自己的 android:duration（<set> 上的不会下发）",
+            values.size >= childCount && childCount > 0
         )
         values.forEachIndexed { index, value ->
             assertEquals(

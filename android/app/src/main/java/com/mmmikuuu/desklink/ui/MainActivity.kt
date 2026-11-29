@@ -417,16 +417,21 @@ class MainActivity : ComponentActivity() {
      */
     @Suppress("DEPRECATION")
     private fun applyReturnFromClockTransition() {
+        val reduceMotion = SettingsStore.get(applicationContext).settings.value.appearance.reduceMotion
+        // 主面板必须**淡入**：一上来就不透明会把下面正在"淡出 + 8dp 下滑"的时钟页整个盖住
+        // （真机"看不到退出动画"的真因；WM 日志里 opt={t=CUSTOM ...} 证明动画一直在跑）。
+        val enter = if (reduceMotion) R.anim.clock_page_none else R.anim.main_panel_fade_in
+        val exit = if (reduceMotion) R.anim.clock_page_none else R.anim.clock_page_exit
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            overrideActivityTransition(
-                OVERRIDE_TRANSITION_OPEN,
-                R.anim.clock_page_none, // 主面板自己：不动
-                R.anim.clock_page_exit  // 正在关闭的时钟页：180ms 淡出 + 8dp 下滑
-            )
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, enter, exit)
         } else {
-            overridePendingTransition(R.anim.clock_page_none, R.anim.clock_page_exit)
+            overridePendingTransition(enter, exit)
         }
-        Log.i(TAG, "从时钟页返回主面板：主面板保持不动，倒放交给时钟页（exit=180ms 淡出 + 8dp 下滑）")
+        Log.i(
+            TAG,
+            "从时钟页返回主面板：主面板淡入 180ms + 时钟页倒放 180ms" +
+                "（reduceMotion=$reduceMotion，资源 enter=$enter exit=$exit）"
+        )
     }
 
     /**

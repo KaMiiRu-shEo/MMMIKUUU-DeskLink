@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    任务 90JL8：从时钟页回到主面板时，**主面板自己**的进场动画（180ms 纯淡入）。
+
+    为什么主面板必须"淡入"而不是"瞬间出现"：
+    系统把"回主面板"判成 OPEN 转场，新窗口（主面板）默认盖在最上层；
+    如果它一上来就是不透明的（之前用 0ms 资源），下面正在"淡出 + 8dp 下滑"的时钟页
+    就整个被挡住 —— 真机上看到的"退出动画没生效"就是这个（WM 日志里
+    opt={t=CUSTOM ...} 证明动画一直在跑，只是看不见）。
+    淡入的 180ms 里，窗口是半透明的，下面时钟页的倒放就能透出来，
+    合起来才是"时钟页向下退场、主面板浮现"。
+
+    duration 必须与 ui/PageTransition.kt 的 EXIT_MS（180）一致，
+    ClockPageTransitionTest 会读这份 XML 校验。
+-->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromAlpha="0.0"
+    android:toAlpha="1.0"
+    android:duration="180"
+    android:interpolator="@android:interpolator/fast_out_linear_in" />
