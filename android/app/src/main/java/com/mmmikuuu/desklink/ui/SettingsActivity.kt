@@ -1082,43 +1082,36 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /**
-     * 桌宠开关：一行「桌宠应用」+ 一个「显示桌宠」。
+     * 桌宠：只有一行「桌宠应用」（任务 90JO 第二轮）。
      *
-     * 三条分支（任务 90JO 硬性要求，全部由 core/PetOverlayController 执行）：
-     * 1. 桌宠应用**未运行** → 先启动，再 `appops set … allow`；
-     * 2. 桌宠应用**已在运行** → 只切 appops，绝不重启（重启会丢掉桌宠摆好的样子）；
-     * 3. 关闭 → `appops set … ignore`，不杀进程。
+     * 使用者 2026-11-29 拍板：**桌宠跟随桌搭模式，不再有手动开关**。
+     * 所以这里只负责「选哪个应用」+ 状态提示；显示 / 隐藏由状态机在进 / 出桌搭时
+     * 自动调用 `PetModeActions`（见 `ModeController.syncPet`）：
+     * - 进桌搭：未运行先启动，已运行只切权限；
+     * - 离开桌搭：只收悬浮窗权限，不杀进程。
      *
-     * 置灰的三种原因：没选应用 / 没装 / 没有 root。命令失败时开关**回弹**并显示中文原因。
-     * 所有 root 命令都在 PetOverlayController 内部切到 IO 线程，这里不碰主线程 IO。
+     * 这里仍然提前读出「应用名 / 是否安装 / 有没有 root」，只是为了把问题**提前告诉用户**，
+     * 不再提供任何点击动作；所有 root 命令都在 PetOverlayController 内部切到 IO。
      */
     @Composable
     private fun PetControl(form: SettingsForm, onPickPet: () -> Unit) {
         val context = LocalContext.current
-        val scope = rememberCoroutineScope()
         val t = LocalTokens.current
         val controller = remember { PetOverlayController(context) }
         val pkg = form.settings.petPackage.trim()
 
         var status by remember { mutableStateOf<PetStatus?>(null) }
-        var busy by remember { mutableStateOf(false) }
-        var notice by remember { mutableStateOf<String?>(null) }
 
-        // 包名一变（首次进页 / 从选择器返回）就重新读：应用名、是否安装、root、当前权限
+        // 包名一变（首次进页 / 从选择器返回）就重新读：应用名、是否安装、root
         LaunchedEffect(pkg) {
-            busy = true
-            notice = null
-            val snapshot = withContext(Dispatchers.IO) {
+            status = withContext(Dispatchers.IO) {
                 val installed = controller.isInstalled(pkg)
                 PetStatus(
                     label = if (pkg.isBlank()) "" else controller.appLabel(pkg),
                     installed = installed,
-                    root = controller.isRootAvailable(),
-                    overlay = if (installed) controller.queryOverlayAllowed(pkg) else null
+                    root = controller.isRootAvailable()
                 )
             }
-            status = snapshot
-            busy = false
         }
 
         val current = status
@@ -1132,8 +1125,6 @@ class SettingsActivity : ComponentActivity() {
             current.root == false -> stringResource(R.string.settings_pet_no_root)
             else -> null
         }
-        val canToggle = reason == null && !busy
-        val checked = current?.overlay == true
 
         ListNavRow(
             title = stringResource(R.string.settings_label_pet),
@@ -1146,49 +1137,10 @@ class SettingsActivity : ComponentActivity() {
             onClick = onPickPet,
             valueHighlighted = pkg.isNotBlank()
         )
-        ListSwitchRow(
-            title = stringResource(R.string.settings_switch_pet),
-            subtitle = if (busy) {
-                stringResource(R.string.settings_pet_busy)
-            } else {
-                stringResource(R.string.settings_switch_pet_note)
-            },
-            checked = checked,
-            enabled = canToggle,
-            onCheckedChange = { want ->
-                if (canToggle) {
-                    val previous = checked
-                    // 先乐观地翻过去：命令失败时再回弹，用户能直观看到「点了但没成」
-                    status = status?.copy(overlay = want)
-                    busy = true
-                    notice = null
-                    scope.launch {
-                        val result = controller.setEnabled(pkg, want)
-                        busy = false
-                        if (result.success) {
-                            status = status?.copy(overlay = result.overlayEnabled)
-                            notice = result.message
-                        } else {
-                            // 失败回弹：开关回到操作前的状态，原因常驻在行下方（不只一闪而过的 Toast）
-                            status = status?.copy(overlay = previous)
-                            notice = context.getString(R.string.settings_pet_failed, result.message)
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.settings_pet_failed, result.message),
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                }
-            }
+        ListNote(
+            text = reason ?: stringResource(R.string.settings_pet_follow_note),
+            color = if (reason != null) t.warning else t.inkSecondary
         )
-        val showText = reason ?: notice
-        if (showText != null) {
-            ListNote(
-                text = showText,
-                color = if (reason != null) t.warning else t.inkSecondary
-            )
-        }
     }
     // ------------------------------------------------------------------
     // 分组：联动
@@ -1855,14 +1807,13 @@ private class SettingsForm(
 /**
  * 桌宠分组的只读快照（任务 90JO）。
  *
- * label = 应用名；installed = 是否已安装；root = root 是否可用；overlay = 当前悬浮窗是否已放开。
+ * label = 应用名；installed = 是否已安装；root = root 是否可用。
  * 全部在 IO 线程读好后一次性交给界面，避免 Compose 每帧都去查 PackageManager。
  */
 private data class PetStatus(
     val label: String,
     val installed: Boolean,
-    val root: Boolean,
-    val overlay: Boolean?
+    val root: Boolean
 )
 
 // ---------------------------------------------------------------------------

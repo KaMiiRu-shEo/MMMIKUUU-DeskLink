@@ -956,13 +956,13 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * 底部抽屉：顺序固定为 ① 应急 ② 设置 ③ 日志 ④ Debug（仅解锁后可见）。
+     * 底部抽屉：顺序固定为 ① 设置 ② 日志 ③ Debug（仅解锁后可见）。
      *
-     * 两个关键点：
-     * 1. **应急在最上面、打开即可见**：所以内容直接从应急开始，上面不放标题栏 / 拖拽条；
-     *    [skipPartiallyExpanded] 保证抽屉一打开就是全展开，不会被「半展开」截掉应急；
-     * 2. **应急动作复用现有逻辑**：只调 [MainPanelActions.onEmergency]（内部是
-     *    [ModeController.emergencyUnsuspend]），这里不重写任何冻结 / 解冻编排。
+     * 2026-11-29（任务 90JO 第二轮）：使用者拍板**隐藏「全部解冻（应急）」按钮**。
+     * [mainSheetItems] 默认不再返回 `EMERGENCY`，所以下面的应急分支现在不会渲染；
+     * 代码与 [ModeController.emergencyUnsuspend] 都保留，将来传 `showEmergency = true` 即可恢复。
+     *
+     * 抽屉仍然 [skipPartiallyExpanded]：一打开就是全展开，设置 / 日志不会被半展开截掉。
      */
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
@@ -989,7 +989,7 @@ class MainActivity : ComponentActivity() {
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            // 去掉顶部拖拽条：它会把「应急」往下挤一截，且不是本任务要的视觉
+            // 去掉顶部拖拽条：它会把第一项往下挤一截，且不是本任务要的视觉
             dragHandle = null
         ) {
             Column(

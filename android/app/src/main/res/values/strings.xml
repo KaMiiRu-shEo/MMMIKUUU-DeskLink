@@ -215,7 +215,7 @@
     <!-- 主面板（控制台）：两个明确的模式按钮 -->
     <string name="control_enter_desktop">进入桌面模式</string>
     <string name="control_enter_desk">进入桌搭模式</string>
-    <string name="control_mode_hint">桌面模式 = 冻结桌搭应用并回到系统桌面；桌搭模式 = 解冻并按顺序启动桌搭应用。</string>
+    <string name="control_mode_hint">桌面模式 = 回到系统桌面并收起桌宠；桌搭模式 = 打开时钟页并显示桌宠。</string>
     <string name="control_return_main">回到主面板</string>
     <string name="control_return_main_failed">拉起主面板失败：可能被系统的「后台弹出界面」限制拦住了</string>
     <string name="control_settings">设置</string>
@@ -353,15 +353,12 @@
     <!-- 任务 90JO：前台 / 后台应用已整组隐藏（字段与字符串都保留，界面上不再引用）；
          腾出来的位置改放桌宠：一行选应用 + 一个「显示桌宠」开关 -->
     <string name="settings_label_pet">桌宠应用</string>
-    <string name="settings_hint_pet">点这一行选择桌宠；默认是 Live2D 悬浮版。选好后用下面的开关显示它。</string>
-    <string name="settings_switch_pet">显示桌宠</string>
-    <string name="settings_switch_pet_note">未运行会先启动，再放开悬浮窗权限；已在运行只切权限，不重启。</string>
+    <string name="settings_hint_pet">点这一行选择桌宠；默认是 Live2D 悬浮版。进入桌搭模式会自动显示它。</string>
+    <string name="settings_pet_follow_note">跟随桌搭模式：进入桌搭自动显示（未运行会先启动），切到桌面模式或回主面板时自动隐藏。</string>
     <string name="settings_pet_loading">正在读取桌宠状态…</string>
-    <string name="settings_pet_busy">正在切换桌宠，请稍候…</string>
     <string name="settings_pet_not_selected">还没有选择桌宠应用；点上面一行选一个。</string>
     <string name="settings_pet_not_installed">桌宠应用未安装或已被卸载：%1$s。点上面一行重新选。</string>
-    <string name="settings_pet_no_root">没有 root 权限，无法切换悬浮窗权限；请先在 Magisk 里允许本应用。</string>
-    <string name="settings_pet_failed">操作失败：%1$s</string>
+    <string name="settings_pet_no_root">没有 root 权限，桌宠无法自动显示；请先在 Magisk 里允许本应用。</string>
     <string name="settings_label_transition">过渡动画</string>
     <string name="settings_label_transition_title">标题</string>
     <string name="settings_label_transition_subtitle">副标题</string>
@@ -376,9 +373,9 @@
 
     <!-- 联动 -->
     <string name="settings_switch_auto_enter">开机自动进入桌搭</string>
-    <string name="settings_switch_auto_enter_note">电脑开机（power.on）时自动解冻并启动桌搭应用。</string>
+    <string name="settings_switch_auto_enter_note">电脑开机（power.on）时自动进入桌搭模式（打开时钟页、显示桌宠）。</string>
     <string name="settings_switch_auto_exit">关机自动退出桌搭</string>
-    <string name="settings_switch_auto_exit_note">电脑关机（power.off）时自动冻结桌搭应用并回面板。</string>
+    <string name="settings_switch_auto_exit_note">电脑关机（power.off）时自动回主面板并收起桌宠。</string>
     <string name="settings_switch_manual_wake">手动唤醒后进入桌搭</string>
     <string name="settings_switch_manual_wake_note">点「开机」等到电脑就绪之后，自动进入桌搭模式。</string>
     <string name="settings_switch_screen_on">亮屏自动显示面板</string>

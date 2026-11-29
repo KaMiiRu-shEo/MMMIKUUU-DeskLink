@@ -298,3 +298,66 @@ class PetOverlayController(
         const val TAG: String = "PetOverlayController"
     }
 }
+
+
+/**
+ * 桌搭模式切换时要同步的桌宠动作（任务 90JO 第二轮）。
+ *
+ * 为什么抽接口：状态机（ModeController）不持有 Context，也不该认识 appops；
+ * 它只需要在「进桌搭 / 离桌搭」时喊一声。生产实现是 [AndroidPetModeActions]，
+ * 单测注入假实现即可断言「有没有跟着模式走」。
+ */
+interface PetModeActions {
+    /**
+     * 把桌宠同步到目标状态。
+     *
+     * @param petPackage 当前选中的桌宠包名（空 = 没选）
+     * @param deskMode true = 进入桌搭（显示）；false = 离开桌搭（隐藏）
+     * @return 是否真的成功执行；失败不抛异常，由调用方只记日志
+     */
+    suspend fun sync(petPackage: String, deskMode: Boolean): Boolean
+}
+
+/**
+ * 生产实现：直接复用 [PetOverlayController]。
+ *
+ * 语义与手动开关完全一致：未运行先启动，已运行只切权限；隐藏只收权限、不杀进程。
+ * 失败（没选 / 没装 / 没 root / 命令失败）只写日志，**绝不阻塞模式切换**。
+ */
+class AndroidPetModeActions(
+    context: Context,
+    private val controller: PetOverlayController = PetOverlayController(context)
+) : PetModeActions {
+
+    override suspend fun sync(petPackage: String, deskMode: Boolean): Boolean {
+        val pkg = petPackage.trim()
+        if (pkg.isEmpty()) {
+            Log.i(TAG, "桌搭模式同步桌宠：还没有选择应用，跳过")
+            return false
+        }
+        if (!controller.isInstalled(pkg)) {
+            Log.w(TAG, "桌搭模式同步桌宠：$pkg 未安装，跳过")
+            return false
+        }
+        val result = controller.setEnabled(pkg, deskMode)
+        if (result.success) {
+            Log.i(
+                TAG,
+                "桌搭模式同步桌宠：$pkg → " + (if (deskMode) "显示" else "隐藏") +
+                    "（" + result.message + "）"
+            )
+        } else {
+            Log.w(TAG, "桌搭模式同步桌宠失败（不影响模式切换）：" + result.message)
+        }
+        return result.success
+    }
+
+    private companion object {
+        const val TAG: String = "AndroidPetModeActions"
+    }
+}
+
+/** 单测 / 极端降级用的空实现：永远返回「没做」。 */
+object NoopPetModeActions : PetModeActions {
+    override suspend fun sync(petPackage: String, deskMode: Boolean): Boolean = false
+}

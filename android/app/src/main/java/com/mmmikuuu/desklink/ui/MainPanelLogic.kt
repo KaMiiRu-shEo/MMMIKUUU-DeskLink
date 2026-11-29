@@ -96,14 +96,25 @@ internal enum class MainSheetItem {
 /**
  * 按「是否已解锁开发者选项」给出抽屉里的条目列表（顺序固定）。
  *
+ * 2026-11-29（任务 90JO 第二轮）：使用者拍板**把「全部解冻（应急）」也隐藏**——
+ * 前后台应用整组隐藏之后，已经没有需要用户自己救的冻结了。
+ * 逻辑没删：[MainSheetItem.EMERGENCY] 与 `ModeController.emergencyUnsuspend()` 都还在，
+ * 只是默认不再出现在抽屉里；将来若要恢复，把这个参数传 true 即可。
+ *
  * @param debugUnlocked 开发者选项是否已解锁（DevOptions.unlocked）
+ * @param showEmergency 是否显示应急入口；默认 false（隐藏）
  */
-internal fun mainSheetItems(debugUnlocked: Boolean): List<MainSheetItem> =
-    if (debugUnlocked) {
-        listOf(MainSheetItem.EMERGENCY, MainSheetItem.SETTINGS, MainSheetItem.LOGS, MainSheetItem.DEBUG)
-    } else {
-        listOf(MainSheetItem.EMERGENCY, MainSheetItem.SETTINGS, MainSheetItem.LOGS)
-    }
+internal fun mainSheetItems(
+    debugUnlocked: Boolean,
+    showEmergency: Boolean = false
+): List<MainSheetItem> {
+    val items = ArrayList<MainSheetItem>(4)
+    if (showEmergency) items += MainSheetItem.EMERGENCY
+    items += MainSheetItem.SETTINGS
+    items += MainSheetItem.LOGS
+    if (debugUnlocked) items += MainSheetItem.DEBUG
+    return items
+}
 
 /** 版本号连点里「触发 debug 悬浮窗泄漏自检」需要的次数（任务 09，仅 debug 构建）。 */
 internal const val MAIN_SELFTEST_TAPS: Int = 5

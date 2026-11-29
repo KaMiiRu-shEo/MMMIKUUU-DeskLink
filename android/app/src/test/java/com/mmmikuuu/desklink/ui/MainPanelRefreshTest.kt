@@ -94,21 +94,20 @@ class MainPanelRefreshTest {
     // 三、三点抽屉的顺序（mainSheetItems）
     // ------------------------------------------------------------------
 
-    /** 未解锁开发者选项：只有 应急 / 设置 / 日志 三项，顺序固定。 */
+    /** 未解锁开发者选项：只有 设置 / 日志 两项（应急已隐藏，任务 90JO 第二轮）。 */
     @Test
-    fun mainSheetItems_lockedHasThreeEntriesInFixedOrder() {
+    fun mainSheetItems_lockedHasTwoEntriesInFixedOrder() {
         assertEquals(
-            listOf(MainSheetItem.EMERGENCY, MainSheetItem.SETTINGS, MainSheetItem.LOGS),
+            listOf(MainSheetItem.SETTINGS, MainSheetItem.LOGS),
             mainSheetItems(debugUnlocked = false)
         )
     }
 
-    /** 解锁之后：Debug 排在最后，前面三项顺序不变。 */
+    /** 解锁之后：Debug 排在最后，前面两项顺序不变。 */
     @Test
     fun mainSheetItems_unlockedAppendsDebugLast() {
         assertEquals(
             listOf(
-                MainSheetItem.EMERGENCY,
                 MainSheetItem.SETTINGS,
                 MainSheetItem.LOGS,
                 MainSheetItem.DEBUG
@@ -117,11 +116,24 @@ class MainPanelRefreshTest {
         )
     }
 
-    /** 无论解锁与否，应急都必须是第一项（任务 22 硬性要求 4：打开即可见、不用滚动）。 */
+    /** 应急默认隐藏：无论解锁与否，抽屉里都不再出现它（2026-11-29 使用者拍板）。 */
     @Test
-    fun mainSheetItems_emergencyIsAlwaysFirst() {
-        assertEquals(MainSheetItem.EMERGENCY, mainSheetItems(debugUnlocked = false).first())
-        assertEquals(MainSheetItem.EMERGENCY, mainSheetItems(debugUnlocked = true).first())
+    fun mainSheetItems_emergencyHiddenByDefault() {
+        assertFalse(mainSheetItems(debugUnlocked = false).contains(MainSheetItem.EMERGENCY))
+        assertFalse(mainSheetItems(debugUnlocked = true).contains(MainSheetItem.EMERGENCY))
+    }
+
+    /** 代码没删：显式传 showEmergency=true 时，应急仍然是第一项（将来可一键恢复）。 */
+    @Test
+    fun mainSheetItems_emergencyStillFirstWhenExplicitlyEnabled() {
+        assertEquals(
+            listOf(MainSheetItem.EMERGENCY, MainSheetItem.SETTINGS, MainSheetItem.LOGS),
+            mainSheetItems(debugUnlocked = false, showEmergency = true)
+        )
+        assertEquals(
+            MainSheetItem.EMERGENCY,
+            mainSheetItems(debugUnlocked = true, showEmergency = true).first()
+        )
     }
 
     /** 解锁不会改变前三项的相对顺序（防止以后有人把 Debug 插到中间）。 */

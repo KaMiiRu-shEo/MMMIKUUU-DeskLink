@@ -4,6 +4,7 @@ import com.mmmikuuu.desklink.core.LaunchMethod
 import com.mmmikuuu.desklink.core.LaunchResult
 import com.mmmikuuu.desklink.core.PackageOps
 import com.mmmikuuu.desklink.core.PackageResult
+import com.mmmikuuu.desklink.core.PetModeActions
 import com.mmmikuuu.desklink.core.WakeState
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.DeskSetup
@@ -248,6 +249,12 @@ class ModeControllerTest {
 
         var wakeCalls: Int = 0
 
+        /** 任务 90JO 第二轮：桌宠同步的调用记录（`on:` / `off:` + 包名）。 */
+        val petCalls = mutableListOf<String>()
+
+        /** 假实现返回的成功值；用来验证「桌宠失败不许阻塞模式切换」。 */
+        var petSucceeds: Boolean = true
+
         /**
          * 状态机自己的作用域。
          *
@@ -275,7 +282,13 @@ class ModeControllerTest {
                 pcStateProvider = { pcState },
                 wakeState = wakeState,
                 startWake = { wakeCalls += 1 },
-                clock = { now }
+                clock = { now },
+                petActions = object : PetModeActions {
+                    override suspend fun sync(petPackage: String, deskMode: Boolean): Boolean {
+                        petCalls += (if (deskMode) "on:" else "off:") + petPackage
+                        return petSucceeds
+                    }
+                }
             )
         }
     }
@@ -1234,6 +1247,73 @@ class ModeControllerTest {
         assertTrue("失败要在结论里如实写出来", message.contains("启动失败"))
     }
 
+    // ------------------------------------------------------------------
+    // 任务 90JO 第二轮：桌宠跟随桌搭模式（不再有手动开关）
+    // ------------------------------------------------------------------
+
+    /** 进桌搭 → 桌宠显示（on:包名）。 */
+    @Test
+    fun t90jo_enterDesk_showsPet() = runTest {
+        val h = Harness(this)
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        assertEquals(listOf("on:$PET"), h.petCalls)
+    }
+
+    /** 桌面模式 → 桌宠隐藏（off:包名）。 */
+    @Test
+    fun t90jo_enterDesktop_hidesPet() = runTest {
+        val h = Harness(this)
+
+        h.controller.dispatch(ModeEvent.EnterDesktop)
+        advanceUntilIdle()
+
+        assertEquals(listOf("off:$PET"), h.petCalls)
+    }
+
+    /** 回主面板 → 桌宠隐藏。 */
+    @Test
+    fun t90jo_returnToConsole_hidesPet() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.petCalls.clear()
+
+        h.now += 500L
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+        advanceUntilIdle()
+
+        assertEquals(listOf("off:$PET"), h.petCalls)
+    }
+
+    /** 断链回面板 → 桌宠隐藏。 */
+    @Test
+    fun t90jo_wsDown_hidesPet() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.petCalls.clear()
+
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+
+        assertEquals(listOf("off:$PET"), h.petCalls)
+    }
+
+    /** 桌宠同步失败（没 root / 没装）不许阻塞模式切换。 */
+    @Test
+    fun t90jo_petFailure_doesNotBlockMode() = runTest {
+        val h = Harness(this)
+        h.petSucceeds = false
+
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        assertEquals("桌宠失败也要进桌搭", UiMode.DESK, h.controller.state.value.uiMode)
+        assertTrue("时钟页照常打开", h.actions.clockCalls.contains("show"))
+    }
     companion object {
         /** 假配置里的前台应用（翻页时钟的位置）。 */
         private const val CLOCK = "com.test.clock"
@@ -1244,6 +1324,9 @@ class ModeControllerTest {
         /** 桌搭清单（前台 + 后台）。 */
         private val DESK_PACKAGES = setOf(CLOCK, LIVE2D)
 
+        /** 假配置里的桌宠应用（任务 90JO 第二轮）。 */
+        private const val PET = "com.test.pet"
+
         /** 一份「能跑通桌搭模式」的默认配置。 */
         private fun defaultSettings(): AppSettings = AppSettings(
             pcHost = "192.168.1.10",
@@ -1252,6 +1335,7 @@ class ModeControllerTest {
                 foregroundApp = CLOCK,
                 backgroundApps = listOf(LIVE2D)
             ),
+            petPackage = PET,
             protectedPackages = emptyList()
         )
     }

@@ -2,10 +2,13 @@ package com.mmmikuuu.desklink.mode
 
 import android.content.Context
 import android.util.Log
+import com.mmmikuuu.desklink.core.AndroidPetModeActions
 import com.mmmikuuu.desklink.core.LaunchResult
+import com.mmmikuuu.desklink.core.NoopPetModeActions
 import com.mmmikuuu.desklink.core.PackageOps
 import com.mmmikuuu.desklink.core.PackageRepo
 import com.mmmikuuu.desklink.core.PackageResult
+import com.mmmikuuu.desklink.core.PetModeActions
 import com.mmmikuuu.desklink.core.WakeController
 import com.mmmikuuu.desklink.core.WakeState
 import com.mmmikuuu.desklink.data.AppSettings
@@ -214,6 +217,8 @@ object ModeTransitionGate {
  * @param clock 时间源（单测里换成可控时钟，用来验证 120 秒冷却）
  * @param protectedDefaults 默认硬保护名单的来源（任务 90JK：基础两项 + **当前默认桌面**）。
  *   生产环境每次现解析，换桌面后「全部解冻（应急）」的名单自动跟着变；单测可以不传。
+ * @param petActions 桌宠同步（任务 90JO 第二轮：桌宠跟随桌搭模式，不再有手动开关）。
+ *   生产环境是 [AndroidPetModeActions]，单测注入假实现；默认空实现 = 不碰桌宠。
  */
 class ModeController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -225,7 +230,8 @@ class ModeController(
     private val wakeState: StateFlow<WakeState>,
     private val startWake: (AppSettings) -> Unit,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val protectedDefaults: suspend () -> List<String> = { DEFAULT_PROTECTED_FALLBACK }
+    private val protectedDefaults: suspend () -> List<String> = { DEFAULT_PROTECTED_FALLBACK },
+    private val petActions: PetModeActions = NoopPetModeActions
 ) {
 
     private val _state = MutableStateFlow(ModeState(updatedAt = clock()))
@@ -532,6 +538,8 @@ class ModeController(
                 // 任务 90JL：应急解冻的落点是主面板，时钟页必须一起收掉（否则钟还在走）。
                 // 90JL8：落点是主面板 → 任务保留（主面板就在同一任务里），removeTask=false。
                 actions.hideClock(removeTask = false)
+                // 应急解冻的落点是主面板，桌宠也跟着收起（只切权限、不杀进程）
+                syncPet(deskMode = false)
 
                 val settings = settingsProvider()
                 // 任务 90JK：默认硬保护名单每次现算（基础两项 + 当前默认桌面），不写死桌面包名
@@ -970,6 +978,8 @@ class ModeController(
         // 否则最近任务里会留下一个空的 DeskLink 卡片（真机实测）。
         actions.hideClock(removeTask = true)
         Log.i(TAG, "WsDown：已收掉内部时钟页（落点是主面板，时钟页不该继续显示）")
+        // 断链回面板同样算离开桌搭：桌宠跟着收起
+        syncPet(deskMode = false)
 
         val outcome = arbiter.apply(deskPackages(emptyList()))
         val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
@@ -1131,6 +1141,8 @@ class ModeController(
         setUiMode(UiMode.DESK, reason)
 
         val clockOk = actions.showClock()
+        // 任务 90JO 第二轮：桌宠跟随桌搭模式 —— 进桌搭自动显示（未运行先启动，已运行只切权限）
+        syncPet(deskMode = true)
         if (!clockOk) {
             Log.e(TAG, "enterDesk：内部时钟页没有起来（本次没有任何第三方应用可兜底）")
             DebugBus.emit { DebugEvent.Error(TAG, "enterDesk：内部时钟页启动失败") }
@@ -1163,6 +1175,8 @@ class ModeController(
         // 90JL8：桌面模式没有接盘页面 → 连任务一起移除，最近任务里不许留空卡片。
         actions.hideClock(removeTask = true)
         Log.i(TAG, "桌面模式：已收掉内部时钟页（避免它留在后台被再次拉起）")
+        // 任务 90JO 第二轮：离开桌搭 → 收回桌宠的悬浮窗权限（只收权限、不杀进程）
+        syncPet(deskMode = false)
 
         // 第一步：先回系统桌面，再在后台冻结。
         // 顺序反了（先冻结、后 Home）真机上会出现「旧应用还留在屏幕上、冻结命令跑了一两秒才回桌面」，
@@ -1197,6 +1211,8 @@ class ModeController(
         // 90JL8：回主面板时主面板正在进同一个任务 → 只 finish 时钟页，removeTask=false。
         actions.hideClock(removeTask = false)
         Log.i(TAG, "回到主面板：已收掉内部时钟页（避免它留在后台被再次拉起）")
+        // 任务 90JO 第二轮：回主面板 = 离开桌搭 → 收起桌宠（只切权限、不杀进程）
+        syncPet(deskMode = false)
 
         arbiter.setManual(true)
         val outcome = arbiter.apply(deskPackages(extras))
@@ -1241,6 +1257,38 @@ class ModeController(
     // 小工具
     // ------------------------------------------------------------------
 
+    /**
+     * 桌宠跟随桌搭模式（任务 90JO 第二轮）。
+     *
+     * 进桌搭 → `sync(pkg, true)`：未运行先启动、已运行只切权限；
+     * 离开桌搭（桌面模式 / 回主面板 / 断链 / 应急）→ `sync(pkg, false)`：只收权限、不杀进程。
+     *
+     * 失败只记日志，**绝不改变已经切好的模式**：桌宠是锦上添花，不能因为没 root / 没装应用
+     * 就把桌搭模式卡住。
+     */
+    private suspend fun syncPet(deskMode: Boolean) {
+        val pkg = try {
+            settingsProvider().petPackage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "桌宠同步：读配置失败，跳过（${e.message}）")
+            return
+        }
+        val ok = try {
+            petActions.sync(pkg, deskMode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "桌宠同步异常（不影响模式切换）：${e.message}")
+            false
+        }
+        Log.i(
+            TAG,
+            "桌宠同步：" + (if (deskMode) "显示" else "隐藏") +
+                "（pkg=" + pkg.ifBlank { "（空）" } + "，成功=$ok）"
+        )
+    }
     /**
      * 需要冻结 / 解冻的包 = **只剩验收追加包**（去重、去空、保序）。
      *
@@ -1418,7 +1466,9 @@ class ModeController(
                 wakeState = WakeController.instance.state,
                 startWake = { settings -> WakeController.instance.wake(settings) },
                 // 每次调用现解析「当前默认桌面」，换桌面后不用改任何配置
-                protectedDefaults = { currentProtectedPackages(appContext) }
+                protectedDefaults = { currentProtectedPackages(appContext) },
+                // 任务 90JO 第二轮：桌宠跟随桌搭模式（生产实现内部复用 PetOverlayController）
+                petActions = AndroidPetModeActions(appContext)
             )
         }
     }
