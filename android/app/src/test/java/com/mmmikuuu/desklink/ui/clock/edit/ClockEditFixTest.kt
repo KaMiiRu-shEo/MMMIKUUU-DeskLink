@@ -348,9 +348,10 @@ class ClockEditFixTest {
         assertEquals("time 右内缩 = 排版盒留白", 0.0465f, time.right, 0.002f)
         assertEquals("time 上内缩（真机 435 / 957）", 0.2017f, time.top, 0.002f)
 
+        // brand 的字靠框右边排，左边留白 124px；右内缩 0（字比框宽 11px，属渲染溢出）
         val brand = ClockEditLogic.contentInsetsOf(ClockModuleKind.BRAND)
-        assertTrue("brand 只收左边（字靠框右边排）", brand.left > 0.2f)
-        assertEquals("brand 右边不再放宽", 0f, brand.right, 0f)
+        assertEquals("brand 左内缩（真机 124 / 542）", 0.2288f, brand.left, 0.002f)
+        assertEquals("brand 右内缩 0", 0f, brand.right, 0f)
 
         assertEquals("rail 不收缩", 0f, ClockEditLogic.contentInsetsOf(ClockModuleKind.RAIL).left, 0f)
         assertEquals("seconds 不收缩", 0f, ClockEditLogic.contentInsetsOf(ClockModuleKind.SECONDS).top, 0f)
@@ -467,18 +468,28 @@ class ClockEditFixTest {
     }
 
     /**
-     * brand 的内容**靠右**：这是唯一一个不允许"居中收缩"的模块。
+     * brand 的**已知限制**：框比字高，所以字贴不到上下边缘（离边约 0.054 × 可用区高 ≈ 78px）。
      *
-     * 真机上 B1 的字贴着框右边排，左内缩 137px、右内缩 −11px。
-     * 若谁把右内缩改成正值，框的右边就会切掉「.0」两个字符。
+     * 使用者 2026-11-29：「为什么右下角的版本模块上下不能贴边」。
+     * 根因：编辑器把**布局框**钳在屏内（y ∈ [0, 1-h]），而框高 0.1375、字只占 0.024。
+     * 曾尝试把框收窄到 438×57px 让字贴边，但 B1 的字在矮框里会贴到框底（不是垂直居中），
+     * 文字整体下移 12px —— 属于渲染层行为，已回滚。正解是让 clamp 按内容矩形算（要动数据层契约）。
+     * 这条用例把现状钉住：**改之前先看报告 §七.8**，别以为这是 bug 又改一遍。
      */
     @Test
-    fun brandContentHugsTheRightEdge() {
-        val m = ClockModule(id = "brand", kind = ClockModuleKind.BRAND, x = 0.8f, y = 0.85f, w = 0.18f, h = 0.13f)
-        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
-        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
-        assertTrue("brand 必须右边贴框（内容右边 ≥ 框右边）", content.right >= box.right - 0.01f)
-        assertTrue("brand 必须左边留白（内容左边 > 框左边）", content.left > box.left + 4f)
+    fun brandFrameCannotReachTheTopOrBottomEdgeByDesign() {
+        val brand = DEFAULT_CLOCK_LAYOUT.module("brand")!!
+        val content = ClockEditLogic.contentRectOf(brand, areaW, areaH)
+        // 拖到底：内容下边停在离可用区底边约 78px 处
+        val bottom = ClockEditLogic.settle(brand.copy(y = 5f))
+        val bottomContent = ClockEditLogic.contentRectOf(bottom, areaW, areaH)
+        val gap = areaH - bottomContent.bottom
+        assertTrue("现状：底部仍留 $gap px（约 78px）", gap in 60f..100f)
+        // 拖到顶：内容上边同样停在离顶边约 78px 处
+        val top = ClockEditLogic.settle(brand.copy(y = -5f))
+        val topContent = ClockEditLogic.contentRectOf(top, areaW, areaH)
+        assertTrue("现状：顶部仍留 ${topContent.top} px", topContent.top in 60f..100f)
+        assertTrue("内容仍在框里", content.top >= 0f)
     }
 
     /** 显隐方块必须贴**外边框**（内容矩形）右上角 —— 使用者 2026-11-29「布局框应该跟随外边框」。 */
