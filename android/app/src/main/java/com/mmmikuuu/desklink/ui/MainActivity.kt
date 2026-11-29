@@ -223,7 +223,10 @@ class MainActivity : ComponentActivity() {
         // 这里反过来：主面板保持不动（0ms），把 180ms「淡出 + 8dp 下滑」交给正在关闭的时钟页，
         // 于是屏幕上只有"时钟页向下退场、主面板就位"。
         // 只在「时钟页还在」时这么设，正常从桌面点图标启动主面板不受影响。
-        if (ClockActivity.isShowing()) {
+        // 两者取"或"：主面板可能先创建（时钟页还在），也可能后创建（时钟页已经 finish）。
+        // 只看 isShowing() 会漏掉后者 —— 真机上 hideClock() 与 Activity 启动都在主线程队列里，
+        // 时序不保证（第一次修正在真机日志里连这行日志都没打出来）。
+        if (ClockActivity.consumeReturnToPanelRequest() || ClockActivity.isShowing()) {
             applyReturnFromClockTransition()
         }
 

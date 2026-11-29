@@ -1,6 +1,7 @@
 package com.mmmikuuu.desklink.overlay
 
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -372,14 +373,28 @@ class FloatingPanelView(
                             // 回控制台 = 把手机恢复正常：先冻结桌搭应用，再拉起主面板
                             // （状态机里是 ReturnToConsole：冻结 + 切面板模式，但不按 Home）
                             ModeController.get(ctx).dispatch(ModeEvent.ReturnToConsole)
+                            // 任务 90JL8（2026-11-29 第二次真机修正）：这条"从桌搭回到主面板"的转场
+                            // 必须在这里把**整条转场**钉死 —— 主面板原地就位（0ms），
+                            // 时钟页 180ms 淡出 + 8dp 下滑（进入的倒放）。
+                            // 为什么不能只靠 Activity 自己的 overrideActivityTransition：
+                            // 系统把这次操作判成 OPEN 转场，时序上时钟页可能已经被 finish，
+                            // Activity 侧拿不到可靠的"这是从时钟页返回"的信号；而 ActivityOptions
+                            // 是由**发起方**直接指定的，绕开所有时序与规格优先级问题。
                             val started = runCatching {
+                                val options = ActivityOptions.makeCustomAnimation(
+                                    ctx,
+                                    R.anim.clock_page_none, // 进场：主面板原地就位
+                                    R.anim.clock_page_exit  // 出场：正在关闭的时钟页播放倒放
+                                ).toBundle()
                                 ctx.startActivity(
                                     Intent(ctx, MainActivity::class.java).addFlags(
                                         Intent.FLAG_ACTIVITY_NEW_TASK or
                                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
                                             Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                    )
+                                    ),
+                                    options
                                 )
+                                Log.i(TAG, "回到主面板：已发出启动请求，转场=main(0ms) + clock(180ms 倒放)")
                             }.isSuccess
                             if (started) {
                                 Log.i(TAG, "回到主面板：已发出启动 MainActivity 的请求")

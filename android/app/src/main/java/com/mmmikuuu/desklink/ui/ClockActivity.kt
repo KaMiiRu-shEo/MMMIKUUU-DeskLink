@@ -303,6 +303,25 @@ class ClockActivity : ComponentActivity() {
         private var showing: WeakReference<ClockActivity>? = null
 
         /**
+         * 「这次关闭之后主面板会接盘」的标记（任务 90JL8，2026-11-29 真机第二次修正）。
+         *
+         * 为什么需要它：悬浮面板点「回到主面板」时，状态机的 `hideClock()` 可能**先于**
+         * 主面板的 `onCreate` 执行（两者都在主线程队列里），等主面板创建时时钟页已经
+         * `finish()` 了，`isShowing()` 一定是 false —— 第一次修正就是栽在这个时序上
+         * （真机日志里根本没有"从时钟页返回主面板"那一行）。
+         * 所以由时钟页在"只 finish、任务留给主面板"的那一刻置位，主面板 onCreate 时取走。
+         */
+        @Volatile
+        private var returnToPanelPending: Boolean = false
+
+        /** 主面板接手时调用一次：取走"这次从时钟页返回"的标记（取走即清空，不会漏给下一次）。 */
+        fun consumeReturnToPanelRequest(): Boolean {
+            val pending = returnToPanelPending
+            returnToPanelPending = false
+            return pending
+        }
+
+        /**
          * 时钟页此刻是否还在（任务 90JL8 的"回主面板"路径要用）。
          *
          * 为什么需要它：从悬浮面板点「回到主面板」时，主面板会**先**启动、时钟页随后才被状态机
@@ -356,7 +375,9 @@ class ClockActivity : ComponentActivity() {
                         // 回主面板：主面板正在进同一个任务，绝不能删任务 —— 否则会把刚起来的主面板
                         // 一起拔掉（悬浮面板「回到主面板」实测：先 startActivity 再 hideClock）。
                         // 只结束自己；退场转场在 finish() 的覆写里补（180ms 淡出 + 8dp 下滑）。
-                        Log.i(TAG, "离开桌搭：关闭内部时钟页（只 finish 自己，任务留给主面板）")
+                        // 置位给主面板：让它把"倒放"写进这次 OPEN 转场（见 consumeReturnToPanelRequest）。
+                        returnToPanelPending = true
+                        Log.i(TAG, "离开桌搭：关闭内部时钟页（只 finish 自己，任务留给主面板；已标记倒放交接）")
                         activity.finish()
                     }
                 }
