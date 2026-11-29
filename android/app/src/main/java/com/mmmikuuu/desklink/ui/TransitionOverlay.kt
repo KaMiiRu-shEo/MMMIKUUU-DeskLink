@@ -10,7 +10,6 @@ import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.SensorManager
-import android.hardware.display.DisplayManager
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
@@ -21,7 +20,6 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
-import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -1107,56 +1105,6 @@ object ModeTransitionTiming {
         }
     }
 
-    /**
-     * 从 `dumpsys window displays` 里读**当前显示方向**（任务 90JD 第七轮）。
-     *
-     * 返回 0/1/2/3 = `Surface.ROTATION_0/90/180/270`，直接喂给 `settings put system user_rotation`；
-     * 解析不到返回 null（调用方就不锁方向，绝不瞎猜一个值把屏幕转歪）。
-     *
-     * 真机（HyperOS）实测输出形如：`mDisplayRotation=ROTATION_90`，也可能写作 `mRotation=ROTATION_90`。
-     */
-    fun parseDisplayRotation(dump: String): Int? {
-        if (dump.isBlank()) return null
-        for (raw in dump.lines()) {
-            val line = raw.trim()
-            if (!line.contains("mDisplayRotation=ROTATION_") && !line.contains("mRotation=ROTATION_")) {
-                continue
-            }
-            val value = when {
-                line.contains("ROTATION_90") -> 1
-                line.contains("ROTATION_180") -> 2
-                line.contains("ROTATION_270") -> 3
-                line.contains("ROTATION_0") -> 0
-                else -> null
-            }
-            if (value != null) return value
-        }
-        return null
-    }
-
-    /**
-     * 只看「单词」的旋转解析（任务 90JD1）。
-     *
-     * 与 [parseDisplayRotation] 的区别：那个要求整行里带 `mDisplayRotation=` 前缀；
-     * 这个直接在一段文本里找第一个 `ROTATION_数字`，因为真机命令用的是
-     * `dumpsys window displays | grep -m1 -oE 'ROTATION_[0-9]+'`（只回一个单词）。
-     *
-     * @return 0/1/2/3；找不到返回 null（调用方不许猜）
-     */
-    fun parseRotationWord(raw: String): Int? {
-        if (raw.isBlank()) return null
-        val match = ROTATION_WORD_REGEX.find(raw) ?: return null
-        return when (match.groupValues[0]) {
-            "ROTATION_90" -> GravityRotationRules.ROTATION_90
-            "ROTATION_180" -> GravityRotationRules.ROTATION_180
-            "ROTATION_270" -> GravityRotationRules.ROTATION_270
-            "ROTATION_0" -> GravityRotationRules.ROTATION_0
-            else -> null
-        }
-    }
-
-    /** `ROTATION_0` / `ROTATION_90` / `ROTATION_180` / `ROTATION_270` 这四个单词。 */
-    private val ROTATION_WORD_REGEX = Regex("""ROTATION_(0|90|180|270)""")
 
     /** 包名白名单：只允许拼进 shell 的合法包名（防命令注入）。 */
     private val PACKAGE_NAME_REGEX = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+""")
@@ -1273,269 +1221,6 @@ object ModeTransitionTiming {
     }
 }
 
-// ----------------------------------------------------------------------
-// 重力方向（任务 90JD1）
-// ----------------------------------------------------------------------
-
-/**
- * 「遮罩该按哪个方向摆」的**纯规则**（任务 90JD1）。
- *
- * 为什么要有这一层：遮罩是 `TYPE_APPLICATION_OVERLAY` 全屏窗口，**它没有「自己的方向」**——
- * 屏幕上能看到什么方向，完全由「显示方向」决定；而显示方向默认跟着**前台应用**的要求走
- * （进桌面时 launcher 竖屏、进桌搭时时钟横屏），于是转场期间一定会转屏，遮罩也跟着转。
- *
- * 本卡的硬性要求是「方向跟**重力**（手上怎么拿），不跟前台应用」，做法是：
- * 1. 用 [GravityRotationTracker]（`OrientationEventListener`，传感器）读设备物理姿态；
- * 2. 转场期间把 `user_rotation` 锁到这个方向（见 `CoreService.disableSystemAnimations`）；
- * 3. 收遮罩后把 `user_rotation` / `accelerometer_rotation` 还原成调用前的值。
- *
- * 这里只有纯换算：给角度，返回 0/1/2/3。**绝不用** `configuration.orientation`，
- * 也**绝不用**前台应用的 `screenOrientation`（那是本卡第一个硬性禁令）。
- */
-object GravityRotationRules {
-
-    /**
-     * 四个旋转值的字面量。
-     *
-     * 与 `android.view.Surface.ROTATION_0/90/180/270`（= 0/1/2/3）逐字对应，
-     * 也等于 `settings put system user_rotation` 的取值。刻意写成字面量：
-     * JVM 单测跑在「没有 Android 实现」的环境里（`returnDefaultValues = true`），
-     * 直接用字面量能保证单测验的是**同一套数字**，不是被 mock 掉的 0。
-     */
-    const val ROTATION_0: Int = 0
-    const val ROTATION_90: Int = 1
-    const val ROTATION_180: Int = 2
-    const val ROTATION_270: Int = 3
-
-    /**
-     * 重力角度（0–359，`OrientationEventListener` 的输出）→ 显示旋转值（0/1/2/3）。
-     *
-     * 换算表（手机自然方向是竖屏；AOSP 对「设备物理姿态 → 显示旋转」的标准换算）：
-     *
-     * | 重力角度 | 设备怎么拿 | 锁定值 |
-     * |---|---|---|
-     * | 0（含 315–359） | 正着竖持 | `ROTATION_0` |
-     * | 90（45–134） | 顺时针转 90°（横持，左边朝上） | `ROTATION_270` |
-     * | 180（135–224） | 倒着竖持 | `ROTATION_180` |
-     * | 270（225–314） | 顺时针转 270°（横持，右边朝上） | `ROTATION_90` |
-     *
-     * 为什么 90° 对应 `ROTATION_270`：屏幕内容是**反向补偿**设备的旋转的，
-     * 设备顺时针转 90°，内容要逆时针转 90° 才「正」；这两个值是标准换算，不是笔误。
-     *
-     * 注意：本机是手机（自然方向竖屏）。如果以后上平板（自然方向横屏），
-     * 这张表要按 `Display.getNaturalWidth/Height` 再翻一次，届时另开卡。
-     */
-    fun surfaceRotationOf(orientationDegrees: Int): Int {
-        val d = normalize(orientationDegrees)
-        return when {
-            d < 45 -> ROTATION_0
-            d < 135 -> ROTATION_270
-            d < 225 -> ROTATION_180
-            d < 315 -> ROTATION_90
-            else -> ROTATION_0
-        }
-    }
-
-    /** 旋转值 → 角度（0/90/180/270），只给日志与单测看，不参与任何判定。 */
-    fun degreesOf(rotation: Int): Int = when (rotation) {
-        ROTATION_90 -> 90
-        ROTATION_180 -> 180
-        ROTATION_270 -> 270
-        else -> 0
-    }
-
-    /** 这个旋转值是不是横屏姿态（90 / 270）。 */
-    fun isLandscape(rotation: Int): Boolean =
-        rotation == ROTATION_90 || rotation == ROTATION_270
-
-    /** 把任意角度收进 [0, 360)，负数也能正确换算（传感器偶发给 -1 时不至于算错）。 */
-    fun normalize(degrees: Int): Int = ((degrees % 360) + 360) % 360
-
-    /**
-     * 重力样本最长可以用多久（毫秒）。
-     *
-     * 5Hz 的监听器正常每 200ms 刷新一次；超过 1.5 秒没新样本，说明传感器停了、
-     * 设备平放了、或者进程被冻结过 —— 这种「陈旧方向」比「不锁方向」更危险。
-     */
-    const val MAX_SAMPLE_AGE_MS: Long = 1_500L
-
-    /**
-     * 这枚重力样本现在还能不能用（任务 90JD1）。
-     *
-     * 为什么要单独抽出来：真机上「上一次横着拿过一下、现在平放在桌上」会让监听器停止回调，
-     * 只剩一个陈旧角度；如果拿它去锁方向，转场会把整块屏幕掰成横屏（本卡要消灭的现象）。
-     * 判定条件就两条：角度有效（>= 0）且样本不旧于 [MAX_SAMPLE_AGE_MS]。
-     */
-    fun isUsable(sampledAtElapsed: Long, nowElapsed: Long): Boolean =
-        sampledAtElapsed > 0L && nowElapsed - sampledAtElapsed <= MAX_SAMPLE_AGE_MS
-}
-
-/**
- * 「显示方向稳定了没有」的判定（任务 90JD1）。
- *
- * 口径（任务要求）：**连续两次采样一致**才算稳定。第一次采样只用来记住基准；
- * 之后只要有一次不一样，就作废重来（不稳定的转屏中途绝不能算数）。
- *
- * 为什么需要它：切到桌面时，如果只等「launcher 窗口画出首帧」就收起遮罩，
- * 有可能正好卡在「屏幕还在转」的那一帧 —— 遮罩一撤，用户就看到半转不转的画面，
- * 观感上就是「遮罩断了」。加上这一条之后，收的时机被推到「方向不再变化」之后。
- *
- * 纯逻辑、无 Android 依赖，JVM 单测直接覆盖。
- */
-class RotationStabilitySampler {
-
-    /** 上一次的有效采样；null = 还没采过。 */
-    private var last: Int? = null
-
-    /** 已经满足「连续两次一致」了吗。 */
-    @Volatile
-    var isStable: Boolean = false
-        private set
-
-    /**
-     * 喂一次采样。
-     *
-     * @param rotation 本次读到的显示旋转（0–3）；null = 这次没读到（不许当成「一致」）
-     * @return 本次采样之后是否已经稳定
-     */
-    fun sample(rotation: Int?): Boolean {
-        if (rotation == null) return isStable
-        val previous = last
-        last = rotation
-        isStable = previous == rotation
-        return isStable
-    }
-
-    /** 新的一次转场要重新开始数（上一次的稳定不能顺延）。 */
-    fun reset() {
-        last = null
-        isStable = false
-    }
-}
-
-/**
- * 读**重力方向**的唯一实现（任务 90JD1）。
- *
- * 用 [OrientationEventListener]（内部就是加速度计 / 重力传感器），**不是**
- * `configuration.orientation`，也**不是**前台应用的 `screenOrientation`。
- *
- * 用法：
- * 1. 服务启动时在主线程 `start()`（一次就好，长期挂着，代价是传感器 5Hz 左右）；
- * 2. 每次转场开始前 `snapshot()` 取**一次**方向，之后整段转场都用这个值
- *    （任务要求：显示期间不许再变）；
- * 3. 服务销毁时 `stop()`。
- *
- * 线程约定：`start()` / `stop()` 必须在主线程；`snapshot()` 任意线程可读。
- */
-class GravityRotationTracker(context: Context) {
-
-    /** 最近一次读到的重力角度（0–359）；-1 = 当前**没有有效方向**（还没收到过 / 设备平放）。 */
-    @Volatile
-    private var lastDegrees: Int = -1
-
-    /** 最近一次读到的时间（`SystemClock.elapsedRealtime`），用来判断样本有多旧。 */
-    @Volatile
-    private var lastAtElapsed: Long = 0L
-
-    /**
-     * 监听器。`SENSOR_DELAY_NORMAL` 大约 5Hz，只存一个整数，不做任何计算，
-     * 对电量的影响可以忽略（真机上长期挂着的代价写在报告里）。
-     *
-     * **关键一条（2026-11-24 真机踩到）**：设备平放在桌上时，`OrientationEventListener`
-     * 会持续回调 [ORIENTATION_UNKNOWN]。这时必须**把已有样本作废**，不能沿用上一次的值 ——
-     * 否则「上午横着拿过一下、现在平放在桌上」会被判成横屏，转场时把整块屏幕掰成横屏，
-     * 遮罩也跟着转（正是本卡要消灭的现象）。平放 = 判断不了「手上怎么拿」= 本次不锁方向。
-     */
-    private val listener = object : OrientationEventListener(
-        context.applicationContext,
-        SensorManager.SENSOR_DELAY_NORMAL
-    ) {
-        override fun onOrientationChanged(orientation: Int) {
-            if (orientation == ORIENTATION_UNKNOWN) {
-                // 平放 / 传感器给不出方向：作废，让 snapshot() 返回 null（本次不锁方向）
-                lastDegrees = -1
-                return
-            }
-            lastDegrees = orientation
-            lastAtElapsed = SystemClock.elapsedRealtime()
-        }
-    }
-
-    private var started: Boolean = false
-
-    /** 开始监听（主线程；重复调用只生效一次）。 */
-    fun start() {
-        if (started) return
-        started = true
-        val available = listener.canDetectOrientation()
-        if (!available) {
-            Log.w(TAG, "重力方向监听不可用（传感器被禁用 / 设备不支持）→ 本次转场不锁方向")
-            return
-        }
-        try {
-            listener.enable()
-            Log.i(TAG, "重力方向监听已启动（OrientationEventListener，SENSOR_DELAY_NORMAL ≈ 5Hz）")
-        } catch (e: Exception) {
-            Log.e(TAG, "启动重力方向监听失败（转场不锁方向，遮罩仍会显示）", e)
-        }
-    }
-
-    /** 停止监听（主线程；服务销毁时调用）。 */
-    fun stop() {
-        if (!started) return
-        started = false
-        try {
-            listener.disable()
-            Log.i(TAG, "重力方向监听已停止")
-        } catch (e: Exception) {
-            Log.w(TAG, "停止重力方向监听失败（不影响功能）：${e.message}")
-        }
-    }
-
-    /**
-     * 取一次「现在手上是怎么拿的」。
-     *
-     * @return null = 设备平放 / 传感器不可用 / 样本太旧（超过 [MAX_SAMPLE_AGE_MS]）；
-     *   这时调用方**不许**拿 `configuration.orientation` 或前台应用方向来兜底，
-     *   只能「不锁方向」并在日志里说明（本卡硬性要求 1）。
-     */
-    fun snapshot(): GravityRotation? {
-        val degrees = lastDegrees
-        if (degrees < 0) return null
-        val sampledAt = lastAtElapsed
-        if (!GravityRotationRules.isUsable(sampledAt, SystemClock.elapsedRealtime())) return null
-        return GravityRotation(
-            orientationDegrees = GravityRotationRules.normalize(degrees),
-            surfaceRotation = GravityRotationRules.surfaceRotationOf(degrees),
-            sampledAtElapsed = sampledAt
-        )
-    }
-
-    companion object {
-        /** 样本最老可以用多久（毫秒），与 [GravityRotationRules.MAX_SAMPLE_AGE_MS] 同一口径。 */
-        const val MAX_SAMPLE_AGE_MS: Long = GravityRotationRules.MAX_SAMPLE_AGE_MS
-    }
-}
-
-/**
- * 一次「重力方向」采样结果（任务 90JD1）。
- *
- * @param orientationDegrees 原始重力角度（0–359，日志用）
- * @param surfaceRotation 换算出来的显示旋转（0–3，直接写进 `user_rotation`）
- * @param sampledAtElapsed 采样时刻（开机毫秒），用来判断这枚样本有多旧
- */
-data class GravityRotation(
-    val orientationDegrees: Int,
-    val surfaceRotation: Int,
-    val sampledAtElapsed: Long
-) {
-    /** 日志写法：`重力=270°（横屏）→ 锁定 user_rotation=1`。 */
-    fun describe(): String =
-        "重力=${orientationDegrees}°（" +
-            (if (GravityRotationRules.isLandscape(surfaceRotation)) "横屏" else "竖屏") +
-            "）→ 锁定 user_rotation=${surfaceRotation}（" +
-            GravityRotationRules.degreesOf(surfaceRotation) + "°）"
-}
 
 /**
  * 一次遮罩**为什么收起**（任务 90JD）。
@@ -1682,7 +1367,7 @@ object ModeTransitionWaitLogic {
      * 判定一次探测的结果，**判定顺序本身就是口径**，单测逐条锁死：
      *
      * 1. 目标已确认（[targetSeen]：段一=到前台**且窗口已画出首帧** / 段二=首帧）**且**动作已完成
-     *    **且**显示方向已稳定（[rotationStable]）→ [ModeTransitionVerdict.DONE]（哪怕已经超过 20 秒也认）；
+     *    → [ModeTransitionVerdict.DONE]（哪怕已经超过 20 秒也认）；
      * 2. 段二里「目标进程曾经活着 → 现在查不到」→ [ModeTransitionVerdict.TARGET_PROCESS_GONE]（兜底①）；
      * 3. 动作已完成、目标却一直没确认，且过了 [actionGraceMs] → [ModeTransitionVerdict.ACTION_DONE_NO_TARGET]；
      * 4. 已显示时间 ≥ [deadlockMs] → [ModeTransitionVerdict.DEADLOCK_TIMEOUT]（兜底③）；
@@ -1691,10 +1376,6 @@ object ModeTransitionWaitLogic {
      * 为什么「动作完成」也是条件（使用者拍板②）：90C 的顺序是「起前台时钟 → 起后台 Live2D →
      * 再把时钟置顶」，时钟首帧出现时后台还没起完；回主面板也一样 —— 主面板先到前台，
      * 冻结还在跑。只按「到前台」收，冻结完成那一下就在遮罩外面了（2026-11-23 真机反馈）。
-     *
-     * 为什么「方向稳定」也是条件（任务 90JD1 要求 2）：只等 launcher 首帧就收，可能正好收在
-     * 「屏幕还在转」的那一帧；遮罩一撤就看到半转不转的画面，观感就是「遮罩断开」。
-     * 要求「连续两次采样一致」（[RotationStabilitySampler]）之后才收，收的时机一定在转屏结束之后。
      *
      * 注意：**没有**「等够 N 秒就收」这条正常路径 —— 20 秒只用于异常兜底，日志写明命中哪一条。
      *
@@ -1705,7 +1386,6 @@ object ModeTransitionWaitLogic {
      * @param targetProcessSeen 本次遮罩期间是否见过目标进程活着；没见过就不判兜底①，
      *   否则「应用本来就还没启动」会被误判成「进程消失」
      * @param targetProcessAlive 本次探针结果：true 活着 / false 没了 / null 查不出来
-     * @param rotationStable 显示方向是否已「连续两次采样一致」；段二（进桌搭）不判这一条，传 true
      */
     fun decide(
         wait: ModeTransitionWait,
@@ -1715,11 +1395,10 @@ object ModeTransitionWaitLogic {
         elapsedMs: Long,
         targetProcessSeen: Boolean,
         targetProcessAlive: Boolean?,
-        rotationStable: Boolean = true,
         deadlockMs: Long = DEADLOCK_MS,
         actionGraceMs: Long = ACTION_DONE_GRACE_MS
     ): ModeTransitionVerdict {
-        if (targetSeen && actionFinished && rotationStable) {
+        if (targetSeen && actionFinished) {
             return ModeTransitionVerdict.DONE
         }
         if (wait == ModeTransitionWait.FIRST_FRAME && targetProcessSeen && targetProcessAlive == false) {
@@ -1787,12 +1466,12 @@ object ModeTransitionOverlay {
      *
      * @param target 本次转场等哪个目标（决定标题）
      * @param onFirstFrame 遮罩第一帧真正绘制完成后回调；CoreService 用它回执状态机
+     * （90JD3：遮罩不再做任何方向处理，显示方向完全交给系统）
      * @return true = 窗口已挂上；false = 没有悬浮窗权限 / addView 失败
      */
     fun show(
         context: Context,
         target: ModeTransitionTarget,
-        targetRotation: Int,
         onFirstFrame: () -> Unit
     ): Boolean {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -1814,9 +1493,7 @@ object ModeTransitionOverlay {
             "模式转场遮罩参数：目标=$resolvedTarget，标题=「$title」，" +
                 "背景图=" + (if (imageUri != null) "有（异步解码 + 降采样）" else "无（令牌底色）") +
                 "，蒙层设置=" + settings.appearance.scrimPercent + "%（有图时下限 " +
-                ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT + "%），" +
-                "目标方向=${targetRotation}（${GravityRotationRules.degreesOf(targetRotation)}°，" +
-                "内容会按屏幕方向反向补偿）"
+                ModeTransitionStyle.MIN_IMAGE_SCRIM_PERCENT + "%）"
         )
 
         val newContent = ModeTransitionWindow(
@@ -1825,9 +1502,7 @@ object ModeTransitionOverlay {
             backgroundUri = imageUri,
             scrimPercent = settings.appearance.scrimPercent,
             reduceMotion = settings.appearance.reduceMotion,
-            targetRotation = targetRotation,
-            onFirstFrame = onFirstFrame,
-            onOrientationReapply = { reapply(app) }
+            onFirstFrame = onFirstFrame
         )
         content = newContent
         val ok = try {
@@ -1855,23 +1530,6 @@ object ModeTransitionOverlay {
         touchable = true
     )
 
-    /**
-     * 按当前方向重建遮罩窗口（2026-11-24 真机反馈）。
-     *
-     * 真机上转屏后遮罩会停在旧方向：竖屏遮罩压在横屏画面上时两边会露出桌面。
-     * 重建一次（宿主同 id = 先隐后显）能保证窗口与内容都是新方向的。
-     */
-    private fun reapply(app: Context) {
-        if (Looper.myLooper() != Looper.getMainLooper()) return
-        if (content == null || dismissing) return
-        try {
-            // 原地更新窗口参数：窗口不摘除 → 转屏瞬间不会出现「没有遮罩」的空档
-            val ok = OverlayHost.get(app).updateWindowParams(ID, windowParams())
-            Log.i(TAG, "遮罩已按新方向原地重排（结果=$ok，MATCH_PARENT，覆盖整屏）")
-        } catch (e: Exception) {
-            Log.e(TAG, "遮罩按新方向重排失败（保留原窗口）", e)
-        }
-    }
 
     /**
      * 把已经在显示的遮罩**重新压到最上层**（2026-11-24 使用者拍板）。
@@ -2007,16 +1665,7 @@ private class ModeTransitionWindow(
     private val scrimPercent: Int,
     /** 「减少动效」：true 时标题下方的加载点不再跳动（静态三点）。 */
     private val reduceMotion: Boolean,
-    /**
-     * 本次转场要摆成的方向（0–3）：重力方向；没有重力样本时是「点下去那一刻的方向」。
-     *
-     * 遮罩内容会按 `targetRotation` 与**当前显示方向**的差值反向旋转（方案 B），
-     * 所以哪怕屏幕在中途被前台应用掰过去，用户眼里遮罩也不动。
-     */
-    private val targetRotation: Int,
-    private val onFirstFrame: () -> Unit,
-    /** 转屏后按新方向重排窗口（由 [ModeTransitionOverlay] 提供，内容类不直接碰宿主）。 */
-    private val onOrientationReapply: () -> Unit
+    private val onFirstFrame: () -> Unit
 ) : OverlayContent {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -2027,20 +1676,6 @@ private class ModeTransitionWindow(
 
     /** Compose 读它决定画不画背景图；只在主线程写（onCreate / 解码回来 / onDestroy）。 */
     private var backgroundImage by mutableStateOf<ImageBitmap?>(null)
-
-    /**
-     * 当前显示方向（`Display.rotation`，0–3）；Compose 读它算补偿角度。
-     *
-     * 用 [DisplayManager.DisplayListener] 盯着：屏幕每转一次就更新，内容立刻反向补回来，
-     * 所以「遮罩翻一下」在用户眼里不会发生（只有窗口重挂的一帧，见报告）。
-     */
-    private var displayRotation by mutableStateOf(0)
-
-    /** 拿默认显示器；null = 还没建好 / 拿不到（这时不做补偿，等于 0°）。 */
-    private var displayManager: DisplayManager? = null
-
-    /** 显示变化的监听器；onDestroy 必须注销，否则会漏。 */
-    private var displayListener: DisplayManager.DisplayListener? = null
 
     /** 已经显示在画面上的图；onDestroy 必须回收（硬要求：不许把整张原图丢给 GC）。 */
     @Volatile
@@ -2072,27 +1707,15 @@ private class ModeTransitionWindow(
         // 关键：窗口一挂上就先用 View 自己的背景色铺一层不透明令牌底色。
         // 不能只等 Compose 首帧 —— 那之前窗口是透明的，正好会漏出要盖住的那一下硬切。
         composeView.setBackgroundColor(ModeTransitionStyle.baseBackgroundArgb())
-        // 先对齐一次当前显示方向，再开始监听（之后每次转屏都会更新）
-        syncDisplayRotation(ctx)
-        startDisplayListener(ctx)
-        Log.i(
-            TAG,
-            "模式转场遮罩方向补偿：目标=${targetRotation}，屏幕=${displayRotation}，" +
-                "补偿=" + compensationDegrees(targetRotation, displayRotation) + "°"
-        )
+        // 90JD3：遮罩不再感知/补偿显示方向，内容按系统给的方向原样铺满。
         composeView.setContent {
-            ModeTransitionOriented(
-                targetRotation = targetRotation,
-                displayRotation = displayRotation
-            ) {
-                ModeTransitionContent(
-                    target = target,
-                    title = title,
-                    background = backgroundImage,
-                    scrimPercent = scrimPercent,
-                    reduceMotion = reduceMotion
-                )
-            }
+            ModeTransitionContent(
+                target = target,
+                title = title,
+                background = backgroundImage,
+                scrimPercent = scrimPercent,
+                reduceMotion = reduceMotion
+            )
         }
         installFirstFrameListener(composeView)
         // 背景图最后才开始解：标题与底色已经准备好，解码永远不挡首帧
@@ -2100,56 +1723,6 @@ private class ModeTransitionWindow(
         return composeView
     }
 
-    /** 读一次当前显示方向（失败就保持上一次的值，绝不抛）。 */
-    private fun syncDisplayRotation(ctx: Context) {
-        try {
-            val manager = displayManager
-                ?: ctx.getSystemService(DisplayManager::class.java)?.also { displayManager = it }
-            val rotation = manager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-            if (rotation != null && rotation != displayRotation) {
-                Log.i(
-                    TAG,
-                    "模式转场遮罩感知到屏幕方向变化：${displayRotation} → ${rotation}，" +
-                        "内容补偿=" + compensationDegrees(targetRotation, rotation) + "°"
-                )
-                displayRotation = rotation
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "读取显示方向失败（本次不做补偿）：${e.message}")
-        }
-    }
-
-    /** 盯着显示变化：屏幕一被掰，内容立刻反向补回来。 */
-    private fun startDisplayListener(ctx: Context) {
-        if (displayListener != null) return
-        val manager = displayManager
-            ?: ctx.getSystemService(DisplayManager::class.java)?.also { displayManager = it }
-            ?: return
-        val listener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) = Unit
-            override fun onDisplayRemoved(displayId: Int) = Unit
-            override fun onDisplayChanged(displayId: Int) {
-                if (displayId == Display.DEFAULT_DISPLAY) syncDisplayRotation(ctx)
-            }
-        }
-        try {
-            manager.registerDisplayListener(listener, mainHandler)
-            displayListener = listener
-        } catch (e: Exception) {
-            Log.w(TAG, "注册显示监听失败（转屏时不做补偿）：${e.message}")
-        }
-    }
-
-    /** 注销显示监听（onDestroy 必须调，否则每次转场都会漏一个监听器）。 */
-    private fun stopDisplayListener() {
-        val listener = displayListener ?: return
-        displayListener = null
-        try {
-            displayManager?.unregisterDisplayListener(listener)
-        } catch (e: Exception) {
-            Log.w(TAG, "注销显示监听失败（不影响功能）：${e.message}")
-        }
-    }
 
     /**
      * 异步解码背景图（Dispatchers.IO + 降采样），完成后再回主线程替换。
@@ -2216,16 +1789,11 @@ private class ModeTransitionWindow(
     }
 
     override fun onOrientationChanged(portrait: Boolean) {
-        // 2026-11-24 真机反馈：转屏后遮罩会停在旧方向（竖屏遮罩压在横屏画面上，两边露出桌面）。
-        // 注意**不能**重建窗口 —— 重建会有一帧空窗，用户看到的就是「遮罩断开」。
-        // 这里改用原地 relayout（宿主 updateWindowParams），窗口不摘除、不留空档。
-        Log.i(TAG, "模式转场遮罩遇到转屏（portrait=$portrait）→ 原地重排窗口（不重建、不断开）")
-        onOrientationReapply()
+        // 90JD3：不再做方向补偿，转屏时无需重排；窗口是 MATCH_PARENT，系统会自己铺满。
     }
 
     override fun onDestroy() {
         active = false
-        stopDisplayListener()
         mainHandler.removeCallbacksAndMessages(null)
         val listener = preDrawListener
         if (listener != null) {

@@ -478,96 +478,28 @@ class ModeControllerTest {
     }
 
     /**
-     * 关机**不再自己铺遮罩**：`PowerOff` 不在开闸表里，它复用 `ReturnToConsole` 的那张。
-     *
-     * 2026-11-24 返工（使用者要求「关机回主面板的对应操作改为直接复用桌面模式、桌搭模式对应的
-     * 返回主面板操作」）：如果两条事件都铺，会出现「PowerOff 一张 + ReturnToConsole 一张」打架。
+     * 关机不铺模式遮罩（90JD3），仍然复用 ReturnToConsole，落点仍是主面板。
      */
     @Test
-    fun powerOff_isNotItsOwnTransition_butReusesReturnToConsole() = runTest {
+    fun powerOff_hasNoModeTransition_andStillLandsOnPanel() = runTest {
         val h = Harness(this)
-        assertFalse("PowerOff 本身不铺遮罩（由它投递的 ReturnToConsole 负责）", ModeTransitionGate.shouldTransition(ModeEvent.PowerOff))
-        assertNull("PowerOff 本身没有转场目标", ModeTransitionGate.targetOf(ModeEvent.PowerOff))
-        assertTrue(ModeTransitionGate.shouldTransition(ModeEvent.ReturnToConsole))
+        assertFalse(ModeTransitionGate.shouldTransition(ModeEvent.PowerOff))
+        assertFalse(ModeTransitionGate.shouldTransition(ModeEvent.ReturnToConsole))
+        assertNull(ModeTransitionGate.targetOf(ModeEvent.PowerOff))
 
         h.controller.dispatch(ModeEvent.EnterDesk)
         advanceUntilIdle()
+        assertNull("进入桌搭也不许有转场信号", h.controller.transition.value)
 
-        // 冻结执行的那一刻，遮罩必须已经是「正在回到主面板」那张（目标 CONSOLE）
-        var maskTargetDuringFreeze: ModeTransitionTarget? = null
-        h.packages.onSuspend = { maskTargetDuringFreeze = h.controller.transition.value?.target }
         h.controller.dispatch(ModeEvent.PowerOff)
         advanceUntilIdle()
 
-        assertEquals(
-            "关机复用的就是「回到主面板」那张遮罩",
-            ModeTransitionTarget.CONSOLE,
-            maskTargetDuringFreeze
-        )
         assertEquals(
             "最后处理的事件必须是 ReturnToConsole（证明是复用它，不是另写一套）",
             "ReturnToConsole",
             h.controller.state.value.lastEvent
         )
         assertEquals("落点仍然必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
-    }
-
-    // ------------------------------------------------------------------
-    // 任务 90JD1：桌面 → 面板「先铺遮罩、后开面板」
-    // ------------------------------------------------------------------
-
-    /**
-     * `ReturnToConsole` 的顺序：**信号先发出**（遮罩先铺），动作（冻结）在后；
-     * 动作跑完才发「转场结束」。
-     *
-     * 为什么这么测：真正 addView 的窗口在 `CoreService`（JVM 单测里不存在），
-     * 状态机能保证的是「信号在动作之前」——这正是「先铺后现」在状态机这一侧的全部要求；
-     * 窗口侧另由 `CoreService` 的「面板窗口 HAS_DRAWN 才收」保证（真机日志取证）。
-     */
-    @Test
-    fun returnToConsole_maskSignalPrecedesFreezeAction() = runTest {
-        val h = Harness(this)
-        h.controller.dispatch(ModeEvent.ReturnToConsole)
-
-        // dispatch 刚返回：信号已经在，动作还没开始（事件还排在队列里）
-        val token = h.controller.transition.value
-        assertNotNull("遮罩信号必须在动作之前就发出去", token)
-        assertEquals(ModeTransitionTarget.CONSOLE, token!!.target)
-        assertEquals("等主面板到前台（+ 窗口首帧）", ModeTransitionWait.FOREGROUND, token.wait)
-        assertTrue(
-            "此刻还没有任何冻结动作（动作还排在队列里）",
-            h.packages.calls.none { it.startsWith("suspend:") }
-        )
-
-        advanceUntilIdle()
-        assertTrue("动作必须真的执行了冻结", h.packages.suspended.containsAll(DESK_PACKAGES))
-        assertNull("动作完成后才发「转场结束」", h.controller.transition.value)
-        assertEquals("落点：主面板", UiMode.PANEL, h.controller.state.value.uiMode)
-    }
-
-    /**
-     * 「先铺后现」的另一半：**冻结正在跑的时候**，遮罩信号必须仍然在（不许提前收）。
-     *
-     * 测法：在假包操作的 `suspendAll` 里读一次 `transition.value` —— 那一刻正是真机上
-     * 「动作已开始、还没结束」的现场。
-     */
-    @Test
-    fun returnToConsole_maskStillUpWhileFreezeRunning() = runTest {
-        val h = Harness(this)
-        var during: ModeTransition? = null
-        var sawNull = false
-        h.packages.onSuspend = {
-            during = h.controller.transition.value
-            if (during == null) sawNull = true
-        }
-
-        h.controller.dispatch(ModeEvent.ReturnToConsole)
-        advanceUntilIdle()
-
-        assertNotNull("冻结期间的观察点必须被调到（否则本用例没测到东西）", during)
-        assertFalse("冻结跑的时候遮罩不许已经收掉", sawNull)
-        assertEquals(ModeTransitionTarget.CONSOLE, during!!.target)
-        assertNull("冻结结束后才收", h.controller.transition.value)
     }
 
     // ------------------------------------------------------------------
@@ -1029,17 +961,12 @@ class ModeControllerTest {
     }
 
     // ------------------------------------------------------------------
-    // 任务 90I：转场门
+    // 任务 90JD3：模式切换一律不投递转场（开关机过渡页由 CoreService 单独负责）
     // ------------------------------------------------------------------
 
-    /**
-     * 只有用户主动切模式的事件（+ 关机）触发转场；自动冻结等 10 条一律不触发。
-     *
-     * 2026-11-24（任务 90JD1）：开闸表新增 `PowerOff` —— 关机那条路径也要盖住，
-     * 否则「冻结 → 回主面板 → 熄屏」这 1.5–3 秒是裸的（使用者反馈「关机时同样断开」）。
-     */
+    /** 14 个事件里没有任何一个会开闸；目标映射也全部为 null。 */
     @Test
-    fun transitionGate_onlyThreeUserModeEventsTrigger() {
+    fun modeTransitionGate_isCompletelyClosed() {
         val all = listOf(
             ModeEvent.ScreenOn,
             ModeEvent.PowerOn,
@@ -1056,274 +983,89 @@ class ModeControllerTest {
             ModeEvent.BootCompleted,
             ModeEvent.OrientationChanged
         )
-        val triggered = all.filter { ModeTransitionGate.shouldTransition(it) }
-        assertEquals(
-            "14 个事件里只能有 EnterDesk / EnterDesktop / ReturnToConsole / ToggleManualFreeze 触发转场" +
-                "（ToggleManualFreeze 是 2026-11-24 使用者要求补的；PowerOff 不在这里 —— 它复用 ReturnToConsole，见 90JD1 返工）",
-            setOf(
-                ModeEvent.EnterDesk,
-                ModeEvent.EnterDesktop,
-                ModeEvent.ReturnToConsole,
-                ModeEvent.ToggleManualFreeze
-            ),
-            triggered.toSet()
-        )
-        assertFalse("WsDown 自动冻结不许铺遮罩", ModeTransitionGate.shouldTransition(ModeEvent.WsDown))
-        assertFalse("PowerOff 不自己铺遮罩（复用 ReturnToConsole）", ModeTransitionGate.shouldTransition(ModeEvent.PowerOff))
-        assertEquals(ModeTransitionTarget.LAUNCHER, ModeTransitionGate.targetOf(ModeEvent.EnterDesktop))
-        assertEquals(ModeTransitionTarget.DESK_FOREGROUND, ModeTransitionGate.targetOf(ModeEvent.EnterDesk))
-        assertEquals(ModeTransitionTarget.CONSOLE, ModeTransitionGate.targetOf(ModeEvent.ReturnToConsole))
-        assertNull(ModeTransitionGate.targetOf(ModeEvent.WsDown))
-
-        // 悬浮面板的切换：当前冻着 → 这次解冻进桌搭（等首帧）；当前没冻 → 这次冻结回桌面（等到前台）
-        assertEquals(
-            ModeTransitionTarget.DESK_FOREGROUND,
-            ModeTransitionGate.targetFor(ModeEvent.ToggleManualFreeze, shouldFreeze = true)
-        )
-        assertEquals(
-            ModeTransitionWait.FIRST_FRAME,
-            ModeTransitionGate.waitFor(ModeTransitionTarget.DESK_FOREGROUND)
-        )
-        assertEquals(
-            ModeTransitionTarget.LAUNCHER,
-            ModeTransitionGate.targetFor(ModeEvent.ToggleManualFreeze, shouldFreeze = false)
-        )
-        assertEquals(
-            ModeTransitionWait.FOREGROUND,
-            ModeTransitionGate.waitFor(ModeTransitionTarget.LAUNCHER)
-        )
+        all.forEach { event ->
+            assertFalse("${event.name} 不许再铺模式遮罩", ModeTransitionGate.shouldTransition(event))
+            assertNull("${event.name} 不许再有转场目标", ModeTransitionGate.targetOf(event))
+            assertNull("${event.name} 不许再有真正目标（冻结）", ModeTransitionGate.targetFor(event, shouldFreeze = true))
+            assertNull("${event.name} 不许再有真正目标（解冻）", ModeTransitionGate.targetFor(event, shouldFreeze = false))
+        }
     }
 
-    /** 遮罩没有确认之前，原动作一步都不许走；确认后才按桌面模式执行。 */
+    /** 进桌面：没有遮罩、不等回执，动作照常执行、落点不变。 */
     @Test
-    fun transitionGate_waitsForOverlayAck_beforeAction() = runTest {
+    fun enterDesktop_hasNoOverlay_andStillLandsOnDesktop() = runTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.EnterDesktop)
+        assertNull("dispatch 这一帧不许有转场信号", h.controller.transition.value)
 
-        val token = h.controller.transition.value
-        assertNotNull("dispatch 之后必须立刻有转场信号", token)
-        assertEquals(ModeTransitionTarget.LAUNCHER, token!!.target)
-        assertTrue("遮罩未确认前不许按 Home", h.actions.calls.none { it == "home" })
-        assertTrue("遮罩未确认前一个包都不许冻", h.packages.suspended.isEmpty())
-
-        h.controller.notifyTransitionReady(token!!.id, true)
         advanceUntilIdle()
 
+        assertNull("动作完成后也不许有残留信号", h.controller.transition.value)
         assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
         assertEquals(listOf("home"), h.actions.calls.filter { it == "home" })
         assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
-        assertNull("动作完成后转场信号必须归 null", h.controller.transition.value)
     }
 
-    /** 没有 CoreService 回执时，500ms 后必须自己放行，不能把状态机卡死。 */
+    /** 回主面板：没有遮罩，冻结照跑，落点仍是 PANEL。 */
     @Test
-    fun transitionGate_ackTimeout_doesNotBlockForever() = runTest {
-        val h = Harness(this)
-        h.controller.dispatch(ModeEvent.EnterDesktop)
-        // 2026-11-24：上一条提交（0a48d5a）把回执超时从 500ms 放宽到 1200ms（root 守卫要 0.4–1.3 秒），
-        // 但漏改了这条断言，基线因此一直是红的；本卡顺手修正（已写进 90JD1 报告 §六）。
-        assertEquals(1200L, ModeTransitionGate.ACK_TIMEOUT_MS)
-
-        // 不调 notifyTransitionReady：直接让虚拟时间跑到超时
-        advanceUntilIdle()
-
-        assertEquals("超时后动作仍要执行", UiMode.DESKTOP, h.controller.state.value.uiMode)
-        assertNull(h.controller.transition.value)
-    }
-
-    /** 转场期间再来一个模式事件：明确选择「忽略」，不能排队造成连跳两下。 */
-    @Test
-    fun transitionGate_ignoresSecondModeEventWhileActive() = runTest {
-        val h = Harness(this)
-        // 任务 90JD：EnterDesk 改成「启动前才铺」，dispatch 时不再有信号；
-        // 这条用例验的是「转场进行中再来一个模式事件」，所以用段一的 EnterDesktop 当第一个。
-        h.controller.dispatch(ModeEvent.EnterDesktop)
-        val first = h.controller.transition.value
-        assertNotNull(first)
-
-        h.controller.dispatch(ModeEvent.EnterDesk)
-        assertEquals("第二次模式事件必须被忽略，票据不能被替换", first, h.controller.transition.value)
-
-        h.controller.notifyTransitionReady(first!!.id, true)
-        advanceUntilIdle()
-
-        assertEquals("只有第一次的桌面模式生效", UiMode.DESKTOP, h.controller.state.value.uiMode)
-        assertTrue("第二次的桌搭模式一步都不许走", h.packages.calls.none { it.startsWith("launch:") })
-        assertFalse("第二次的桌搭模式不许清掉手动冻结标记", !h.arbiter.manualFreeze.value)
-    }
-
-    /** 自动冻结（WsDown）不触发转场：信号始终是 null。 */
-    @Test
-    fun transitionGate_autoFreezeDoesNotStartTransition() = runTest {
-        val h = Harness(this)
-        h.controller.dispatch(ModeEvent.WsDown)
-        assertNull("WsDown 入队时不许有转场信号", h.controller.transition.value)
-
-        advanceUntilIdle()
-        assertNull(h.controller.transition.value)
-    }
-
-    /** 回主面板也走转场，目标是 DeskLink 自己的包（MainActivity）。 */
-    @Test
-    fun transitionGate_returnToConsoleTargetsConsole() = runTest {
+    fun returnToConsole_hasNoOverlay_andStillLandsOnPanel() = runTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.ReturnToConsole)
+        assertNull("dispatch 这一帧不许有转场信号", h.controller.transition.value)
 
-        val token = h.controller.transition.value
-        assertNotNull(token)
-        assertEquals(ModeTransitionTarget.CONSOLE, token!!.target)
-
-        h.controller.notifyTransitionReady(token!!.id, true)
         advanceUntilIdle()
 
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
         assertTrue("回主面板仍然要先冻结桌搭应用", h.packages.suspended.containsAll(DESK_PACKAGES))
         assertTrue("回主面板不按 Home", h.actions.calls.none { it == "home" })
     }
-    // ------------------------------------------------------------------
-    // 任务 90JD（2026-11-23 真机反馈后修订）：三条事件都「点击即铺」，区别只在收的判据
-    // ------------------------------------------------------------------
 
-    /**
-     * EnterDesk：遮罩必须在 **dispatch 那一帧**就铺开，并且在解冻、启动的每一步都还在。
-     *
-     * 为什么改成这样（真机反馈）：旧版「解冻阶段不铺」在主面板关闭后会让屏幕回到系统桌面，
-     * 那一下是裸的；新版从用户点下去就盖住，**解冻 → 等待 → 启动**全程都有遮罩，
-     * 收的时候才去等「首帧 + 动作完成」。
-     */
+    /** 进桌搭：没有遮罩；解冻仍然早于启动（原有顺序不许改）。 */
     @Test
-    fun enterDesk_masksFromDispatch_throughUnfreezeAndLaunch() = runTest {
-        val h = Harness(this)
-        // 先造成「两个桌搭包真的被冻结」的既成事实，ensureUnsuspended 才会真的执行 unsuspend
-        h.packages.suspended += DESK_PACKAGES
-        val atUnfreeze = mutableListOf<ModeTransition?>()
-        val atLaunch = mutableListOf<ModeTransition?>()
-        h.packages.onUnsuspend = { atUnfreeze += h.controller.transition.value }
-        h.packages.onLaunch = { atLaunch += h.controller.transition.value }
-
-        h.controller.dispatch(ModeEvent.EnterDesk)
-        val atDispatch = h.controller.transition.value
-        assertNotNull("EnterDesk 必须在 dispatch 这一帧就发遮罩信号", atDispatch)
-        assertEquals("EnterDesk 的收的判据是「首帧」", ModeTransitionWait.FIRST_FRAME, atDispatch!!.wait)
-        assertEquals("遮罩等的目标是桌搭前台", ModeTransitionTarget.DESK_FOREGROUND, atDispatch.target)
-
-        advanceUntilIdle()
-
-        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("解冻必须真的被调用过", atUnfreeze.isNotEmpty())
-        assertTrue("解冻那一刻遮罩必须已经挂着", atUnfreeze.all { it?.eventName == "EnterDesk" })
-        assertTrue("启动必须真的被调用过", atLaunch.isNotEmpty())
-        assertTrue("启动那一刻遮罩必须还挂着", atLaunch.all { it != null })
-    }
-
-    /** 段二：解冻完成后、启动前才铺 —— 顺序上「解冻调用」必须早于「启动调用」。 */
-    @Test
-    fun segmentTwo_enterDesk_unfreezeHappensBeforeLaunch() = runTest {
+    fun enterDesk_hasNoOverlay_andUnfreezeBeforeLaunch() = runTest {
         val h = Harness(this)
         h.packages.suspended += DESK_PACKAGES
         h.packages.calls.clear()
 
         h.controller.dispatch(ModeEvent.EnterDesk)
+        assertNull("dispatch 这一帧不许有转场信号", h.controller.transition.value)
+
         advanceUntilIdle()
 
+        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         val firstUnfreeze = h.packages.calls.indexOfFirst { it.startsWith("unsuspend:") }
         val firstLaunch = h.packages.calls.indexOfFirst { it.startsWith("launch:") }
         assertTrue("必须真的解冻过", firstUnfreeze >= 0)
         assertTrue("必须真的启动过", firstLaunch >= 0)
-        assertTrue(
-            "解冻与启动的顺序不许改回（90C：先解冻、等 1s、再启动）",
-            firstUnfreeze < firstLaunch
-        )
+        assertTrue("解冻与启动的顺序不许改回（先解冻、再启动）", firstUnfreeze < firstLaunch)
     }
 
-    /** 配置里一个桌搭应用都没有时：遮罩照铺，动作瞬间结束，由「动作完成但目标没来」的宽限收掉。 */
+    /** 悬浮面板「模式切换」：没有遮罩，动作照旧。 */
     @Test
-    fun enterDesk_withoutApps_stillMasksThenFinishes() = runTest {
+    fun toggleManualFreeze_hasNoOverlay() = runTest {
         val h = Harness(this)
-        h.settings = h.settings.copy(deskSetup = DeskSetup(foregroundApp = null, backgroundApps = emptyList()))
-        h.controller.dispatch(ModeEvent.EnterDesk)
-        assertNotNull("点下去就要有遮罩（否则用户看到的是面板凭空消失）", h.controller.transition.value)
-        advanceUntilIdle()
-
-        assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertNull("动作结束后信号必须归 null，遮罩由 CoreService 按宽限收掉", h.controller.transition.value)
-    }
-
-    /** 段一：EnterDesktop 仍然是「动作前铺」——dispatch 一返回信号就得在。 */
-    @Test
-    fun segmentOne_enterDesktop_stillEmitsBeforeAction() = runTest {
-        val h = Harness(this)
-        h.controller.dispatch(ModeEvent.EnterDesktop)
-
-        val token = h.controller.transition.value
-        assertNotNull("段一必须动作前铺遮罩", token)
-        assertEquals("进桌面的收的判据是「到前台」", ModeTransitionWait.FOREGROUND, token!!.wait)
-        assertEquals(ModeTransitionTarget.LAUNCHER, token.target)
-
-        h.controller.notifyTransitionReady(token.id, true)
-        advanceUntilIdle()
-        assertNull("动作完成后信号必须归 null", h.controller.transition.value)
-    }
-
-    /** 段一：ReturnToConsole 同样保持「动作前铺」。 */
-    @Test
-    fun segmentOne_returnToConsole_stillEmitsBeforeAction() = runTest {
-        val h = Harness(this)
-        h.controller.dispatch(ModeEvent.ReturnToConsole)
-
-        val token = h.controller.transition.value
-        assertNotNull("段一必须动作前铺遮罩", token)
-        assertEquals("回主面板的收的判据是「到前台」", ModeTransitionWait.FOREGROUND, token!!.wait)
-        assertEquals(ModeTransitionTarget.CONSOLE, token.target)
-    }
-
-    /**
-     * 悬浮面板「模式切换」也要铺遮罩（2026-11-24 使用者要求）。
-     *
-     * 场景：在系统桌面上拉出悬浮面板点「模式切换」→ 会解冻并启动时钟；
-     * 以前这条路径完全没有遮罩，用户直接看到 launcher → 时钟 的裸切换。
-     */
-    @Test
-    fun toggleManualFreeze_masksBeforeAction() = runTest {
-        val h = Harness(this)
-        // 当前是冻结态（桌面模式）→ 这次会解冻进桌搭
         h.arbiter.setManual(true)
 
         h.controller.dispatch(ModeEvent.ToggleManualFreeze)
-        val token = h.controller.transition.value
-        assertNotNull("悬浮面板的切换必须也铺遮罩", token)
-        assertEquals(ModeTransitionTarget.DESK_FOREGROUND, token!!.target)
-        assertEquals("进桌搭要等首帧", ModeTransitionWait.FIRST_FRAME, token.wait)
-        assertTrue("遮罩确认前不许启动任何应用", h.packages.calls.none { it.startsWith("launch:") })
+        assertNull("悬浮面板切换也不许铺遮罩", h.controller.transition.value)
 
-        h.controller.notifyTransitionReady(token.id, true)
         advanceUntilIdle()
+
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("确认之后才允许拉起内部时钟页", h.actions.clockCalls.contains("show"))
+        assertTrue("动作照常拉起内部时钟页", h.actions.clockCalls.contains("show"))
     }
 
-    /**
-     * 兜底②：遮罩还挂着时用户再次触发模式事件 → 必须发「请立刻收起」的请求。
-     *
-     * 事件本身仍然按 90I 的口径忽略（不连跳两下），但遮罩没有固定上限，
-     * 只忽略不通知就是死锁 —— 所以状态机必须把这条请求发出来。
-     */
+    /** 断连：没有遮罩；自动冻结标记照常置位。 */
     @Test
-    fun fallbackTwo_secondModeEvent_requestsImmediateDismiss() = runTest {
+    fun wsDown_hasNoOverlay() = runTest {
         val h = Harness(this)
-        h.controller.dispatch(ModeEvent.EnterDesk)
-        assertNull(h.controller.transitionAbort.value)
-
-        h.controller.dispatch(ModeEvent.EnterDesktop)
-
-        val abort = h.controller.transitionAbort.value
-        assertNotNull("第二次模式事件必须发出「立即收起」请求", abort)
-        assertEquals("请求里要写清是哪个事件触发的", "EnterDesktop", abort!!.eventName)
-        assertNotNull("请求里要带上当时正在等的转场编号", abort.activeId)
+        h.controller.dispatch(ModeEvent.WsDown)
+        assertNull("WsDown 不许有转场信号", h.controller.transition.value)
 
         advanceUntilIdle()
-        assertEquals("第二次事件仍然被忽略，只有第一次的桌搭模式生效", UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("第二次的桌面模式一步都不许走", h.actions.calls.none { it == "home" })
+
+        assertNull(h.controller.transition.value)
+        assertTrue("自动冻结标记必须照常置位", h.arbiter.autoFreeze.value)
     }
 
     // ------------------------------------------------------------------

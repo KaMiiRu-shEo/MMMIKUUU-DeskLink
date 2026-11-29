@@ -67,17 +67,19 @@ enum class ModeTransitionTarget {
  *    - [FIRST_FRAME]：目标到前台 **且首帧绘制完成** **且** 动作完成才收（桌搭要等时钟真画出来）。
  *
  * 换句话说：`wait` 只决定**收**的条件，不再决定**铺**的时刻 —— 铺的时刻统一是「用户点下去的那一帧」。
+ *
+ * **90JD3 起**：模式切换不再投递任何转场，本枚举只作为保留骨架；实际不会再出现
+ * FOREGROUND / FIRST_FRAME 的遮罩等待。
  */
 enum class ModeTransitionWait {
     /**
-     * 段一：等「目标**到前台且窗口画出首帧** + 动作完成 + 显示方向稳定」
+     * 段一：等「目标**到前台且窗口画出首帧** + 动作完成」
      * （进桌面 / 回主面板 / 关机；动作 0.5–1.8 秒）。
      *
-     * 2026-11-24（任务 90JD1）加了两条：
-     * - 「窗口画出首帧」：只凭 `mResumedActivity` 会在屏幕上还显示旧界面的那一瞬就算命中，
-     *   回主面板时表现就是「面板还没真的画出来，遮罩先没了」；
-     * - 「显示方向稳定」：launcher 是竖屏、时钟是横屏，切桌面时屏幕会转一次；
-     *   只等首帧有可能收在转屏中途，用户看到的就是「遮罩断开」。
+     * 「窗口画出首帧」这一条是 90JD1 补的：只凭 `mResumedActivity` 会在屏幕上还显示旧界面的
+     * 那一瞬就算命中，回主面板时表现就是「面板还没真的画出来，遮罩先没了」。
+     *
+     * 90JD3 起**不再等显示方向稳定**：模式切换本来就不铺遮罩了，方向也完全交给系统。
      */
     FOREGROUND,
 
@@ -134,70 +136,40 @@ object ModeTransitionGate {
     const val ACK_TIMEOUT_MS: Long = 1200L
 
     /**
-     * 只有用户主动切「桌面 / 桌搭 / 面板」的事件才铺遮罩。
+     * 90JD3 起**不再有任何模式切换转场**：进桌面 / 进桌搭 / 回主面板 / 断连 / 关机
+     * 一律不铺遮罩，只保留电脑开机与关机两个过渡页（由 TransitionOverlay 的 WAKE/SHUTDOWN 负责）。
      *
-     * 刻意**不包含** `WsDown` 这类自动冻结：断链冻结是电脑端/网络触发的，
-     * 用户没有在切模式，铺一层全屏遮罩只会让人以为误触（台账 V13-2）。
-     * 也不包含 `PowerOn` / `WakeSuccess`：它们虽然可能间接改模式，
-     * 但属于自动链路，铺遮罩反而会盖住「正在唤醒电脑」的过渡页。
-     *
-     * 2026-11-24（任务 90JD1 返工）：**`PowerOff` 也不在这里**。
-     * 使用者要求「关机回主面板的对应操作改为直接复用桌面模式、桌搭模式对应的返回主面板操作」，
-     * 所以关机不再自己铺一张遮罩，而是直接投递 [ModeEvent.ReturnToConsole] ——
-     * 遮罩、冻结、落点全部由那条事件自己的动作完成（见 [handlePowerOff]）。
-     * 这样既没有两套实现，也不会出现「PowerOff 一张遮罩 + ReturnToConsole 又一张」打架。
+     * 这里保留「开闸表」的方法骨架，但集合恒为空：以后若要恢复某条转场，只需把事件加回来，
+     * 不必改 dispatch 的调用方。注意 [ModeEvent.PowerOff] 仍然不在这里 —— 关机的过渡页
+     * 由 CoreService 的 SHUTDOWN 路径单独负责，状态机不铺任何遮罩。
      */
-    private val TRIGGER_EVENTS: Set<ModeEvent> = setOf(
-        ModeEvent.EnterDesktop,
-        ModeEvent.EnterDesk,
-        ModeEvent.ReturnToConsole,
-        // 2026-11-24 使用者要求：悬浮面板的「模式切换」（桌面 / 桌搭来回切）也要有遮罩，
-        // 否则在桌面上切桌搭时会直接看到 launcher → 时钟 的裸切换。
-        // 这是对 90I「开闸事件表只 3 条」的有意扩展，已在 90JD 报告 §十五 登记。
-        ModeEvent.ToggleManualFreeze
-    )
+    private val TRIGGER_EVENTS: Set<ModeEvent> = emptySet()
 
-    /** 这个事件要不要先铺遮罩。 */
+    /** 这个事件要不要先铺遮罩。90JD3 起恒为 false（模式切换一律无遮罩）。 */
     fun shouldTransition(event: ModeEvent): Boolean = event in TRIGGER_EVENTS
 
     /**
      * 这个事件对应的前台目标；不触发转场的事件返回 null。
      *
-     * 注意 [ModeEvent.PowerOff] 返回 null：它本身不铺遮罩（见 [TRIGGER_EVENTS] 的说明），
-     * 关机要的那张遮罩来自它投递的 [ModeEvent.ReturnToConsole]（目标 = [ModeTransitionTarget.CONSOLE]）。
+     * 90JD3 起所有模式事件都返回 null：不再有模式转场，也就没有要等的前台目标。
+     * 方法骨架保留，避免调用方（以及以后可能恢复的转场）大改。
      */
-    fun targetOf(event: ModeEvent): ModeTransitionTarget? = when (event) {
-        ModeEvent.EnterDesktop -> ModeTransitionTarget.LAUNCHER
-        ModeEvent.EnterDesk -> ModeTransitionTarget.DESK_FOREGROUND
-        ModeEvent.ReturnToConsole -> ModeTransitionTarget.CONSOLE
-        // 悬浮面板的切换要看「当前冻不冻」才知道往哪边切，见 [targetFor]
-        else -> null
-    }
+    fun targetOf(event: ModeEvent): ModeTransitionTarget? = null
 
     /**
-     * 求一个事件的**真正**目标：`ToggleManualFreeze` 要看当前策略往哪边切。
+     * 求一个事件的**真正**目标。90JD3 起恒为 null（不再有模式转场）。
      *
-     * [shouldFreeze] 是投递那一刻 `FreezeArbiter.shouldFreeze` 的值：
-     * - true（当前是冻结态）→ 这次会 `enterDesk`（解冻并起时钟），目标是桌搭前台；
-     * - false → 这次会 `enterDesktop`（冻结并回桌面），目标是系统桌面。
-     *
-     * 口径与 [handleToggleManualFreeze] 完全一致：`if (shouldFreeze) enterDesk else enterDesktop`。
+     * @param shouldFreeze 保留参数以维持调用签名；当前不再参与判断。
      */
-    fun targetFor(event: ModeEvent, shouldFreeze: Boolean): ModeTransitionTarget? = when (event) {
-        ModeEvent.ToggleManualFreeze ->
-            if (shouldFreeze) ModeTransitionTarget.DESK_FOREGROUND else ModeTransitionTarget.LAUNCHER
+    fun targetFor(event: ModeEvent, shouldFreeze: Boolean): ModeTransitionTarget? = null
 
-        else -> targetOf(event)
-    }
-
-    /** 目标决定「收的判据」：桌搭前台要等首帧，其余等到前台即可。 */
+    /** 目标决定「收的判据」；90JD3 起没有目标，保留骨架便于以后恢复。 */
     fun waitFor(target: ModeTransitionTarget): ModeTransitionWait =
         if (target == ModeTransitionTarget.DESK_FOREGROUND) {
             ModeTransitionWait.FIRST_FRAME
         } else {
             ModeTransitionWait.FOREGROUND
         }
-
 
 }
 

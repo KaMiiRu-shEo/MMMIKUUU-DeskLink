@@ -123,6 +123,21 @@ class TransitionLogicTest {
         assertFalse(TransitionRules.shouldShowOnPowerOff(false, 0L))
     }
 
+    /**
+     * 任务 90JD3：模式切换遮罩全部关闭后，**只剩开机 / 关机两个过渡页**。
+     *
+     * 这两条不是「样式测试」（样式仍由 90IA 的截图验收），而是防止以后误删：
+     * 只要 TransitionMode 里少了一个值，这里就会红。
+     */
+    @Test
+    fun onlyWakeAndShutdownTransitionModesRemain() {
+        assertEquals(TransitionMode.WAKE, TransitionMode.fromValue("wake"))
+        assertEquals(TransitionMode.SHUTDOWN, TransitionMode.fromValue("shutdown"))
+        assertEquals("过渡页只剩开关机两种", 2, TransitionMode.values().size)
+        assertTrue("开机过渡仍要有看门狗", TransitionRules.WAKE_WATCHDOG_MS > 0)
+        assertTrue("关机过渡仍要淡出", TransitionRules.EXIT_FADE_MS > 0)
+    }
+
     // ------------------------------------------------------------------
     // 手动唤醒的前置条件
     // ------------------------------------------------------------------
