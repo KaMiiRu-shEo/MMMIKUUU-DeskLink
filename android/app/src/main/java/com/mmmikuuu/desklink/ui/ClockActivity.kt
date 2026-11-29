@@ -75,7 +75,7 @@ class ClockActivity : ComponentActivity() {
         enableEdgeToEdge()
         hideSystemBars()
 
-        // ⑤ 页面过渡（任务 90JL8）：进入 220ms「淡入 + 8dp 上滑」、退出 180ms 淡出。
+        // ⑤ 页面过渡（任务 90JL8）：进入 220ms「淡入 + 8dp 上滑」、退出 180ms「淡出 + 8dp 下滑」= 进入的倒放。
         //    为什么现在才需要它：本页与主面板已经改成**同一个任务**（Manifest 里去了
         //    taskAffinity 与 excludeFromRecents），系统不再播「App 之间」的任务切换动画，
         //    于是我们自己补一层页面过渡，让「主面板 → 时钟」看起来是同一应用里翻了一页。
@@ -195,7 +195,7 @@ class ClockActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * 本页关闭时补一次 180ms 淡出。
+     * 本页关闭时补一次 180ms 淡出 + 8dp 下滑（进入动画的倒放）。
      *
      * 为什么要覆写 finish()：时钟页有三种退出方式 —— ① 用户按返回 / 手势返回；
      * ② 状态机进「桌面模式」或「回主面板」时调 [finishIfShowing]；③ 模式不是桌搭时的自保关闭。
@@ -232,7 +232,7 @@ class ClockActivity : ComponentActivity() {
         )
     }
 
-    /** 退出方向的过渡：本页淡出 180ms，不再等背景页面配合。 */
+    /** 退出方向的过渡：本页淡出 + 下滑 8dp（180ms），也就是进入方向（淡入 + 上滑 8dp）的**倒放**。 */
     private fun applyExitTransition() {
         val plan = PageTransition.plan(reduceMotionNow())
         val hold = R.anim.clock_page_none
@@ -240,7 +240,8 @@ class ClockActivity : ComponentActivity() {
         applyTransition(opening = false, enterAnim = hold, exitAnim = exit)
         Log.i(
             TAG,
-            "页面过渡（退出）：淡出 ${plan.exitMs}ms（reduceMotion=${!plan.animated}）"
+            "页面过渡（退出）：淡出 + ${PageTransition.EXIT_OFFSET_DP}dp 下滑 ${plan.exitMs}ms、" +
+                "进入的倒放（reduceMotion=${!plan.animated}）"
         )
     }
 

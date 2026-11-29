@@ -12,7 +12,7 @@ import java.io.File
  *
  * 覆盖三件事：
  * 1. **时长常量**：进入 220ms、退出 180ms（任务书 §五 的硬指标，改数字先改这里）；
- *    进入还带 8dp 上滑（使用者 2026-11-29 拍板选的风格）；
+ *    进入带 8dp 上滑、退出是它的**倒放**（8dp 下滑），两个偏移量必须相等（使用者 2026-11-29 拍板）；
  * 2. **reduceMotion 目标直达**：开关打开时两个方向都是 0ms、`animated=false`
  *    （不许出现「关了动效还在淡入」）；
  * 3. **三份 XML 与常量不许各说各话**：动画资源的 duration 必须与常量逐字相等；
@@ -34,6 +34,11 @@ class ClockPageTransitionTest {
         assertEquals("退出时钟页必须是 180ms", 180, PageTransition.EXIT_MS)
         assertEquals("「瞬时」就是 0ms", 0, PageTransition.NONE_MS)
         assertEquals("进入时上滑 8dp", 8, PageTransition.ENTER_OFFSET_DP)
+        assertEquals(
+            "退出的下滑距离必须等于进入的上滑距离（倒放：同距离、反方向）",
+            PageTransition.ENTER_OFFSET_DP,
+            PageTransition.EXIT_OFFSET_DP
+        )
         assertTrue("进入方向必须比退出方向长（220 > 180）", PageTransition.ENTER_MS > PageTransition.EXIT_MS)
     }
 
@@ -95,6 +100,28 @@ class ClockPageTransitionTest {
         assertTrue(
             "进入过渡必须是 alpha + translate 的组合（纯 alpha 就是「纯淡入」，不是拍板选的风格）",
             text.contains("<alpha") && text.contains("<translate")
+        )
+    }
+
+    @Test
+    fun 退出资源的下滑距离与常量一致() {
+        // 使用者 2026-11-29：「从桌搭回到主面板时的动画按这个进入倒放」
+        // → 退出 = 淡出 + 8dp 下滑，方向与进入相反，距离相同
+        val text = readAnim("clock_page_exit.xml")
+        val match = Regex("android:toYDelta=\"(\\d+)dp\"").find(text)
+            ?: fail("clock_page_exit.xml 里没有 android:toYDelta=\"…dp\"（下滑距离）。").let { return }
+        assertEquals(
+            "toYDelta 必须等于 PageTransition.EXIT_OFFSET_DP",
+            PageTransition.EXIT_OFFSET_DP,
+            match.groupValues[1].toInt()
+        )
+        assertTrue(
+            "退出过渡必须是 alpha + translate 的组合（纯淡出就不是「进入倒放」）",
+            text.contains("<alpha") && text.contains("<translate")
+        )
+        assertTrue(
+            "退出方向必须是向下（toYDelta 为正），不能和进入同向",
+            text.contains("android:fromYDelta=\"0\"")
         )
     }
 
