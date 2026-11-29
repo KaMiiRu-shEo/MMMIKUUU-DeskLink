@@ -350,6 +350,18 @@
     <!-- 桌搭 -->
     <string name="settings_label_foreground">前台应用</string>
     <string name="settings_label_background">后台应用</string>
+    <!-- 任务 90JO：前台 / 后台应用已整组隐藏（字段与字符串都保留，界面上不再引用）；
+         腾出来的位置改放桌宠：一行选应用 + 一个「显示桌宠」开关 -->
+    <string name="settings_label_pet">桌宠应用</string>
+    <string name="settings_hint_pet">点这一行选择桌宠；默认是 Live2D 悬浮版。选好后用下面的开关显示它。</string>
+    <string name="settings_switch_pet">显示桌宠</string>
+    <string name="settings_switch_pet_note">未运行会先启动，再放开悬浮窗权限；已在运行只切权限，不重启。</string>
+    <string name="settings_pet_loading">正在读取桌宠状态…</string>
+    <string name="settings_pet_busy">正在切换桌宠，请稍候…</string>
+    <string name="settings_pet_not_selected">还没有选择桌宠应用；点上面一行选一个。</string>
+    <string name="settings_pet_not_installed">桌宠应用未安装或已被卸载：%1$s。点上面一行重新选。</string>
+    <string name="settings_pet_no_root">没有 root 权限，无法切换悬浮窗权限；请先在 Magisk 里允许本应用。</string>
+    <string name="settings_pet_failed">操作失败：%1$s</string>
     <string name="settings_label_transition">过渡动画</string>
     <string name="settings_label_transition_title">标题</string>
     <string name="settings_label_transition_subtitle">副标题</string>
@@ -438,6 +450,8 @@
 
     <!-- ============ 任务 12：应用选择器 ============ -->
     <string name="picker_title">选择桌搭应用</string>
+    <string name="picker_pet_title">选择桌宠应用</string>
+    <string name="picker_pet_note">桌宠只能选一个：点新的会替换旧的，再点一次取消选择。</string>
     <string name="picker_tab_foreground">前台（单选）</string>
     <string name="picker_tab_background">后台（多选）</string>
     <string name="picker_note_foreground">前台只有一个：点新的会替换旧的，再点一次取消选择。</string>

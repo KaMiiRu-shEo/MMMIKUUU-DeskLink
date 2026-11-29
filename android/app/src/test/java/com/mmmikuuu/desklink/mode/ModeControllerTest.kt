@@ -359,7 +359,7 @@ class ModeControllerTest {
     // 第 2 / 3 行：PowerOff
     // ------------------------------------------------------------------
 
-    /** 开关打开：冻结 + 面板 + 熄屏，模式回 PANEL。 */
+    /** 开关打开：回主面板 + 熄屏，模式回 PANEL；任务 90JO 起不再冻结桌搭应用。 */
     @Test
     fun row2_powerOff_switchOn_freezesAndSleeps() = runTest {
         val h = Harness(this)
@@ -369,7 +369,11 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.PowerOff)
         advanceUntilIdle()
 
-        assertTrue("两个桌搭应用都要被挂起", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后关机不再因 deskSetup 冻结任何应用", h.packages.suspended.isEmpty())
+        assertTrue(
+            "不许再对桌搭应用执行 suspend",
+            h.packages.calls.none { it.startsWith("suspend:") }
+        )
         assertTrue("必须执行熄屏命令", h.actions.calls.contains("sleep"))
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
     }
@@ -514,14 +518,14 @@ class ModeControllerTest {
     // 第 4 / 5 / 6 行：PowerOn / BootCompleted
     // ------------------------------------------------------------------
 
-    /** 开关打开：解冻 + 进桌搭（前台 → 后台 → 前台再置顶）+ 亮屏。 */
+    /** 开关打开：进桌搭（只切模式 + 打开时钟页）+ 亮屏；90JO 后不再解冻 / 启动应用。 */
     @Test
     fun row4_powerOn_switchOn_entersDesk() = runTest {
         val h = Harness(this)
-        // 先造成「被冻结」的既成事实
+        // 90JO：桌面模式不再冻结桌搭应用，这一步只确认状态能切到 DESKTOP
         h.controller.dispatch(ModeEvent.EnterDesktop)
         advanceUntilIdle()
-        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("桌面模式不再挂起桌搭应用", h.packages.suspended.isEmpty())
         h.packages.calls.clear()
         // 任务 90JL：上面那次进桌面模式已经收过一次时钟页（hide），这里清掉再数
         h.actions.clockCalls.clear()
@@ -530,19 +534,16 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("必须解冻", h.packages.suspended.isEmpty())
-        // 任务 90JL：前台不再 am start 第三方翻页时钟，改由内部时钟页承担。
-        // 所以这里只剩「启动后台 Live2D」一次 launch；时钟页看 clockCalls。
-        assertEquals(
-            "前台改由内部时钟页承担后，桌搭动作里只该启动后台应用",
-            listOf("launch:$LIVE2D"),
-            h.packages.calls.filter { it.startsWith("launch:") }
+        // 任务 90JO：桌搭模式不再解冻 / 启动任何 deskSetup 应用，只切模式 + 打开时钟页
+        assertTrue(
+            "桌搭动作里不许启动任何应用",
+            h.packages.calls.none { it.startsWith("launch:") }
         )
-        assertEquals(
-            "时钟页要先起一次、后台起来后再置顶一次（两次都是 showClock）",
-            listOf("show", "show"),
-            h.actions.clockCalls
+        assertTrue(
+            "也不许再解冻任何应用",
+            h.packages.calls.none { it.startsWith("unsuspend:") }
         )
+        assertEquals("时钟页只该拉起一次", listOf("show"), h.actions.clockCalls)
         assertTrue("时钟页最终必须是显示状态", h.actions.clockShown)
         assertTrue("桌搭动作之后要亮屏", h.actions.calls.contains("wake"))
         assertFalse("autoFreeze 必须被 power.on 清掉", h.arbiter.autoFreeze.value)
@@ -580,7 +581,7 @@ class ModeControllerTest {
     // 第 7 / 8 行：WsDown / WsUp
     // ------------------------------------------------------------------
 
-    /** DESK 下断链：自动冻结照旧，但落点是 PANEL（2026-11-19 修订）。 */
+    /** DESK 下断链：只置自动冻结标记并回面板；任务 90JO 起不再冻结桌搭应用。 */
     @Test
     fun row7_wsDown_fromDesk_freezes() = runTest {
         val h = Harness(this)
@@ -592,34 +593,39 @@ class ModeControllerTest {
 
         assertEquals("断连落点必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
         assertTrue(h.arbiter.autoFreeze.value)
-        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后断链不再冻结桌搭应用", h.packages.suspended.isEmpty())
         assertFalse("断链不该熄屏", h.actions.calls.contains("sleep"))
     }
 
     /**
-     * 断连后两个桌搭包必须仍然真的被冻结（对应真机 `dumpsys package ... | grep suspended` 的 `true`）。
+     * 断连后桌搭应用必须**保持原状**（任务 90JO）。
      *
-     * 落点改成 PANEL 只改「停在哪」，冻结链路一步都没少：前台时钟与后台 Live2D
-     * 都必须挂起，否则「回主面板」会把桌搭应用留在前台，等于没冻结。
+     * 以前这条断言的是「两个包都 suspended=true」；现在 deskSetup 不参与任何冻结，
+     * 所以真正要守住的是「一条 suspend 都没有、两个包都还是 false」。
      */
     @Test
-    fun row7_wsDown_fromDesk_twoPackagesStaySuspended() = runTest {
+    fun row7_wsDown_fromDesk_doesNotTouchDeskPackages() = runTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.EnterDesk)
         advanceUntilIdle()
+        h.packages.calls.clear()
 
         h.controller.dispatch(ModeEvent.WsDown)
         advanceUntilIdle()
 
         assertEquals("断连落点必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
         assertEquals(
-            "两个桌搭包的 suspended 都必须是 true",
-            mapOf(CLOCK to true, LIVE2D to true),
+            "两个桌搭包都必须保持未挂起",
+            mapOf(CLOCK to false, LIVE2D to false),
             h.packages.querySuspended(listOf(CLOCK, LIVE2D))
+        )
+        assertTrue(
+            "断连回面板不许再对桌搭应用执行 suspend",
+            h.packages.calls.none { it.startsWith("suspend:") }
         )
     }
 
-    /** 恢复后仍按 PowerOn 解冻：断链停在 PANEL 不影响既有的 power.on → 解冻 → 桌搭链路。 */
+    /** 恢复后仍按 PowerOn 进桌搭：断链停在 PANEL 不影响 power.on → DESK 链路。 */
     @Test
     fun row7_wsDown_thenPowerOn_unfreezes() = runTest {
         val h = Harness(this)
@@ -628,13 +634,13 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.WsDown)
         advanceUntilIdle()
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
-        assertTrue("断连后两个包都挂着", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后断连不再挂起桌搭应用", h.packages.suspended.isEmpty())
 
         h.controller.dispatch(ModeEvent.PowerOn)
         advanceUntilIdle()
 
         assertEquals("恢复后仍按 PowerOn 进桌搭", UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("PowerOn 必须把两个包都解冻", h.packages.suspended.isEmpty())
+        assertTrue("PowerOn 后仍然一个包都不挂起", h.packages.suspended.isEmpty())
         assertFalse("PowerOn 必须清掉 autoFreeze", h.arbiter.autoFreeze.value)
     }
 
@@ -703,7 +709,10 @@ class ModeControllerTest {
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
         assertTrue("内部时钟页必须被拉起", h.actions.clockCalls.contains("show"))
-        assertTrue("后台 Live2D 照常启动", h.packages.calls.contains("launch:$LIVE2D"))
+        assertTrue(
+            "90JO 后桌搭模式不再启动任何第三方应用",
+            h.packages.calls.none { it.startsWith("launch:") }
+        )
     }
 
     /** 唤醒成功 + enterDeskAfterManualWake=false → DESKTOP（冻结，不启动）。 */
@@ -715,7 +724,7 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
-        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后桌面模式不再冻结桌搭应用", h.packages.suspended.isEmpty())
         assertTrue("桌面模式不启动应用", h.packages.calls.none { it.startsWith("launch:") })
     }
 
@@ -753,9 +762,13 @@ class ModeControllerTest {
         assertFalse(h.arbiter.manualFreeze.value)
     }
 
-    /** 桌搭模式：解冻 → 等 1 秒 → 先启动前台、再启动后台；已在运行的后台跳过启动。 */
+    /**
+     * 桌搭模式（任务 90JO）：只切模式 + 打开时钟页。
+     *
+     * 即使配置里前后台应用都「在运行 / 被冻结」，也不许出现 launch / unsuspend / ps。
+     */
     @Test
-    fun row13_enterDesk_runningBackgroundIsSkipped() = runTest {
+    fun row13_enterDesk_doesNotTouchDeskApps() = runTest {
         val h = Harness(this)
         h.packages.suspended += DESK_PACKAGES
         h.packages.running[LIVE2D] = true
@@ -765,41 +778,40 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertEquals(
-            "后台进程还在运行 → 只解冻，不再 am start；前台是内部时钟页，不起任何第三方应用",
-            emptyList<String>(),
-            h.packages.calls.filter { it.startsWith("launch:") }
-        )
-        assertEquals(
-            "时钟页仍然要起一次 + 置顶一次",
-            listOf("show", "show"),
-            h.actions.clockCalls
-        )
-        val steps = h.controller.state.value.steps
         assertTrue(
-            "界面必须能看到「跳过启动」这一行",
-            steps.any { it.pkg == LIVE2D && it.kind == ModeStepKind.SKIP_LAUNCH }
+            "桌搭模式不许启动任何第三方应用",
+            h.packages.calls.none { it.startsWith("launch:") }
         )
-        // 桌搭模式由桌搭应用自己到前台，不需要按 Home
+        assertTrue(
+            "桌搭模式不许解冻任何应用（deskSetup 已不参与）",
+            h.packages.calls.none { it.startsWith("unsuspend:") }
+        )
+        assertTrue("也不查询进程（不需要判断谁在运行）", h.packages.calls.none { it == "ps" })
+        assertEquals("时钟页只该拉起一次", listOf("show"), h.actions.clockCalls)
+        assertTrue("状态机不该留下逐包步骤", h.controller.state.value.steps.isEmpty())
         assertTrue("桌搭模式不该回桌面", h.actions.calls.none { it == "home" })
     }
 
-    /** 桌面模式：manual=true + suspend 全部。 */
+    /** 桌面模式（任务 90JO）：只切模式 + 回桌面，不再冻结桌搭应用。 */
     @Test
-    fun row13_enterDesktop_freezesAll() = runTest {
+    fun row13_enterDesktop_doesNotFreezeDeskApps() = runTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.EnterDesktop)
         advanceUntilIdle()
 
         assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
-        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后一个桌搭应用都不许被挂起", h.packages.suspended.isEmpty())
         assertTrue(h.arbiter.manualFreeze.value)
-        // 桌面模式的最后一步是「打开桌面」：冻结完必须回到系统桌面，否则用户会以为点了没反应
+        assertTrue(
+            "不许对桌搭应用执行 suspend",
+            h.packages.calls.none { it.startsWith("suspend:") }
+        )
+        // 桌面模式的最后一步是「打开桌面」
         assertEquals(listOf("home"), h.actions.calls.filter { it == "home" })
     }
 
     /**
-     * 悬浮面板「回到主面板」：冻结桌搭应用 + 切回面板模式，且**不按 Home**
+     * 悬浮面板「回到主面板」：只切回面板模式，不再冻结桌搭应用，且**不按 Home**
      * （紧接着由悬浮面板自己拉起 MainActivity）。
      */
     @Test
@@ -815,7 +827,8 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
-        assertTrue("回控制台必须冻结桌搭应用", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后回控制台不再冻结桌搭应用", h.packages.suspended.isEmpty())
+        assertTrue("回控制台不许 suspend", h.packages.calls.none { it.startsWith("suspend:") })
         assertTrue("回控制台不按 Home（主面板由悬浮面板自己拉起）", h.actions.calls.none { it == "home" })
     }
 
@@ -943,7 +956,8 @@ class ModeControllerTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.EnterDesktop)
         advanceUntilIdle()
-        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        // 90JO 后桌面模式不再冻结 deskSetup，这里手工造出「旧配置遗留的挂起」再验应急解冻
+        h.packages.suspended += DESK_PACKAGES
 
         h.controller.emergencyUnsuspend()
         advanceUntilIdle()
@@ -1011,10 +1025,10 @@ class ModeControllerTest {
         assertNull("动作完成后也不许有残留信号", h.controller.transition.value)
         assertEquals(UiMode.DESKTOP, h.controller.state.value.uiMode)
         assertEquals(listOf("home"), h.actions.calls.filter { it == "home" })
-        assertTrue(h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后桌面模式不再冻结桌搭应用", h.packages.suspended.isEmpty())
     }
 
-    /** 回主面板：没有遮罩，冻结照跑，落点仍是 PANEL。 */
+    /** 回主面板：没有遮罩，落点仍是 PANEL；90JO 后不再冻结桌搭应用。 */
     @Test
     fun returnToConsole_hasNoOverlay_andStillLandsOnPanel() = runTest {
         val h = Harness(this)
@@ -1024,13 +1038,13 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
-        assertTrue("回主面板仍然要先冻结桌搭应用", h.packages.suspended.containsAll(DESK_PACKAGES))
+        assertTrue("90JO 后回主面板不再冻结桌搭应用", h.packages.suspended.isEmpty())
         assertTrue("回主面板不按 Home", h.actions.calls.none { it == "home" })
     }
 
-    /** 进桌搭：没有遮罩；解冻仍然早于启动（原有顺序不许改）。 */
+    /** 进桌搭：没有遮罩；90JO 后不再解冻 / 启动任何桌搭应用。 */
     @Test
-    fun enterDesk_hasNoOverlay_andUnfreezeBeforeLaunch() = runTest {
+    fun enterDesk_hasNoOverlay_andDoesNotTouchApps() = runTest {
         val h = Harness(this)
         h.packages.suspended += DESK_PACKAGES
         h.packages.calls.clear()
@@ -1041,11 +1055,15 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        val firstUnfreeze = h.packages.calls.indexOfFirst { it.startsWith("unsuspend:") }
-        val firstLaunch = h.packages.calls.indexOfFirst { it.startsWith("launch:") }
-        assertTrue("必须真的解冻过", firstUnfreeze >= 0)
-        assertTrue("必须真的启动过", firstLaunch >= 0)
-        assertTrue("解冻与启动的顺序不许改回（先解冻、再启动）", firstUnfreeze < firstLaunch)
+        assertTrue(
+            "不许再解冻 deskSetup 应用",
+            h.packages.calls.none { it.startsWith("unsuspend:") }
+        )
+        assertTrue(
+            "不许再启动 deskSetup 应用",
+            h.packages.calls.none { it.startsWith("launch:") }
+        )
+        assertTrue("内部时钟页必须被拉起", h.actions.clockCalls.contains("show"))
     }
 
     /** 悬浮面板「模式切换」：没有遮罩，动作照旧。 */
@@ -1196,13 +1214,10 @@ class ModeControllerTest {
     }
 
     /**
-     * 时钟页起不来时：故障要如实计进 launchFailures，但后台照常启动。
-     *
-     * 以前这条路径是「前台 am start 失败不阻塞后台」；换成 showClock 之后必须一样：
-     * Live2D 是桌搭的另一半，不能因为时钟页起不来就整个不启动。
+     * 时钟页起不来时：故障要如实写进结论，且不许因此去启动任何第三方应用。
      */
     @Test
-    fun t90jl_showClockFailure_stillLaunchesBackground() = runTest {
+    fun t90jl_showClockFailure_doesNotLaunchAnything() = runTest {
         val h = Harness(this)
         h.actions.clockShowFails = true
         h.packages.calls.clear()
@@ -1211,7 +1226,10 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(UiMode.DESK, h.controller.state.value.uiMode)
-        assertTrue("时钟页失败不许挡住后台启动", h.packages.calls.contains("launch:" + LIVE2D))
+        assertTrue(
+            "不许因为时钟页失败就去启动桌搭应用（90JO 起桌搭模式不启动任何第三方应用）",
+            h.packages.calls.none { it.startsWith("launch:") }
+        )
         val message = h.controller.state.value.message.orEmpty()
         assertTrue("失败要在结论里如实写出来", message.contains("启动失败"))
     }

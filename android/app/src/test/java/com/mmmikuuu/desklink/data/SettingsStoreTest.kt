@@ -703,6 +703,70 @@ class SettingsStoreTest {
         assertTrue("方向键必须在", raw.contains("\"orientation\":\"landscape\""))
     }
 
+    /**
+     * 用例 13（任务 90JO）：老配置里有 deskSetup、没有 petPackage。
+     *
+     * 期望：不崩、deskSetup 的前台 / 后台值**一个不丢**（虽然界面上已隐藏、逻辑上不参与），
+     * petPackage 读到默认值 Live2D，schemaVersion 仍是 3，读操作不改写原文件。
+     */
+    @Test
+    fun legacyConfigWithDeskSetupKeepsValuesAndDefaultsPetPackage() = runTest {
+        val legacyJson = """
+            {
+              "schemaVersion": 3,
+              "pcHost": "192.168.1.77",
+              "authToken": "legacy-pet-token",
+              "deskSetup": {
+                "foregroundApp": "com.example.old.clock",
+                "backgroundApps": ["com.example.old.pet", "com.example.old.pet2"]
+              }
+            }
+        """.trimIndent()
+        writeRawJson(legacyJson)
+
+        val loaded = store.load()
+
+        assertEquals("版本号不许因为本任务变化", 3, loaded.schemaVersion)
+        assertEquals("192.168.1.77", loaded.pcHost)
+        assertEquals("legacy-pet-token", loaded.authToken)
+        assertEquals(
+            "老配置的 deskSetup 必须原样读出来（隐藏不等于删除）",
+            DeskSetup(
+                foregroundApp = "com.example.old.clock",
+                backgroundApps = listOf("com.example.old.pet", "com.example.old.pet2")
+            ),
+            loaded.deskSetup
+        )
+        assertEquals(
+            "老配置没有 petPackage 这个键时读默认值 Live2D",
+            PACKAGE_LIVE2D,
+            loaded.petPackage
+        )
+        assertEquals("读操作不允许改写原文件", legacyJson, readRawJson())
+    }
+
+    /**
+     * 用例 14（任务 90JO）：petPackage 往返持久化，空字符串表示「未选」。
+     */
+    @Test
+    fun petPackageRoundTripsAndEmptyMeansUnselected() = runTest {
+        assertTrue(store.save(AppSettings(petPackage = "com.test.pet")))
+        assertEquals("com.test.pet", store.load().petPackage)
+        assertTrue(
+            "整块 JSON 里必须有 petPackage",
+            readRawJson()!!.contains("\"petPackage\":\"com.test.pet\"")
+        )
+
+        assertTrue(store.save(AppSettings(petPackage = "")))
+        val cleared = store.load()
+        assertEquals("空字符串 = 用户还没选", "", cleared.petPackage)
+        assertTrue(
+            "落盘也必须是空字符串，而不是 null / 默认值",
+            readRawJson()!!.contains("\"petPackage\":\"\"")
+        )
+        assertEquals("schemaVersion 不许升", 3, cleared.schemaVersion)
+        assertEquals("AppSettings 默认桌宠是 Live2D", PACKAGE_LIVE2D, AppSettings().petPackage)
+    }
     // ------------------------------------------------------------------
     // 直接读写 DataStore 的小工具：用来模拟「用户手工改坏文件」
     // ------------------------------------------------------------------

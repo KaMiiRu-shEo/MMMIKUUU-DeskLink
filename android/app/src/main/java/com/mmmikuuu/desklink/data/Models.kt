@@ -173,6 +173,11 @@ data class AppSettings(
     // 原因：任务 04 要求把实测确认的「前台翻页时钟 + 后台 Live2D」写死成默认值，
     // 详情见本文件顶部说明与 docs/验收报告/04-报告.md。
     val deskSetup: DeskSetup = DEFAULT_DESK_SETUP,
+    // v3 新增（任务 90JO，**不升 schemaVersion**）：桌宠应用包名。
+    // 默认值就是老配置里的后台应用 Live2D 悬浮版；空字符串表示「用户还没选」。
+    // 为什么保留 deskSetup：删字段要升 schema 并写迁移，而「隐藏前后台应用」是临时决定，
+    // 将来可能恢复。本字段只记录桌面偏好，不再参与任何启动 / 冻结逻辑（见 ModeController.enterDesk）。
+    val petPackage: String = PACKAGE_LIVE2D,
     val overlays: List<OverlayInstance> = emptyList(), // 预留：首版恒为空
     val transition: TransitionConfig = TransitionConfig(),
     val autoEnterDeskOnBoot: Boolean = true,

@@ -122,6 +122,8 @@ class AppPickerActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var foreground by remember { mutableStateOf<String?>(null) }
         var background by remember { mutableStateOf<List<String>>(emptyList()) }
+        // 任务 90JO：桌宠模式下的单选值（null = 还没选，落盘成空字符串）
+        var pet by remember { mutableStateOf<String?>(null) }
         val listScroll = rememberScrollState()
 
         // 换页签或改搜索词就回到顶部：否则会停在上一份列表的滚动位置，看起来像「列表空了」
@@ -135,9 +137,12 @@ class AppPickerActivity : ComponentActivity() {
             withTimeoutOrNull(2_000L) {
                 store.saveState.first { it !is SaveState.Saving }
             }
-            val setup = store.settings.value.deskSetup
+            val current = store.settings.value
+            val setup = current.deskSetup
             foreground = setup.foregroundApp
             background = setup.backgroundApps
+            // 任务 90JO：桌宠页签读 petPackage；空字符串 = 未选
+            pet = current.petPackage.trim().takeIf { it.isNotEmpty() }
             val loaded = withContext(Dispatchers.IO) { loadInstalledApps(context) }
             allApps = loaded.apps
             protectedApps = loaded.protectedApps
@@ -152,6 +157,17 @@ class AppPickerActivity : ComponentActivity() {
          * 没有变化就不写盘，避免无意义的 IO 与日志。
          */
         fun persist() {
+            // 任务 90JO：桌宠页签写 petPackage（单选，空 = 未选），与桌搭的字段完全分开。
+            // 这里直接写而不调用下面的 persistPet()：Kotlin 的局部函数必须先声明后使用。
+            if (tab == MODE_PET) {
+                val base = store.settings.value
+                val next = pet ?: ""
+                if (base.petPackage != next) {
+                    store.submit(base.copy(petPackage = next))
+                    RingLog.info(TAG, "已更新桌宠应用：" + (pet ?: "（未选）"))
+                }
+                return
+            }
             val (fixedForeground, fixedBackground) = resolveDeskSelection(foreground, background)
             foreground = fixedForeground
             background = fixedBackground
@@ -171,8 +187,23 @@ class AppPickerActivity : ComponentActivity() {
             )
         }
 
+        /** 桌宠的单选写盘：再点一次已选的应用就取消（petPackage 落成空字符串）。 */
+        fun persistPet() {
+            val base = store.settings.value
+            val next = pet ?: ""
+            if (base.petPackage == next) return
+            store.submit(base.copy(petPackage = next))
+            RingLog.info(TAG, "已更新桌宠应用：" + (pet ?: "（未选）"))
+        }
+
         /** 点一行：前台页签走单选，后台页签走多选。 */
         fun toggle(pkg: String) {
+            if (tab == MODE_PET) {
+                // 单选：点新的替换旧的，点自己取消
+                pet = if (pet == pkg) null else pkg
+                persistPet()
+                return
+            }
             if (tab == MODE_BACKGROUND) {
                 val next = toggleBackground(background, pkg)
                 background = next
@@ -195,7 +226,10 @@ class AppPickerActivity : ComponentActivity() {
         Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
             Column(modifier = Modifier.fillMaxSize()) {
                 ListTopBar(
-                    title = stringResource(R.string.picker_title),
+                    // 任务 90JO：桌宠模式换标题，桌搭页签保持原文案
+                    title = stringResource(
+                        if (tab == MODE_PET) R.string.picker_pet_title else R.string.picker_title
+                    ),
                     onBack = { finish() }
                 )
 
@@ -207,21 +241,24 @@ class AppPickerActivity : ComponentActivity() {
                             vertical = Tokens.Space.md
                         )
                 ) {
-                    // 前台 / 后台两个页签：单选与多选的规则不同，用同一个列表但勾选控件不同
-                    ListChipRow(
-                        options = listOf(
-                            MODE_FOREGROUND to stringResource(R.string.picker_tab_foreground),
-                            MODE_BACKGROUND to stringResource(R.string.picker_tab_background)
-                        ),
-                        selectedValue = tab,
-                        onSelect = { value -> if (value != null) tab = value }
-                    )
+                    // 前台 / 后台两个页签：单选与多选的规则不同，用同一个列表但勾选控件不同。
+                    // 任务 90JO：从设置页进来的桌宠模式只有单页，不显示这两个页签。
+                    if (tab != MODE_PET) {
+                        ListChipRow(
+                            options = listOf(
+                                MODE_FOREGROUND to stringResource(R.string.picker_tab_foreground),
+                                MODE_BACKGROUND to stringResource(R.string.picker_tab_background)
+                            ),
+                            selectedValue = tab,
+                            onSelect = { value -> if (value != null) tab = value }
+                        )
+                    }
                     ListNote(
                         text = stringResource(
-                            if (tab == MODE_FOREGROUND) {
-                                R.string.picker_note_foreground
-                            } else {
-                                R.string.picker_note_background
+                            when (tab) {
+                                MODE_PET -> R.string.picker_pet_note
+                                MODE_FOREGROUND -> R.string.picker_note_foreground
+                                else -> R.string.picker_note_background
                             }
                         )
                     )
@@ -254,10 +291,10 @@ class AppPickerActivity : ComponentActivity() {
                             totalInstalled
                         ) + "  ·  " + stringResource(
                             R.string.picker_selected_count,
-                            (if (tab == MODE_FOREGROUND) {
-                                if (foreground == null) 0 else 1
-                            } else {
-                                background.size
+                            (when (tab) {
+                                MODE_FOREGROUND -> if (foreground == null) 0 else 1
+                                MODE_PET -> if (pet == null) 0 else 1
+                                else -> background.size
                             })
                         ),
                         style = ListCaptionStyle,
@@ -318,10 +355,10 @@ class AppPickerActivity : ComponentActivity() {
                             for ((index, app) in filtered.withIndex()) {
                                 AppRow(
                                     app = app,
-                                    selected = if (tab == MODE_FOREGROUND) {
-                                        foreground == app.pkg
-                                    } else {
-                                        background.contains(app.pkg)
+                                    selected = when (tab) {
+                                        MODE_FOREGROUND -> foreground == app.pkg
+                                        MODE_PET -> pet == app.pkg
+                                        else -> background.contains(app.pkg)
                                     },
                                     multiSelect = tab == MODE_BACKGROUND,
                                     reduceMotion = reduceMotion,
@@ -567,6 +604,9 @@ class AppPickerActivity : ComponentActivity() {
 
         /** 后台（多选）。 */
         const val MODE_BACKGROUND: String = "background"
+
+        /** 桌宠（单选，任务 90JO；写 petPackage，不碰 deskSetup）。 */
+        const val MODE_PET: String = "pet"
 
         /** 造一个进入选择器的 Intent（设置页两处入口都走它，避免手写 intent）。 */
         fun intent(context: Context, mode: String): Intent =

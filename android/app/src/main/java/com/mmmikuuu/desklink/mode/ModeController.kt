@@ -537,7 +537,12 @@ class ModeController(
                 // 任务 90JK：默认硬保护名单每次现算（基础两项 + 当前默认桌面），不写死桌面包名
                 val defaults = protectedDefaults()
                 Log.i(TAG, "应急解冻使用的默认保护名单：$defaults")
-                val all = (deskPackages(settings, extraPackages) + defaults + settings.protectedPackages)
+                // 任务 90JO：deskSetup 已不参与冻结，但旧版本可能还留着挂起的桌搭应用。
+                // 应急解冻是安全绳，继续把它们一起解冻（**只解冻，绝不冻结**）。
+                val legacyDesk = listOfNotNull(settings.deskSetup.foregroundApp) +
+                    settings.deskSetup.backgroundApps
+                val all = (legacyDesk + deskPackages(extraPackages) + defaults +
+                    settings.protectedPackages)
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
@@ -896,7 +901,7 @@ class ModeController(
 
         if (!settings.autoEnterDeskOnBoot) {
             Log.i(TAG, "$source：autoEnterDeskOnBoot=false → 只清冻结标记 + 亮屏，不启动桌搭")
-            val outcome = arbiter.apply(deskPackages(settings, extras))
+            val outcome = arbiter.apply(deskPackages(extras))
             val steps = stepsOf(outcome, ModeStepKind.UNFREEZE)
             _state.update { it.copy(steps = steps, message = outcome.message) }
             logFailures("开机解冻", steps)
@@ -966,10 +971,19 @@ class ModeController(
         actions.hideClock(removeTask = true)
         Log.i(TAG, "WsDown：已收掉内部时钟页（落点是主面板，时钟页不该继续显示）")
 
-        val settings = settingsProvider()
-        val outcome = arbiter.apply(deskPackages(settings, emptyList()))
+        val outcome = arbiter.apply(deskPackages(emptyList()))
         val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
-        _state.update { it.copy(steps = steps, message = outcome.message) }
+        // 任务 90JO：正常配置下这里是空操作（不再冻结桌搭应用），消息也要如实说明
+        _state.update {
+            it.copy(
+                steps = steps,
+                message = if (steps.isEmpty()) {
+                    "与电脑断开超过 8 秒 → 已回主面板（不再冻结桌搭应用）"
+                } else {
+                    outcome.message
+                }
+            )
+        }
         logFailures("断链自动冻结", steps)
         setUiMode(UiMode.PANEL, "8 秒没有收到电脑消息（WsDown）→ 自动冻结 ${steps.size} 个应用 → 回主面板")
         // 90JD3 拍板：模式遮罩取消后，断连回面板必须给一句短提示，否则用户不知道发生了什么。
@@ -1084,139 +1098,61 @@ class ModeController(
     /**
      * 表第 13 行 —— `EnterDesk`
      *
-     * - 动作：`unsuspend` 全部 → 切 DESK → `delay 1s` → **先启动前台 → 后台 → 再置顶前台**；
+     * - 动作：切 DESK → 打开内部时钟页；
      * - 结果：[UiMode.DESK]。
      *
-     * 2026-11-19 按使用者反馈改了两处：
-     * 1. **先切模式、再启动应用**：启动第三方应用可能耗时（am start 超时 + monkey 回退），
-     *    原顺序会把模式一直停在 PANEL，小条因此不显示；
-     * 2. **先前台、后后台**：后台的 `am start` 一旦超时/卡住，前台就永远轮不到，
-     *    表现成「只启动了后台、没启动前台」；先前台能保证主画面一定出现。
+     * **2026-11-29（任务 90JO）彻底退出「启动第三方应用」业务**：
+     * 使用者的桌搭已经改成「自己摆的表盘 + 一个桌宠」，不再需要
+     * 「启动指定前台应用 + 冻结后台应用」这套。所以这里**不再读 `deskSetup`**：
+     * - 不再解冻任何桌搭应用（原来先 `ensureUnsuspended` 全部）；
+     * - 不再启动任何桌搭应用（原来会 launch 后台 Live2D）；
+     * - 不再等 `FREEZE_CMD_DELAY`（那 1 秒是给应用启动留的，现在没有应用要启动）。
      *
-     * **已在运行的后台应用仍然只解冻、不 `am start`**（台账第 50 条），避免 Live2D
-     * 弹出软件界面而不是保留桌面悬浮形态；这一条没有改。
+     * `deskSetup` 字段本身**原样保留**（不删、不升 schema）：老配置照样能读出来，
+     * 只是界面上不暴露、逻辑上不参与。这样将来若要恢复，不需要再写迁移。
      *
-     * **2026-11-27（任务 90JL）桌搭前台换人**：这里不再 `packages.launch(foregroundApp)`
-     * 去拉起第三方翻页时钟 `cn.youxiao.flitik`，改成 `actions.showClock()` 拉起**本应用自己的**
-     * `ui/ClockActivity`（横屏全屏常亮：时间 + 日期 + 连接状态）。收益是每次进桌搭少一次
-     * 「跳到别人 App」的切换，也不再依赖那个第三方应用是否还装着。
-     *
-     * `deskSetup.foregroundApp` 字段**原样保留**（不删、不升 schema）：它仍然是用户偏好记录、
-     * 仍然参与解冻名单，只是**不再用于启动**。日志里会明确写「已改由内部时钟页承担」。
-     * Live2D（后台应用）照旧启动 —— 「完全不启动第三方应用」做不到，本卡只消掉翻页时钟那一次。
-     *
-     * 2026-11-23（任务 90JD + 真机反馈）：遮罩**从用户点「桌搭模式」那一刻就已经铺好**
-     * （dispatch 时发信号、首帧回执后才允许进到这里），所以解冻 / 1 秒等待 / 启动的全过程
-     * 屏幕上都是遮罩，看不到「回到桌面」「切进时钟」的裸切换。
-     * 解冻 / 等待 / 启动的**顺序一个字都没动**（仍是 90C 定的：先解冻 → delay 1s → 先前台后后台）。
+     * 桌宠的自动启动 / 悬浮窗权限由设置页的 `core/PetOverlayController` 单独负责，
+     * 与模式切换完全解耦 —— 桌搭模式只保证「屏幕上有时钟页」。
      */
     private suspend fun enterDesk(extras: List<String>, reason: String) {
-        val settings = settingsProvider()
-        val setup = settings.deskSetup
-        val foreground = setup.foregroundApp?.trim()?.takeIf { it.isNotEmpty() }
-        val backgrounds = setup.backgroundApps
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it != foreground }
-            .distinct()
-        val extra = extras.map { it.trim() }.filter { it.isNotEmpty() }
+        // 任务 90JO：桌搭模式彻底退出「启动 / 冻结第三方应用」这套业务。
+        // 现在只做两件事：切 DESK + 打开内部时钟页。
+        // deskSetup 字段仍保留在配置里（老配置可读、不升 schema），但这里一个字都不读它；
+        // 验收用的追加包（extras）同样不再解冻或启动，只在日志里记一笔，避免误以为它们生效了。
+        val ignored = extras.map { it.trim() }.filter { it.isNotEmpty() }
+        if (ignored.isNotEmpty()) {
+            Log.i(TAG, "enterDesk：忽略追加验收包 " + ignored + "（桌搭模式不再解冻或启动任何第三方应用）")
+        }
 
-        // 步骤 1：先清手动冻结标记，再无条件解冻（桌搭模式的语义是「我要用这些应用」）
+        // 策略标记仍要归位：桌搭模式 = 「没有手动冻结」。
+        // 注意这只是更新 FreezeArbiter 的状态位，不执行任何 pm 命令。
         arbiter.setManual(false)
-        val all = (listOfNotNull(foreground) + backgrounds + extra).distinct()
-        val outcome = arbiter.ensureUnsuspended(all)
-        val steps = mutableListOf<ModeStep>()
-        outcome.results.forEach { result ->
-            steps += ModeStep(
-                pkg = result.pkg,
-                kind = ModeStepKind.UNFREEZE,
-                success = result.success,
-                detail = result.reason
-            )
-        }
-        logFailures("桌搭模式解冻", steps)
-        _state.update {
-            it.copy(
-                steps = steps.toList(),
-                message = "已解冻 ${outcome.results.size} 个应用，等待 " +
-                    "${Protocol.FREEZE_CMD_DELAY.inWholeMilliseconds}ms 后启动桌搭"
-            )
-        }
 
-        // 2026-11-19 按使用者反馈改：**先切模式，再启动应用**。
-        // 原因：启动第三方应用可能耗时（am start 超时 + monkey 回退），原先模式要等全部启动完才切，
-        // 小条会一直按 PANEL 隐藏，看起来像「桌搭模式下小条不显示」。模式先到 DESK，小条立刻出现，
-        // 应用随后起来不影响状态机语义（解冻已经完成，DESK 本来就是本次事件的结果）。
         setUiMode(UiMode.DESK, reason)
 
-        // 步骤 2：等 1 秒（FREEZE_CMD_DELAY，全工程唯一来源）
-        delay(Protocol.FREEZE_CMD_DELAY)
-
-        // 步骤 3：一次 ps 查后台是否还在运行（绝不逐包起 su）
-        val running = if (backgrounds.isEmpty()) emptyMap() else packages.queryRunning(backgrounds)
-        val alreadyRunning = backgrounds.filter { running[it] == true }
-        val needLaunch = backgrounds.filter { running[it] != true }
-        alreadyRunning.forEach { pkg ->
-            steps += ModeStep(
-                pkg = pkg,
-                kind = ModeStepKind.SKIP_LAUNCH,
-                success = true,
-                detail = "解冻后进程仍在运行，未重复启动界面"
-            )
-        }
-
-        // 步骤 4：先起**内部时钟页**，再启动没在运行的后台，最后再把时钟页拉回最上层。
-        // 2026-11-19 的顺序原因仍然成立（后台的 am start 一旦超时/卡住，前台就永远轮不到），
-        // 只是 2026-11-27（任务 90JL）把「前台」从第三方翻页时钟换成了自己的 ClockActivity：
-        // 这里**不再调用 packages.launch(foreground)**，前台包名只作为用户偏好记录保留。
-        var launchFailures = 0
-        if (!actions.showClock()) {
-            launchFailures += 1
-            Log.e(TAG, "enterDesk：内部时钟页没有起来（后台照常启动，屏幕上可能停在桌面）")
+        val clockOk = actions.showClock()
+        if (!clockOk) {
+            Log.e(TAG, "enterDesk：内部时钟页没有起来（本次没有任何第三方应用可兜底）")
             DebugBus.emit { DebugEvent.Error(TAG, "enterDesk：内部时钟页启动失败") }
         } else {
-            Log.i(
-                TAG,
-                "enterDesk：已拉起内部时钟页承担桌搭前台（已改由内部时钟页承担；" +
-                    "deskSetup.foregroundApp=$foreground 仍保留在配置里但不再用于启动，" +
-                    "本次没有 am start 任何第三方翻页时钟）"
-            )
+            Log.i(TAG, "enterDesk：已进入桌搭模式并拉起内部时钟页（未启动任何第三方应用）")
         }
-        needLaunch.forEach { pkg ->
-            val launched = packages.launch(pkg)
-            if (!launched.success) launchFailures += 1
-            steps += launchToStep(launched)
+        val message = if (clockOk) {
+            "已进入桌搭模式：只切换模式并打开时钟页（不再启动桌搭应用）"
+        } else {
+            "已进入桌搭模式，但内部时钟页启动失败（原因见日志页）"
         }
-
-        // 再置顶一次：后台应用（尤其 Live2D 的 FloatingViewerActivity）启动后可能抢走焦点，
-        // 只按「先前台、后后台」会变成「后台盖住前台」。这里再拉起一次时钟页 ——
-        // ClockActivity 是 singleTop + CLEAR_TOP，所以只是把它拉到最上层，不会开出第二个。
-        if (!actions.showClock()) {
-            Log.w(TAG, "enterDesk：内部时钟页再次置顶失败（后台应用可能盖住了它）")
-        } else if (foreground != null) {
-            steps += ModeStep(
-                pkg = foreground,
-                kind = ModeStepKind.SKIP_LAUNCH,
-                success = true,
-                detail = "已改由内部时钟页承担前台，本次不再启动该应用"
-            )
-        }
-
-        val message = when {
-            all.isEmpty() -> "配置里没有桌搭应用，只切到了桌搭模式"
-            launchFailures > 0 -> "桌搭模式完成，但有 $launchFailures 个应用启动失败（见逐包结果）"
-            foreground == null ->
-                "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台是内部时钟页（配置里没有前台应用偏好）"
-
-            else -> "桌搭模式完成：后台已在运行 ${alreadyRunning.size} 个、新启动 ${needLaunch.size} 个；前台是内部时钟页"
-        }
-        _state.update { it.copy(steps = steps.toList(), message = message) }
+        _state.update { it.copy(steps = emptyList(), message = message) }
     }
 
     /**
      * 表第 13 行（桌面）—— `EnterDesktop`
      *
-     * - 动作：`manualFreeze=true` → `suspend` 全部；
+     * - 动作：收起时钟页 → 回系统桌面 → `manualFreeze=true` → 冻结**验收追加包**；
      * - 结果：[UiMode.DESKTOP]。
+     *
+     * 任务 90JO：`deskSetup` 不再参与冻结，正常使用（没有追加包）时这一步是空操作，
+     * 只切模式和回桌面。
      */
     private suspend fun enterDesktop(extras: List<String>, reason: String) {
         // 第 0 步（任务 90JL）：先把内部时钟页收掉。
@@ -1239,9 +1175,8 @@ class ModeController(
             DebugBus.emit { DebugEvent.Error(TAG, "桌面模式：回到桌面失败（input keyevent 3）") }
         }
 
-        val settings = settingsProvider()
         arbiter.setManual(true)
-        val outcome = arbiter.apply(deskPackages(settings, extras))
+        val outcome = arbiter.apply(deskPackages(extras))
         val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
         _state.update { it.copy(steps = steps, message = outcome.message) }
         logFailures("桌面模式冻结", steps)
@@ -1249,10 +1184,12 @@ class ModeController(
     }
 
     /**
-     * 悬浮面板「回到主面板」——冻结桌搭应用，并把模式记为 [UiMode.PANEL]。
+     * 悬浮面板「回到主面板」——冻结**验收追加包**（正常为空），并把模式记为 [UiMode.PANEL]。
      *
      * 不按 Home：调用方（[com.mmmikuuu.desklink.overlay.FloatingPanelView]）紧接着自己拉起 MainActivity。
      * 冻结失败也照样切回 PANEL：控制台必须能打开，失败原因会显示在结果区 / 日志页。
+     *
+     * 任务 90JO：`deskSetup` 不再参与冻结，正常使用下这里不执行任何 su 命令。
      */
     private suspend fun enterConsole(extras: List<String>) {
         // 任务 90JL：回主面板同样先收掉时钟页（它此刻可能还画在屏幕上）。
@@ -1261,9 +1198,8 @@ class ModeController(
         actions.hideClock(removeTask = false)
         Log.i(TAG, "回到主面板：已收掉内部时钟页（避免它留在后台被再次拉起）")
 
-        val settings = settingsProvider()
         arbiter.setManual(true)
-        val outcome = arbiter.apply(deskPackages(settings, extras))
+        val outcome = arbiter.apply(deskPackages(extras))
         val steps = stepsOf(outcome, ModeStepKind.SUSPEND)
         _state.update { it.copy(steps = steps, message = outcome.message) }
         logFailures("回到控制台前冻结", steps)
@@ -1305,14 +1241,15 @@ class ModeController(
     // 小工具
     // ------------------------------------------------------------------
 
-    /** 桌搭应用清单 = 前台 + 后台 + 验收追加包（去重、去空、保序）。 */
-    private fun deskPackages(settings: AppSettings, extras: List<String>): List<String> {
-        val setup = settings.deskSetup
-        return (listOfNotNull(setup.foregroundApp) + setup.backgroundApps + extras)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-    }
+    /**
+     * 需要冻结 / 解冻的包 = **只剩验收追加包**（去重、去空、保序）。
+     *
+     * 任务 90JO：`deskSetup` 的前台 / 后台应用不再参与任何解冻或冻结。保留 extras 只是为了
+     * Debug / 自动化验收时能临时指定一个包验证冻结链路；正常使用下它是空列表，
+     * 因此桌面模式 / 回到主面板都不会再动任何第三方应用。
+     */
+    private fun deskPackages(extras: List<String>): List<String> =
+        extras.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     /** 把 `PackageResult` 列表翻成界面用的步骤列表。 */
     private fun stepsOf(outcome: FreezeOutcome, kind: ModeStepKind): List<ModeStep> =

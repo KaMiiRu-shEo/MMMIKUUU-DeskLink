@@ -84,6 +84,9 @@ import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.NavMode
 import com.mmmikuuu.desklink.core.NavModeController
+import com.mmmikuuu.desklink.core.PetOverlayController
+import com.mmmikuuu.desklink.core.PetTargetState
+import com.mmmikuuu.desklink.core.petTargetState
 import com.mmmikuuu.desklink.debug.OrientationAnchorProbe
 import com.mmmikuuu.desklink.data.AppSettings
 import com.mmmikuuu.desklink.data.AppearanceConfig
@@ -270,16 +273,6 @@ class SettingsActivity : ComponentActivity() {
         var unlocked by remember { mutableStateOf(DevOptions.unlocked) }
         var tapHint by remember { mutableStateOf<String?>(null) }
         val tapCounter = remember { VersionTapCounter() }
-
-        // 已选应用名：PackageManager 的查询放 IO 线程，主线程不读资源
-        var labels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-        val appPackages = (listOfNotNull(form.settings.deskSetup.foregroundApp) +
-            form.settings.deskSetup.backgroundApps).distinct()
-        LaunchedEffect(appPackages) {
-            labels = withContext(Dispatchers.IO) {
-                appPackages.associateWith { pkg -> appLabel(context, pkg) }
-            }
-        }
 
         // 从应用选择器返回：等保存收尾后把表单刷新成最新配置
         val pickerLauncher = rememberLauncherForActivityResult(
@@ -483,17 +476,12 @@ class SettingsActivity : ComponentActivity() {
                     }
                 )
                 WakeSection(form)
+                // 任务 90JO：前台 / 后台应用整组隐藏，同一位置改放桌宠（选应用 + 显示开关）
                 DeskSection(
                     form = form,
-                    labels = labels,
-                    onPickForeground = {
+                    onPickPet = {
                         pickerLauncher.launch(
-                            AppPickerActivity.intent(context, AppPickerActivity.MODE_FOREGROUND)
-                        )
-                    },
-                    onPickBackground = {
-                        pickerLauncher.launch(
-                            AppPickerActivity.intent(context, AppPickerActivity.MODE_BACKGROUND)
+                            AppPickerActivity.intent(context, AppPickerActivity.MODE_PET)
                         )
                     }
                 )
@@ -1029,42 +1017,19 @@ class SettingsActivity : ComponentActivity() {
     // 分组：桌搭
     // ------------------------------------------------------------------
 
-    /** 桌搭：前台 / 后台应用（进入选择器）+ 过渡动画（§12 第 4、5 行）。 */
+    /**
+     * 桌搭分组。
+     *
+     * 任务 90JO：原先的「前台应用 / 后台应用」两行已**整组不渲染**（不是置灰），
+     * 同一位置改放桌宠（一行选应用 + 一个「显示桌宠」开关）。
+     * 过渡动画属于桌搭观感，原样保留在本分组里。
+     */
     @Composable
-    private fun DeskSection(
-        form: SettingsForm,
-        labels: Map<String, String>,
-        onPickForeground: () -> Unit,
-        onPickBackground: () -> Unit
-    ) {
+    private fun DeskSection(form: SettingsForm, onPickPet: () -> Unit) {
         val t = LocalTokens.current
-        val setup = form.settings.deskSetup
-        val foregroundValue = setup.foregroundApp?.let { pkg ->
-            labels[pkg]?.let { label -> label + "（" + pkg + "）" } ?: pkg
-        } ?: NONE_VALUE
-        val backgroundValue = if (setup.backgroundApps.isEmpty()) {
-            NONE_VALUE
-        } else {
-            setup.backgroundApps.joinToString("、") { pkg -> labels[pkg] ?: pkg } +
-                "（" + setup.backgroundApps.size + " 个）"
-        }
 
         ListSectionCard(title = stringResource(R.string.settings_group_desk)) {
-            ListNavRow(
-                title = stringResource(R.string.settings_label_foreground),
-                value = foregroundValue,
-                subtitle = stringResource(R.string.settings_hint_foreground),
-                onClick = onPickForeground,
-                valueHighlighted = foregroundValue != NONE_VALUE
-            )
-            ListRowDivider()
-            ListNavRow(
-                title = stringResource(R.string.settings_label_background),
-                value = backgroundValue,
-                subtitle = stringResource(R.string.settings_hint_background),
-                onClick = onPickBackground,
-                valueHighlighted = backgroundValue != NONE_VALUE
-            )
+            PetControl(form = form, onPickPet = onPickPet)
             ListRowDivider()
             Text(
                 text = stringResource(R.string.settings_label_transition),
@@ -1116,6 +1081,115 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 桌宠开关：一行「桌宠应用」+ 一个「显示桌宠」。
+     *
+     * 三条分支（任务 90JO 硬性要求，全部由 core/PetOverlayController 执行）：
+     * 1. 桌宠应用**未运行** → 先启动，再 `appops set … allow`；
+     * 2. 桌宠应用**已在运行** → 只切 appops，绝不重启（重启会丢掉桌宠摆好的样子）；
+     * 3. 关闭 → `appops set … ignore`，不杀进程。
+     *
+     * 置灰的三种原因：没选应用 / 没装 / 没有 root。命令失败时开关**回弹**并显示中文原因。
+     * 所有 root 命令都在 PetOverlayController 内部切到 IO 线程，这里不碰主线程 IO。
+     */
+    @Composable
+    private fun PetControl(form: SettingsForm, onPickPet: () -> Unit) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val t = LocalTokens.current
+        val controller = remember { PetOverlayController(context) }
+        val pkg = form.settings.petPackage.trim()
+
+        var status by remember { mutableStateOf<PetStatus?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        var notice by remember { mutableStateOf<String?>(null) }
+
+        // 包名一变（首次进页 / 从选择器返回）就重新读：应用名、是否安装、root、当前权限
+        LaunchedEffect(pkg) {
+            busy = true
+            notice = null
+            val snapshot = withContext(Dispatchers.IO) {
+                val installed = controller.isInstalled(pkg)
+                PetStatus(
+                    label = if (pkg.isBlank()) "" else controller.appLabel(pkg),
+                    installed = installed,
+                    root = controller.isRootAvailable(),
+                    overlay = if (installed) controller.queryOverlayAllowed(pkg) else null
+                )
+            }
+            status = snapshot
+            busy = false
+        }
+
+        val current = status
+        val state = petTargetState(pkg, current?.installed == true)
+        val reason: String? = when {
+            state == PetTargetState.NOT_SELECTED -> stringResource(R.string.settings_pet_not_selected)
+            // 先判「还没读到」：这时 installed 还是 false，不能误显示成「未安装」
+            current == null -> stringResource(R.string.settings_pet_loading)
+            state == PetTargetState.NOT_INSTALLED ->
+                stringResource(R.string.settings_pet_not_installed, pkg)
+            current.root == false -> stringResource(R.string.settings_pet_no_root)
+            else -> null
+        }
+        val canToggle = reason == null && !busy
+        val checked = current?.overlay == true
+
+        ListNavRow(
+            title = stringResource(R.string.settings_label_pet),
+            value = when {
+                pkg.isBlank() -> NONE_VALUE
+                current == null -> stringResource(R.string.settings_pet_loading)
+                else -> current.label + "（" + pkg + "）"
+            },
+            subtitle = stringResource(R.string.settings_hint_pet),
+            onClick = onPickPet,
+            valueHighlighted = pkg.isNotBlank()
+        )
+        ListSwitchRow(
+            title = stringResource(R.string.settings_switch_pet),
+            subtitle = if (busy) {
+                stringResource(R.string.settings_pet_busy)
+            } else {
+                stringResource(R.string.settings_switch_pet_note)
+            },
+            checked = checked,
+            enabled = canToggle,
+            onCheckedChange = { want ->
+                if (canToggle) {
+                    val previous = checked
+                    // 先乐观地翻过去：命令失败时再回弹，用户能直观看到「点了但没成」
+                    status = status?.copy(overlay = want)
+                    busy = true
+                    notice = null
+                    scope.launch {
+                        val result = controller.setEnabled(pkg, want)
+                        busy = false
+                        if (result.success) {
+                            status = status?.copy(overlay = result.overlayEnabled)
+                            notice = result.message
+                        } else {
+                            // 失败回弹：开关回到操作前的状态，原因常驻在行下方（不只一闪而过的 Toast）
+                            status = status?.copy(overlay = previous)
+                            notice = context.getString(R.string.settings_pet_failed, result.message)
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.settings_pet_failed, result.message),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            }
+        )
+        val showText = reason ?: notice
+        if (showText != null) {
+            ListNote(
+                text = showText,
+                color = if (reason != null) t.warning else t.inkSecondary
+            )
+        }
+    }
     // ------------------------------------------------------------------
     // 分组：联动
     // ------------------------------------------------------------------
@@ -1777,6 +1851,19 @@ private class SettingsForm(
         settings = newSettings
     }
 }
+
+/**
+ * 桌宠分组的只读快照（任务 90JO）。
+ *
+ * label = 应用名；installed = 是否已安装；root = root 是否可用；overlay = 当前悬浮窗是否已放开。
+ * 全部在 IO 线程读好后一次性交给界面，避免 Compose 每帧都去查 PackageManager。
+ */
+private data class PetStatus(
+    val label: String,
+    val installed: Boolean,
+    val root: Boolean,
+    val overlay: Boolean?
+)
 
 // ---------------------------------------------------------------------------
 // 任务 23：四个列表页共用的新视觉
