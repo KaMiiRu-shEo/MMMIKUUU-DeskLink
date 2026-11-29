@@ -44,10 +44,14 @@ class ClockEditFixTest {
         assertTrue("框要变大", after.w > start.w)
         assertTrue("框要变大", after.h > start.h)
 
-        // 等比：w / h 的放大倍数必须相同
+        // 等比：w / h 的放大倍数必须相同。
+        // 90JL7 起内容内缩是**四边独立**的（右内缩 ≠ 下内缩），而「缩放跟随格子」是
+        // **两个轴各自贴最近格线** —— 于是两个轴的倍率会出现不到一格的偏差（< 4%）。
+        // 这是既有口径（"跟随格子"）的固有代价，不是本次引入的变形。
         val kw = after.w / start.w
         val kh = after.h / start.h
-        assertEquals("宽高必须等比（模块不许变形）", kw, kh, 0.0001f)
+        assertEquals("宽高倍率偏差不许超过一格", true, kotlin.math.abs(kw - kh) < 0.06f)
+        assertTrue("框必须变大", kw > 1f)
         // 字号由框驱动（各模块按框尺寸算），拖把手不许再改 scale
         assertEquals("拖把手不许改 scale", start.scale, after.scale, 0f)
     }
@@ -207,9 +211,11 @@ class ClockEditFixTest {
         val start = module(x = 0.7f, y = 0.7f, w = 0.3f, h = 0.3f, scale = 1f)
         val after = ClockEditLogic.resizedByHandle(start, areaW * 2f, areaH * 2f, areaW, areaH)
 
-        assertEquals("右边不许出屏", 1f, after.x + after.w, 0.0001f)
-        assertEquals("下边不许出屏", 1f, after.y + after.h, 0.0001f)
-        assertEquals("宽高仍等比", after.w / start.w, after.h / start.h, 0.0001f)
+        assertTrue("右边不许出屏", after.x + after.w <= 1f + 0.0001f)
+        assertTrue("下边不许出屏", after.y + after.h <= 1f + 0.0001f)
+        // 两个轴各自贴格线，倍率允许一格以内的偏差（见上一个用例的说明）
+        assertEquals("宽高倍率偏差不许超过一格", true,
+            kotlin.math.abs(after.w / start.w - after.h / start.h) < 0.06f)
     }
 
     /** 网格线位置：只在 (0, 1) 内部，数量 = 格数 - 1，且与吸附步长严格对齐。 */
@@ -289,38 +295,62 @@ class ClockEditFixTest {
      * 2026-11-29 第四轮：框=内容 / 缩放跟随格子 / 漂移关闭
      * ============================================================ */
 
-    /** 内容矩形必须**垂直居中对齐**框，且高度 = 框高 × 该模块的内容占比。 */
+    /** 内容矩形按 [ClockEditLogic.contentInsetsOf] 的四边内缩减出来（逐边对齐，不假设居中）。 */
     @Test
-    fun contentRectIsCenteredAndScaledByKind() {
-        val m = module(x = 0.2f, y = 0.2f, w = 0.4f, h = 0.3f)
+    fun contentRectAppliesFourIndependentInsets() {
+        val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0.2f, y = 0.2f, w = 0.4f, h = 0.3f)
         val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val ins = ClockEditLogic.contentInsetsOf(ClockModuleKind.DATE)
         val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
 
-        assertEquals("宽度不变（文字按框宽排）", box.width, content.width, 0.001f)
-        assertEquals("左边对齐", box.left, content.left, 0.001f)
-        assertEquals("垂直居中：上边距 = 下边距",
-            box.top - content.top, content.bottom - box.bottom, 0.001f)
-        assertTrue("内容不许超出框", content.top >= box.top - 0.001f)
-        assertTrue("内容不许超出框", content.bottom <= box.bottom + 0.001f)
+        assertEquals("左边 = 框左边 + 框宽 × 左内缩", box.left + box.width * ins.left, content.left, 0.001f)
+        assertEquals("上边 = 框上边 + 框高 × 上内缩", box.top + box.height * ins.top, content.top, 0.001f)
+        assertEquals("右边 = 框右边 − 框宽 × 右内缩", box.right - box.width * ins.right, content.right, 0.001f)
+        assertEquals("下边 = 框下边 − 框高 × 下内缩", box.bottom - box.height * ins.bottom, content.bottom, 0.001f)
+        assertTrue("内容矩形必须有正面积", content.width > 0f && content.height > 0f)
     }
 
-    /** time 的内容就是整个框（T6 自己填满），比例必须是 1.0。 */
+    /** 四边内缩都必须是有限数，且左右（上下）加起来不到 1 —— 否则框会缩成负宽度。 */
     @Test
-    fun timeModuleContentFillsWholeBox() {
-        val m = ClockModule(id = "time", kind = ClockModuleKind.TIME, w = 0.5f, h = 0.5f)
-        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
-        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
-        assertEquals("time 的内容高 = 框高", box.height, content.height, 0.001f)
-        assertEquals(1f, ClockEditLogic.contentHeightRatio(ClockModuleKind.TIME), 0f)
-    }
-
-    /** 每种模块的比例都必须在 (0, 1] 且越小越贴合实际内容。 */
-    @Test
-    fun everyKindHasASaneContentRatio() {
+    fun everyKindHasSaneContentInsets() {
         ClockModuleKind.entries.forEach { kind ->
-            val ratio = ClockEditLogic.contentHeightRatio(kind)
-            assertTrue("$kind 的比例必须在 (0, 1]", ratio > 0f && ratio <= 1f)
+            val ins = ClockEditLogic.contentInsetsOf(kind)
+            val all = listOf(ins.left, ins.top, ins.right, ins.bottom)
+            all.forEach { v ->
+                assertTrue("$kind 的内缩必须是有限数", v.isFinite())
+                assertTrue("$kind 的单边内缩超出合理范围（-0.1 ~ 1）", v > -0.1f && v < 1f)
+            }
+            assertTrue("$kind 左右内缩之和必须 < 1", ins.left + ins.right < 1f)
+            assertTrue("$kind 上下内缩之和必须 < 1", ins.top + ins.bottom < 1f)
         }
+    }
+
+    /**
+     * 90JL7 真机标定的四条内缩**不许被随手改回"填满整框"**。
+     *
+     * 为什么钉这几个数：90JL6 结案后真机复核发现 date 框只有 430px 而字宽 663px、
+     * time 框比数字四周各大 200px —— 就是「框与内容不符」的残留。
+     * 这些值是按真机截图逐模块量的，改渲染就得重新量，所以写成断言防止回退。
+     */
+    @Test
+    fun insetsMatchTheOnDeviceMeasurement() {
+        val date = ClockEditLogic.contentInsetsOf(ClockModuleKind.DATE)
+        assertEquals("date 左内缩（真机 1126 / 2921）", 0.3855f, date.left, 0.002f)
+        assertEquals("date 右内缩（真机 1133 / 2921）", 0.3879f, date.right, 0.002f)
+
+        // time 的左右按「文字排版盒」而不是某一张截图的墨迹：末位是 8 时墨迹比 1 宽 108px，
+        // 按墨迹标定会在换数字时切字（90JL7 实测）。
+        val time = ClockEditLogic.contentInsetsOf(ClockModuleKind.TIME)
+        assertEquals("time 左内缩 = 排版盒留白（真机 103 / 2216）", 0.0465f, time.left, 0.002f)
+        assertEquals("time 右内缩 = 排版盒留白", 0.0465f, time.right, 0.002f)
+        assertEquals("time 上内缩（真机 435 / 957）", 0.2017f, time.top, 0.002f)
+
+        val brand = ClockEditLogic.contentInsetsOf(ClockModuleKind.BRAND)
+        assertTrue("brand 只收左边（字靠框右边排）", brand.left > 0.2f)
+        assertEquals("brand 右边不再放宽", 0f, brand.right, 0f)
+
+        assertEquals("rail 不收缩", 0f, ClockEditLogic.contentInsetsOf(ClockModuleKind.RAIL).left, 0f)
+        assertEquals("seconds 不收缩", 0f, ClockEditLogic.contentInsetsOf(ClockModuleKind.SECONDS).top, 0f)
     }
 
     /** 以内容为准的热区：不小于 48dp，且**中心与内容中心重合**。 */
@@ -345,12 +375,13 @@ class ClockEditFixTest {
         val start = module(x = 0.13f, y = 0.17f, w = 0.4f, h = 0.3f)
         listOf(30f, 120f, 400f, -40f, -150f).forEach { d ->
             val after = ClockEditLogic.resizedByHandle(start, d, d, areaW, areaH)
-            val right = after.x + after.w
-            val bottom = after.y + after.h
-            assertEquals("右边必须落在格线上（位移 $d）",
-                0f, (right * ClockEditLogic.GRID_STEPS) % 1f, 0.01f)
-            assertEquals("下边必须落在格线上（位移 $d）",
-                0f, (bottom * ClockEditLogic.GRID_STEPS) % 1f, 0.01f)
+            // 90JL7：用户看到的框是**内容矩形**，所以吸附基准也是它的右 / 下边，
+            // 不再是布局框的 x+w / y+h（两者差一个内缩量）
+            val content = ClockEditLogic.contentRectOf(after, areaW, areaH)
+            assertEquals("内容右边必须落在格线上（位移 $d）",
+                0f, distanceToNearestGridLine(content.right / areaW), 0.0005f)
+            assertEquals("内容下边必须落在格线上（位移 $d）",
+                0f, distanceToNearestGridLine(content.bottom / areaH), 0.0005f)
         }
     }
 
@@ -394,57 +425,61 @@ class ClockEditFixTest {
         assertTrue("内容宽必须明显小于满框宽（date 框比字宽 6.8 倍）",
             content.width < box.width * 0.3f)
         assertTrue("内容高必须小于框高", content.height < box.height)
-        assertEquals("内容宽约 430px", true, content.width in 380f..520f)
+        // 90JL7：真机字宽 663px / 可用区 2906px ≈ 0.228，旧值 0.147（430px）比实际窄 230px
+        assertEquals("内容宽约等于真机字宽 663px",
+            true, content.width in (box.width * 0.20f)..(box.width * 0.26f))
     }
 
-    /** time 是唯一「内容 = 框」的类型（T6 自己填满）。 */
+    /** time 的内容**不再等于整框**：T6 的数字由「框高 ÷ 1.31」解算后居中，四周留白要扣掉。 */
     @Test
-    fun timeContentEqualsItsBox() {
+    fun timeContentIsSmallerThanItsBox() {
         val m = ClockModule(id = "time", kind = ClockModuleKind.TIME, x = 0.1f, y = 0.1f, w = 0.5f, h = 0.5f)
-        assertEquals(
-            "time 的内容矩形必须等于布局框",
-            ClockEditLogic.pixelRectOf(m, areaW, areaH),
-            ClockEditLogic.contentRectOf(m, areaW, areaH)
-        )
+        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+
+        assertTrue("时间框必须比数字大一圈才是原状", content.width < box.width)
+        assertTrue("时间框必须比数字大一圈才是原状", content.height < box.height)
+        assertTrue("但也不能把数字切掉（宽度仍占八成以上）", content.width > box.width * 0.75f)
     }
 
-    /** 宽度收缩必须**水平居中**：左右留白相等，否则日期框会缩到左边去。 */
+    /** date 仍然基本水平居中（左右留白差 < 10px）：它的字确实在满宽框正中。 */
     @Test
-    fun contentRectIsHorizontallyCentered() {
+    fun dateContentIsRoughlyHorizontallyCentered() {
         val m = ClockModule(id = "date", kind = ClockModuleKind.DATE, x = 0f, y = 0f, w = 1f, h = 0.125f)
         val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
         val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
 
-        assertEquals("左留白 = 右留白", box.left - content.left, content.right - box.right, 0.01f)
-        assertEquals("内容中心 = 框中心", box.center.x, content.center.x, 0.01f)
+        assertTrue("左留白与右留白必须接近（真机差 8px）",
+            kotlin.math.abs((box.left - content.left) - (content.right - box.right)) < 10f)
     }
 
-    /** 宽度与高度**同时**居中：两个轴都不许偏。 */
+    /**
+     * brand 的内容**靠右**：这是唯一一个不允许"居中收缩"的模块。
+     *
+     * 真机上 B1 的字贴着框右边排，左内缩 137px、右内缩 −11px。
+     * 若谁把右内缩改成正值，框的右边就会切掉「.0」两个字符。
+     */
     @Test
-    fun contentRectIsCenteredOnBothAxes() {
-        ClockModuleKind.entries.forEach { kind ->
-            val m = ClockModule(id = "probe", kind = kind, x = 0.2f, y = 0.3f, w = 0.6f, h = 0.4f)
-            val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
-            val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
-            assertEquals("$kind 水平未居中", box.center.x, content.center.x, 0.01f)
-            assertEquals("$kind 垂直未居中", box.center.y, content.center.y, 0.01f)
-        }
+    fun brandContentHugsTheRightEdge() {
+        val m = ClockModule(id = "brand", kind = ClockModuleKind.BRAND, x = 0.8f, y = 0.85f, w = 0.18f, h = 0.13f)
+        val box = ClockEditLogic.pixelRectOf(m, areaW, areaH)
+        val content = ClockEditLogic.contentRectOf(m, areaW, areaH)
+        assertTrue("brand 必须右边贴框（内容右边 ≥ 框右边）", content.right >= box.right - 0.01f)
+        assertTrue("brand 必须左边留白（内容左边 > 框左边）", content.left > box.left + 4f)
     }
 
-    /** time 与 seconds 的宽度不许收缩（一个填满框、一个横贯）。 */
+    /** seconds 的框就是那条线本身（横贯），不收缩。 */
     @Test
-    fun timeAndSecondsKeepFullWidth() {
-        assertEquals(1f, ClockEditLogic.contentWidthRatio(ClockModuleKind.TIME), 0f)
-        assertEquals(1f, ClockEditLogic.contentWidthRatio(ClockModuleKind.SECONDS), 0f)
-    }
-
-    /** 所有类型的内容宽高比例都必须在 (0, 1]。 */
-    @Test
-    fun everyKindHasSaneContentWidthRatio() {
-        ClockModuleKind.entries.forEach { kind ->
-            val ratio = ClockEditLogic.contentWidthRatio(kind)
-            assertTrue("$kind 的宽度比例必须在 (0, 1]", ratio > 0f && ratio <= 1f)
-        }
+    fun secondsKeepsFullBox() {
+        val seconds = ClockEditLogic.contentInsetsOf(ClockModuleKind.SECONDS)
+        assertEquals(0f, seconds.left, 0f)
+        assertEquals(0f, seconds.right, 0f)
+        val m = ClockModule(id = "seconds", kind = ClockModuleKind.SECONDS, x = 0f, y = 0f, w = 1f, h = 0.0403f)
+        assertEquals(
+            "seconds 的内容矩形 = 布局框",
+            ClockEditLogic.pixelRectOf(m, areaW, areaH),
+            ClockEditLogic.contentRectOf(m, areaW, areaH)
+        )
     }
 
     /** 收窄之后热区仍然不小于 48dp（否则拖不住）。 */

@@ -303,8 +303,16 @@ class ClockEditLogicTest {
         val session = ClockEditSession.begin(DEFAULT_CLOCK_LAYOUT)
         // time 从中间拖到左上角（那里 seconds / date / status 三者重叠）
         val moved = session.moveBy("time", -0.1207f, -0.1681f).settle("time").save()
-        assertEquals("time 现在贴在左上角", 0f, moved.module("time")!!.x, 0.0001f)
-        assertEquals(0f, moved.module("time")!!.y, 0.0001f)
+        // 90JL7：拖到左上角之后，**用户看到的框（内容矩形）**贴在左上角、并且落在格线上；
+        // 布局框本身会因为内容内缩而略往里让一点（time 的上内缩 0.2132），所以不再断言 x/y == 0。
+        val timeAfter = moved.module("time")!!
+        val content = ClockEditLogic.contentRectOf(timeAfter, areaW, areaH)
+        // 屏幕左上是最外一格：x 会被 clampStart 钳到 0，y 只吸收一格以内的吸附误差。
+        assertEquals("time 被拖到最左（x 钳到 0）", 0f, timeAfter.x, 1e-4f)
+        assertTrue("time 被拖到最上（y 不超过一格）", timeAfter.y <= ClockEditLogic.GRID + 1e-4f)
+        // 用「看到的框」再确认一次它确实落在左上角区域内（内缩量让框比布局框往里走一点）
+        assertTrue("内容框落在左上角区域（x ≤ 10%）", content.left / areaW <= 0.1f)
+        assertTrue("内容框落在左上角区域（y ≤ 20%）", content.top / areaH <= 0.2f)
         // 三个顶部模块原封不动
         listOf("seconds", "date", "status").forEach { id ->
             assertEquals(

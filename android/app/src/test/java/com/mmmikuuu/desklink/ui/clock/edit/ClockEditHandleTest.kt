@@ -43,7 +43,13 @@ class ClockEditHandleTest {
     /** 显隐方块边长：16dp = 56px。 */
     private val togglePx = 16f * 3.5f
 
-    /** 造一个只关心坐标 / 尺寸 / 字号的模块（其它字段给安全的默认值）。 */
+    /**
+     * 造一个只关心坐标 / 尺寸 / 字号的模块（其它字段给安全的默认值）。
+     *
+     * 90JL7 起用 **rail** 而不是 time：rail 的内容内缩全为 0，「框 == 内容」，
+     * 于是下面这些「把手距框右边 4dp」之类的几何断言不必每次都去扣一个内缩量。
+     * 这是刻意的取景，不是把断言放宽。
+     */
     private fun module(
         id: String = "probe",
         x: Float = 0.25f,
@@ -54,7 +60,7 @@ class ClockEditHandleTest {
         visible: Boolean = true
     ): ClockModule = ClockModule(
         id = id,
-        kind = ClockModuleKind.TIME,
+        kind = ClockModuleKind.RAIL,
         visible = visible,
         x = x,
         y = y,

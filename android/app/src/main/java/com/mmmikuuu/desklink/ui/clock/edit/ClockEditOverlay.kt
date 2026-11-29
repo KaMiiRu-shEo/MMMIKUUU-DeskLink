@@ -177,13 +177,14 @@ internal fun ClockEditOverlay(
             // 否则用户会拖到一块看不见的内容（90JL4 明确不做「隐藏模块参与编辑」）。
             if (target.hidden) return@forEach
 
-            // ① 视觉框：现在画的是**内容矩形**（2026-11-29 改），不再是整个布局框。
+            // ① 视觉框：画的是**内容外接矩形**，不是整个布局框。
             //
-            // 为什么改：使用者反复反馈「各部件的外框大小与实际内容大小不符」。
+            // 为什么：使用者反复反馈「各部件的外框大小与实际内容大小不符」。
             // 根因是布局里的 w/h 是**命中区**，不是视觉边界 —— 例如 brand 的框
             // 530 × 198 px，而字只有 42px 高，编辑框画出来就是一大块空地。
-            // contentRectOf 按各模块「内容占框高的比例」收紧了高度，
-            // 于是这个框的四条边就真的是用户看到的那块内容的边。
+            // 90JL7 起 contentRectOf 按**四边独立的内缩常量**（ClockEditLogic.contentInsetsOf）
+            // 把框收到墨迹上：date / time 收一圈、brand 只收左边（它的字靠右排）。
+            // 这一层只画框，一个渲染参数都不碰。
             val rect = ClockEditLogic.contentRectOf(target.module, areaWidthPx, areaHeightPx)
             Box(
                 modifier = Modifier
