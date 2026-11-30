@@ -112,6 +112,13 @@ internal fun ClockEditOverlay(
     onResizeStart: (id: String) -> Unit,
     onResize: (id: String, dx: Float, dy: Float) -> Unit,
     onResizeEnd: (id: String) -> Unit,
+    /**
+     * 90JL9A：点了某个模块的「样式」小按钮。上层据此打开变体面板、记下选中的模块。
+     *
+     * 为什么不在这里直接把面板也画出来：面板是**整屏**的一层，要盖在提示条之上；
+     * 而本层画在提示条之下。交给上层统一管「谁在最上面」，层级与返回键就只有一个地方要改。
+     */
+    onOpenStyle: (id: String) -> Unit = {},
     dragOrigins: Map<String, Rect> = emptyMap(),
     /** 正在拖把手缩放的模块 id（null = 没在缩放）。只用于画十字准星。 */
     resizingId: String? = null,
@@ -148,6 +155,13 @@ internal fun ClockEditOverlay(
         sizePx = togglePx,
         outPx = toggleOutPx
     )
+
+    // 90JL9A：「样式」小按钮的尺寸（按屏幕 dp 算、**不乘 scale**，理由同把手 ——
+    // 字号缩到 0.5 倍时按钮不会跟着缩没，入口永远点得中）。
+    val styleBtnW = with(density) { ClockEditLogic.STYLE_BUTTON_W_DP.dp.toPx() }
+    val styleBtnH = with(density) { ClockEditLogic.STYLE_BUTTON_H_DP.dp.toPx() }
+    val styleGapPx = with(density) { ClockEditLogic.STYLE_BUTTON_GAP_DP.dp.toPx() }
+    val styleTapSlopPx = with(density) { ClockEditLogic.STYLE_BUTTON_TAP_SLOP_DP.dp.toPx() }
 
     Box(modifier = modifier.fillMaxSize()) {
         // ⓪ 吸附网格（2026-11-29 新增）：把「松手后会落到哪」画出来。
@@ -347,6 +361,79 @@ internal fun ClockEditOverlay(
                         }
                     }
             )
+        }
+
+        // ④-3 「样式」小按钮（90JL9A）：每个**可见**模块一个，点了打开变体面板。
+        //
+        //      为什么只给可见模块：隐藏的模块在编辑态只剩下一个显隐方块（框都不画），
+        //      给它再挂一个「样式」按钮会让屏幕上飘着一堆来历不明的小方块。
+        //      要换隐藏模块的样式，先把它打开即可（一次点击的事）。
+        //
+        //      位置由 ClockEditLogic.styleButtonRect 算（纯函数、单测覆盖）：
+        //      优先模块右侧，撞到显隐方块或把手就换下一个候选位，最后一定被推回屏内。
+        //      画在把手**之后**（后绘制在上），但排在显隐方块**之前** —— 方块与把手是
+        //      已验收的命中通道，层级永远高于这个新入口（本卡硬性要求：不许动它们）。
+        targets.forEach { target ->
+            if (target.hidden) return@forEach
+            val btn = ClockEditLogic.styleButtonRect(
+                module = target.module,
+                areaWidth = areaWidthPx,
+                areaHeight = areaHeightPx,
+                widthPx = styleBtnW,
+                heightPx = styleBtnH,
+                gapPx = styleGapPx,
+                toggleRect = toggles.firstOrNull { it.id == target.id }?.rect,
+                handleRect = target.handleRect
+            )
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(btn.left.roundToInt(), btn.top.roundToInt()) }
+                    .size(
+                        width = with(density) { btn.width.toDp() },
+                        height = with(density) { btn.height.toDp() }
+                    )
+                    // ⚠ 与拖动热区同理：key 里不许出现每帧都会变的值（btn），只用模块 id。
+                    .pointerInput(target.id) {
+                        // 按下就吃掉，避免漏到底下的拖动热区（与把手同一套处理）。
+                        // 抬手时才判「点」：累计位移小于 12dp 才算点击，拖出去就不算 ——
+                        // 否则用户想拖动模块、手指从按钮上划过，会意外弹出面板。
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            var moved = 0f
+                            var pressed = true
+                            var tapped = false
+                            while (pressed) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull()
+                                if (change != null) {
+                                    moved += change.positionChange().getDistance()
+                                    if (!change.pressed) tapped = moved < styleTapSlopPx
+                                    change.consume()
+                                }
+                                pressed = event.changes.any { it.pressed }
+                            }
+                            if (tapped) onOpenStyle(target.id)
+                        }
+                    }
+                    .background(
+                        color = t.page.copy(alpha = STYLE_BUTTON_BG_ALPHA),
+                        shape = RoundedCornerShape(Tokens.Radius.sm)
+                    )
+                    .border(
+                        width = EDIT_BORDER_DP,
+                        color = t.lineStrong,
+                        shape = RoundedCornerShape(Tokens.Radius.sm)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.clock_edit_variant_button),
+                    color = t.inkSecondary,
+                    fontSize = Tokens.Font.caption,
+                    maxLines = 1
+                )
+            }
         }
 
         // ⑤ 显隐小方块：**每个模块都有**（含隐藏的），画在框与热区之上，最后绘制所以在最上层。
@@ -585,6 +672,15 @@ private const val GRID_GUIDE_ALPHA = 0.50f
  * 又不像实线框（模块框 100%）那样抢注意力，一眼能分出哪个是当前的、哪个是原位的。
  */
 private const val EDIT_GHOST_ALPHA = 0.45f
+
+/**
+ * 「样式」小按钮的底色不透明度：85%。
+ *
+ * 比工具条（72%）更实一点：它只有 56×20dp，压在表盘内容上时若太透会看不清字；
+ * 85% 既能让背景透出一点点（看得出是「浮在上面的一层」），又保证 caption 字号的
+ * 「样式」两个字在深底上清楚。
+ */
+private const val STYLE_BUTTON_BG_ALPHA = 0.85f
 
 /** 虚影虚线的每段长度（px）：约 8dp 一短划。 */
 private const val EDIT_GHOST_DASH_PX = 28f

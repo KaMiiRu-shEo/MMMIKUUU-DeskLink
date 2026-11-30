@@ -22,6 +22,7 @@ import com.mmmikuuu.desklink.data.ClockLayout
 import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockPreset
 import com.mmmikuuu.desklink.data.ClockTemplates
+import com.mmmikuuu.desklink.data.ClockVariantNames
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockTick
 import com.mmmikuuu.desklink.ui.clock.DriftOffset
@@ -93,6 +94,13 @@ internal fun ClockEditHost(
     // 预设面板是否打开（只在编辑态有意义）
     var presetOpen by remember { mutableStateOf(false) }
 
+    // 90JL9A：样式面板正在编辑哪个模块（null = 面板没开）。
+    //
+    // 存 **id 而不是 ClockModule**：模块每帧都在被草稿替换，存快照会显示旧值；
+    // 面板每次重组都拿 id 去草稿里现取，所以「换完变体面板上高亮立刻跟着走」。
+    // 空 id 也不合法（协议里 id 一定非空），所以 String? 刚好够用，不需要再包一层。
+    var styleTargetId by remember { mutableStateOf<String?>(null) }
+
     // 「任何交互都重置计时」的唯一依据：上一次交互的开机毫秒（SystemClock.elapsedRealtime）。
     //
     // 为什么用时间戳而不是「计数器 + LaunchedEffect(key=计数器)」：拖动是**每帧**都在回调的，
@@ -148,6 +156,7 @@ internal fun ClockEditHost(
                 session = null
                 pendingSaved = null
                 presetOpen = false
+                styleTargetId = null
                 break
             }
             // 最多睡 POLL_MS 就醒一次：这样中途发生的交互能立刻被看到，
@@ -162,8 +171,13 @@ internal fun ClockEditHost(
 
     // 系统返回键 = 取消。只在编辑态拦截 —— 查看态完全不参与返回键（验收 ④）。
     // 预设面板开着时，返回键先关面板（更符合直觉，也避免"一按就把编辑整个丢了"）。
+    // 样式面板盖在预设面板之上（它是后开的），所以返回键的收尾顺序也要按这个来：
+    // 先关样式面板、再关预设面板、最后才是退出编辑 —— 任何一步都不许「一按就丢编辑」。
     BackHandler(enabled = editing) {
-        if (presetOpen) {
+        if (styleTargetId != null) {
+            styleTargetId = null
+            touch()
+        } else if (presetOpen) {
             presetOpen = false
             touch()
         } else {
@@ -279,6 +293,13 @@ internal fun ClockEditHost(
                     resizingId = null
                     session = session?.settleScale(id)
                 },
+                onOpenStyle = { id ->
+                    // 90JL9A：点「样式」小按钮 → 打开变体面板。
+                    // 打开面板也算一次交互（30 秒倒计时重新数），否则用户对着面板挑样式时
+                    // 会被自动退出打断 —— 那比「不小心多停留 30 秒」难解释得多。
+                    touch()
+                    styleTargetId = id
+                },
                 dragOrigins = dragOrigins,
                 resizingId = resizingId
             )
@@ -296,15 +317,18 @@ internal fun ClockEditHost(
                         pendingSaved = saved
                         session = null
                         presetOpen = false
+                        styleTargetId = null
                         onSaveLayout(saved)
                     }
                 },
                 onCancel = {
                     // 取消 = 当这次编辑没发生过：直接丢掉会话，
                     // 显示的布局自动回到 pendingSaved / 配置里的那一份。
+                    // 样式面板里换过的变体也在草稿里，所以这条路径同样把变体还原（验收目标 ④）。
                     session = null
                     pendingSaved = null
                     presetOpen = false
+                    styleTargetId = null
                 }
             )
 
@@ -345,6 +369,40 @@ internal fun ClockEditHost(
                     onClose = {
                         touch()
                         presetOpen = false
+                    }
+                )
+            }
+
+            // 90JL9A：样式面板（盖在预设面板之上 —— 它只能从模块按钮打开，
+            // 而那时预设面板本来也关着；这里放在后面只是为了让「后画的在上」这条规则一致）。
+            //
+            // 选中的模块用 id 现取而不是存快照：换完变体草稿会整份替换，
+            // 存下来的旧 ClockModule 会让面板上的高亮停在上一项。
+            // 取不到（模块被删 / id 失效）就当面板没开 —— 不崩，也不留一块空板子。
+            val styleModule = styleTargetId?.let { id -> draft.modules.firstOrNull { it.id == id } }
+            if (styleModule != null) {
+                ClockVariantPanel(
+                    kind = styleModule.kind,
+                    rows = ClockEditLogic.variantRows(styleModule.kind, styleModule.style),
+                    onPick = { style ->
+                        touch()
+                        // **只改 style**：x / y / w / h / scale / visible / z 由 ClockEditLogic.styled
+                        // 逐字保留（单测 switchingStyleTouchesNothingButStyle 守着）。
+                        // 改的是草稿，所以点「取消」仍然整份还原（验收目标 ④）。
+                        session = session?.changeStyle(styleModule.id, style)
+                        // 面板**不关**：方便连续试几种（与预设面板同一手感）。
+                        Toast.makeText(
+                            context,
+                            context.getString(
+                                R.string.clock_edit_variant_applied,
+                                ClockVariantNames.displayName(styleModule.kind, style)
+                            ),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onClose = {
+                        touch()
+                        styleTargetId = null
                     }
                 )
             }

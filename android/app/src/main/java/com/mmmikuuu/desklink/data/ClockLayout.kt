@@ -919,6 +919,122 @@ object ClockVariants {
 }
 
 /**
+ * 变体的**中文显示名**表（任务 90JL9A 新增）：kind → (短码 → 中文名)。
+ *
+ * 为什么放在数据层、而且是一张**常量表**：编辑页的「样式」面板要按类型列出该 kind 的
+ * 全部变体，每一项都得有一个给人看的名字。名字属于协议的一部分（docs/设计/04-模块变体清单.md
+ * 的登记表逐行写着），所以它和变体表放在同一个文件里，界面层只来查、不自己维护一份。
+ *
+ * **与 [ClockVariant.name] 的关系（一张表、两份真相怎么不打架）**：
+ * - 运行时的名字优先取本表；
+ * - 本表里查不到、但注册表 [ClockVariants] 里登记过的，回落到 [ClockVariant.name]
+ *   （这样「加了变体忘了加名字」不会显示成一串短码，只会显示成注册表里的名字）；
+ * - 两边都没有（拼错 / 这版没有的短码）→ **原样显示短码**，不改用户写的字，也不抛异常。
+ *
+ * 两条一致性由单测钉住：namesTableCoversEveryRegisteredVariant
+ *（注册表里每个变体都必须在表里）、namesTableHasNoExtraEntries
+ *（表里每一项都必须在注册表里）。所以加变体时忘了补名字，测试会红，不会静默漂移。
+ */
+object ClockVariantNames {
+
+    /**
+     * kind → (短码 → 中文名) 常量表。
+     *
+     * 短码写法与 [ClockVariant.style] **逐字相同**（大写字母 + 数字），
+     * 查询入口 [displayName] 会先把 `time:T2` / `time/T2` / `t2` 归一成短码再查，
+     * 与 [ClockVariants.find] 用同一套宽容口径。
+     */
+    val byKind: Map<ClockModuleKind, Map<String, String>> = mapOf(
+        ClockModuleKind.TIME to mapOf(
+            "T1" to "翻页卡",
+            "T2" to "读数板",
+            "T5" to "竖排时刻表",
+            "T6" to "日刻度"
+        ),
+        ClockModuleKind.RAIL to mapOf(
+            "R1" to "日刻度尺"
+        ),
+        ClockModuleKind.SECONDS to mapOf(
+            "S1" to "顶线"
+        ),
+        ClockModuleKind.DATE to mapOf(
+            "D1" to "单行小字",
+            "D2" to "竖排"
+        ),
+        ClockModuleKind.STATUS to mapOf(
+            "C1" to "圆点",
+            "C2" to "文字行",
+            "C5" to "胶囊徽标"
+        ),
+        ClockModuleKind.PERF to mapOf(
+            "P1" to "单行",
+            "P3" to "双环仪表",
+            "P4" to "横向条",
+            "P5" to "单表盘"
+        ),
+        ClockModuleKind.BRAND to mapOf(
+            "B1" to "角落小字",
+            "B3" to "竖排侧标"
+        )
+    )
+
+    /**
+     * 模块类型的**中文名**（面板标题「时间 · 样式」用的那一半）。
+     *
+     * 与变体名一样是代码常量而不是 strings.xml：它属于协议术语（docs/设计/03-表盘模块协议.md
+     * 每节标题就写着「时间 / 刻度尺 / 秒 / 日期 / 状态 / 性能 / 标识」），
+     * 与 [ClockVariant.name]、[ClockPreset.name] 同一口径 —— 界面文案里只有**句子**进资源文件。
+     */
+    private val KIND_NAMES: Map<ClockModuleKind, String> = mapOf(
+        ClockModuleKind.TIME to "时间",
+        ClockModuleKind.RAIL to "刻度尺",
+        ClockModuleKind.SECONDS to "秒线",
+        ClockModuleKind.DATE to "日期",
+        ClockModuleKind.STATUS to "状态",
+        ClockModuleKind.PERF to "性能",
+        ClockModuleKind.BRAND to "标识"
+    )
+
+    /** 模块类型的中文名；表里没有（理论上不会有）就退回类型 id。 */
+    fun kindName(kind: ClockModuleKind): String = KIND_NAMES[kind] ?: kind.id
+
+    /**
+     * 取某个变体的中文显示名。
+     *
+     * 三种写法都认（与 [ClockVariants.find] 同口径）：T2、time:T2、time/T2（大小写不敏感）。
+     *
+     * 回落顺序（每一步都有单测）：
+     * 1. **空串** = 该类型的默认变体 → 返回默认变体的名字
+     *    （空串在协议里就是这个意思，显示成空白会让人以为面板坏了）；
+     * 2. 本表查得到 → 表里的名字；
+     * 3. 表里没有但注册表里有 → 注册表的 [ClockVariant.name]；
+     * 4. 都查不到 → **原样返回短码**（去首尾空白，其余一个字都不改）。
+     */
+    fun displayName(kind: ClockModuleKind, rawStyle: String): String {
+        val raw = rawStyle.trim()
+        // ① 空串 = 默认变体（协议 v2「style 的读写口径」）
+        if (raw.isEmpty()) return ClockVariants.defaultOf(kind).name
+        // ② 本表优先
+        byKind[kind]?.get(codeOf(raw))?.let { return it }
+        // ③ 表漏登时回落到注册表里的名字
+        ClockVariants.find(kind, raw)?.let { return it.name }
+        // ④ 谁都不认识 → 原样短码
+        return raw
+    }
+
+    /** 把任意写法归一成短码（大小写不敏感；去掉 kind: / kind/ 前缀）。与注册表同一口径。 */
+    private fun codeOf(rawStyle: String): String {
+        val raw = rawStyle.trim()
+        val withoutPrefix = when {
+            raw.contains(':') -> raw.substringAfter(':')
+            raw.contains('/') -> raw.substringAfter('/')
+            else -> raw
+        }
+        return withoutPrefix.trim().uppercase()
+    }
+}
+
+/**
  * 一套**排版预设**（剧本）：一份完整布局 + 一个名字。
  *
  * 设计要点（对应任务卡的「预设套用后仍可继续手动改」）：

@@ -8,6 +8,9 @@ import com.mmmikuuu.desklink.data.ClockLayout
 import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockModuleKind
 import com.mmmikuuu.desklink.data.ClockPreset
+import com.mmmikuuu.desklink.data.ClockVariant
+import com.mmmikuuu.desklink.data.ClockVariantNames
+import com.mmmikuuu.desklink.data.ClockVariants
 import kotlin.math.roundToInt
 
 /*
@@ -802,6 +805,158 @@ internal object ClockEditLogic {
         target.handleRect?.contains(position) == true
 
     /* ============================================================
+     * 90JL9A 新增：变体切换（点模块 → 开面板 → 只改 style）
+     * ========================================================== */
+
+    /**
+     * 「样式」小按钮的**宽**：56dp。
+     *
+     * 为什么不是正方形：按钮上要写「样式」两个字。16dp 的显隐方块那样的正方形
+     * 在 12sp 字号下只能塞下一个字，写「样」会让人猜不出是什么。56 × 20dp 刚好容纳
+     * 两个字 + 左右各 8dp 内边距，与显隐方块（16dp）在视觉上也是同一档大小。
+     */
+    const val STYLE_BUTTON_W_DP: Int = 56
+
+    /** 「样式」小按钮的**高**：20dp（与右下角把手的 20dp 热区同高，视觉上成一套）。 */
+    const val STYLE_BUTTON_H_DP: Int = 20
+
+    /** 「样式」按钮与模块外框 / 其它小控件之间的间隙：4dp（与显隐方块、把手的让位一致）。 */
+    const val STYLE_BUTTON_GAP_DP: Int = 4
+
+    /**
+     * 「样式」按钮判定为「点击」的最大累计位移：12dp。
+     *
+     * 为什么不用系统的 touchSlop：按钮只有 56×20dp，系统 slop 在 560dpi 上约 8dp（28px），
+     * 手指稍抖一下就会被判成拖动、面板点不开。12dp 是「自然抖动」与「明显在移动」的分界，
+     * 而且这个按钮没有拖动语义 —— 拖出去本来就该什么都不发生。
+     * 写成 dp 常量，由界面层按当前密度换算成 px（不许在界面里写死像素）。
+     */
+    const val STYLE_BUTTON_TAP_SLOP_DP: Int = 12
+
+    /**
+     * 某个类型**已登记的全部变体**（= 样式面板要列出的行）。
+     *
+     * 为什么直接转调 [ClockVariants.of] 而不是在这里另写一份选项数组：
+     * 注册表是「有哪些变体」的唯一真相，面板多写一份就会脱节
+     * （加了变体忘了加到选项里 = 永远选不到）。单测 `panelListsExactlyTheRegisteredVariants`
+     * 逐类型比对「面板列出的集合」与「注册表的集合」，多一个少一个都会红。
+     *
+     * 返回值顺序与注册表一致，**第一个是该类型的默认变体**。
+     */
+    fun variantOptions(kind: ClockModuleKind): List<ClockVariant> = ClockVariants.of(kind)
+
+    /**
+     * 样式面板的**行模型**（纯数据，界面只负责画）。
+     *
+     * @param kind 当前选中模块的类型
+     * @param currentStyle 该模块存着的原始 style（可能是空串 / `time:T2` / 拼错的字）
+     *
+     * 三条口径：
+     * 1. **高亮哪个**由 [ClockVariants.resolve] 决定 —— 空串、拼错、这版没有的
+     *    一律归一成该类型的默认变体，所以「未知 style」时面板照样正常显示、
+     *    高亮落在默认变体上（验收目标 ③ 的那条单测正是测这个）；
+     * 2. 显示名走 [ClockVariantNames.displayName]，查不到时回退短码；
+     * 3. 默认变体打一个 `default` 标记（面板上给个小字），让用户知道「不选也是它」。
+     */
+    fun variantRows(kind: ClockModuleKind, currentStyle: String): List<ClockVariantOption> {
+        // 先归一：空串 / 拼错 → 默认变体的短码。所以下面比字符串不会因为写法不同漏高亮。
+        val current = ClockVariants.resolve(kind, currentStyle)
+        val defaultStyle = ClockVariants.defaultOf(kind).style
+        return variantOptions(kind).map { variant ->
+            ClockVariantOption(
+                style = variant.style,
+                name = ClockVariantNames.displayName(kind, variant.style),
+                selected = variant.style == current.style,
+                isDefault = variant.style == defaultStyle
+            )
+        }
+    }
+
+    /**
+     * 模块**当前生效**的变体短码（空串 / 拼错时给的是默认变体的短码，不是原样的脏字）。
+     *
+     * 面板标题、Toast 文案都用它；不要直接读 `module.style` —— 那可能是空串，
+     * 显示出来就是一句「已换成「」」。
+     */
+    fun styleCodeOf(module: ClockModule): String = module.variant().style
+
+    /**
+     * 换样式：**只改 [ClockModule.style]**，其余字段一个字节都不动（本卡第 1 条硬性要求）。
+     *
+     * 两道保险：
+     * 1. 传入的短码先经 [ClockVariants.find] 归一（`time:T2` / `t2` 都认），
+     *    查不到（拼错 / 不属于这个 kind）→ **原样返回模块**，不把脏字写进草稿；
+     * 2. 归一后写进 `style` 的是**短码**而不是原样字符串 —— 面板给的本来就是短码，
+     *    这一步只是让「别的调用方」也不会写进 `time:T2` 这种带前缀的写法。
+     *
+     * 单测 `switchingStyleTouchesNothingButStyle` 逐字段断言 x / y / w / h / scale / z / visible 不变。
+     */
+    fun styled(module: ClockModule, rawStyle: String): ClockModule {
+        val variant = ClockVariants.find(module.kind, rawStyle) ?: return module
+        return module.copy(style = variant.style)
+    }
+
+    /**
+     * 「样式」小按钮的位置（纯函数，单测覆盖）。
+     *
+     * 三条约束（都来自真机上已经踩过的坑）：
+     * 1. **不许压住显隐方块与右下角把手** —— 那两个是 90JL4A / 90JL5 已验收的命中通道，
+     *    被盖住就等于「点不到显隐」「拖不到把手」；
+     * 2. **必须整个落在可用区域内**（贴边的模块上按钮会被推回屏内，否则点不中）；
+     * 3. 找不到完全空闲的位置时**仍然要画出来**（宁可轻微重叠，也不能出现「这个模块没有入口」）。
+     *
+     * 做法不是「试一个位置、撞了就放弃」，而是按优先级试**八个候选位**：
+     * 模块右侧 / 上方 / 下方 / 左侧，以及它们的靠右对齐版本。
+     * 逐个小模块（例如 C1 圆点只有 28×28px）上，八个候选总有一个是空的。
+     *
+     * @param module 目标模块（用它的内容矩形定位，与编辑框同一套坐标）
+     * @param toggleRect 同一模块的显隐方块（16dp）；null = 不避让
+     * @param handleRect 同一模块的右下角把手（20dp）；null = 不避让
+     */
+    fun styleButtonRect(
+        module: ClockModule,
+        areaWidth: Float,
+        areaHeight: Float,
+        widthPx: Float,
+        heightPx: Float,
+        gapPx: Float,
+        toggleRect: Rect? = null,
+        handleRect: Rect? = null
+    ): Rect {
+        val box = contentRectOf(module, areaWidth, areaHeight)
+        // 八个候选位：右 / 上 / 下 / 左，以及「贴着右边对齐」的版本。
+        // 顺序 = 优先级：右侧最不容易压到内容，其次上方、下方，最后才是左侧。
+        val candidates = listOf(
+            Rect(box.right + gapPx, box.top, box.right + gapPx + widthPx, box.top + heightPx),
+            Rect(box.right - widthPx, box.top - gapPx - heightPx, box.right, box.top - gapPx),
+            Rect(box.left, box.bottom + gapPx, box.left + widthPx, box.bottom + gapPx + heightPx),
+            Rect(box.right - widthPx, box.bottom + gapPx, box.right, box.bottom + gapPx + heightPx),
+            Rect(box.left - gapPx - widthPx, box.top, box.left - gapPx, box.top + heightPx),
+            Rect(box.right + gapPx, box.bottom - heightPx, box.right + gapPx + widthPx, box.bottom),
+            Rect(box.left - gapPx - widthPx, box.bottom - heightPx, box.left - gapPx, box.bottom),
+            Rect(box.left, box.top, box.left + widthPx, box.top + heightPx)
+        )
+        // 钳进可用区域：贴边的模块会把按钮推出屏幕，这一步保证它一定点得中。
+        val clamped = candidates.map { pushInside(it, areaWidth, areaHeight) }
+        // 先找「既不压显隐方块、也不压把手」的；找不到就退而求其次，只避让显隐方块。
+        clamped.firstOrNull { !it.overlapsAny(toggleRect, handleRect) }?.let { return it }
+        clamped.firstOrNull { !it.overlapsAny(toggleRect, null) }?.let { return it }
+        // 全撞：仍返回第一个（「有入口」比「绝不重叠」更重要），报告里已登记这条边界。
+        return clamped.first()
+    }
+
+    /** 把一个矩形整体推回可用区域内（宽高已经合法时一定推得回去）。 */
+    private fun pushInside(rect: Rect, areaWidth: Float, areaHeight: Float): Rect {
+        val left = rect.left.coerceIn(0f, (areaWidth - rect.width).coerceAtLeast(0f))
+        val top = rect.top.coerceIn(0f, (areaHeight - rect.height).coerceAtLeast(0f))
+        return Rect(left, top, left + rect.width, top + rect.height)
+    }
+
+    /** 矩形是否与给定的任意一个矩形相交（null 视为「不存在」，直接跳过）。 */
+    private fun Rect.overlapsAny(a: Rect?, b: Rect?): Boolean =
+        (a != null && overlaps(a)) || (b != null && overlaps(b))
+
+    /* ============================================================
      * 90JL4A 新增：预设套用（只改草稿，不动快照）
      * ============================================================ */
 
@@ -998,6 +1153,23 @@ internal data class ClockEditToggle(
     val visible: Boolean,
     val rect: Rect
 )
+/**
+ * 样式面板里的一行：一个变体 + 它的名字 + 是否当前选中（任务 90JL9A）。
+ *
+ * 做成纯数据而不是在 Composable 里现算，原因与 [ClockEditToggle] 一样：
+ * 「面板上到底列了哪几项、哪一项是高亮的」是这张卡的核心验收点，必须能被断言。
+ *
+ * @property style 变体短码（T1 / D2 …），点它 = 写进草稿的 style
+ * @property name 中文显示名（来自 `ClockVariantNames`，查不到时回退短码）
+ * @property selected 当前选中（**归一后**比较：空串 / 拼错的 style 也会正确落到默认变体上）
+ * @property isDefault 是不是该类型的默认变体（面板上标一个「默认」小字）
+ */
+internal data class ClockVariantOption(
+    val style: String,
+    val name: String,
+    val selected: Boolean,
+    val isDefault: Boolean
+)
 
 /**
  * 一次编辑会话：**进入时的快照** + **正在改的草稿**。
@@ -1109,6 +1281,21 @@ internal data class ClockEditSession(
     fun toggleVisible(id: String): ClockEditSession {
         val target = draft.modules.firstOrNull { it.id == id } ?: return this
         return withModule(ClockEditLogic.toggled(target))
+    }
+    /**
+     * 样式面板选了某一项：**只改这个模块的 style**，其余字段一个字都不动（90JL9A）。
+     *
+     * 三条语义与 [applyPreset] 完全一致（这也是「取消能还原」的来源）：
+     * 1. 改的是**草稿**，快照 [snapshot] 一个字都不改 → 点「取消」仍回到进入编辑那一刻；
+     * 2. 走 [withModule] 这唯一入口，所以保存 / 取消的快照语义自动继承；
+     * 3. 找不到 id / 短码不属于这个 kind → 原样返回，不抛异常、不写脏字。
+     *
+     * **不改的字段**：x / y / w / h / scale / visible / z 全部逐字保留 ——
+     * 使用者要的是「换个样子」，不是「换个位置」。
+     */
+    fun changeStyle(id: String, style: String): ClockEditSession {
+        val target = draft.modules.firstOrNull { it.id == id } ?: return this
+        return withModule(ClockEditLogic.styled(target, style))
     }
 
     /**

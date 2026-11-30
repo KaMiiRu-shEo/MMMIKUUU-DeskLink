@@ -613,6 +613,18 @@
     <string name="clock_edit_preset_save_action">另存</string>
     <string name="clock_edit_preset_save_note">同名会覆盖同名的那一份；模板只是布局，套用后仍可继续手动调整。</string>
     <!-- 套用 / 另存的提示（任务卡原文：已套用 X，可继续手动调整） -->
+    <!-- ============ 任务 90JL9A：编辑页变体切换（每个模块换样式） ============ -->
+    <!-- 每个模块框旁边的「样式」小按钮（56×20dp，只有两个字的空间） -->
+    <string name="clock_edit_variant_button">样式</string>
+    <!-- 变体面板标题：%1$s = 模块类型中文名（时间 / 刻度尺 / 秒线 / 日期 / 状态 / 性能 / 标识） -->
+    <string name="clock_edit_variant_title">%1$s · 样式</string>
+    <string name="clock_edit_variant_close">关闭</string>
+    <!-- 面板抬头说明：说清「只换样子、位置和大小不动」（本卡最难被用户理解的一条） -->
+    <string name="clock_edit_variant_note">换样式只改变外观，位置、大小和字号保持不动；点「取消」可以整份还原。</string>
+    <!-- 默认变体那一行的右上角小字 -->
+    <string name="clock_edit_variant_default_tag">默认</string>
+    <!-- 换完之后的提示：%1$s = 变体的中文名（例如「读数板」） -->
+    <string name="clock_edit_variant_applied">已换成「%1$s」</string>
     <string name="clock_edit_preset_applied">已套用 %1$s，可继续手动调整</string>
     <string name="clock_edit_template_saved">已另存为「%1$s」</string>
 </resources>
