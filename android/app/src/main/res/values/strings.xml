@@ -646,4 +646,10 @@
     <string name="clock_edit_deleted">已删除「%1$s」</string>
     <!-- 删除最后一个模块时的拒绝提示（硬性要求：至少保留 1 个） -->
     <string name="clock_edit_delete_last_blocked">表盘至少要保留 1 个模块，最后一个不能删</string>
+
+    <!-- ============ 任务 90JM：性能数据接入时钟页 ============ -->
+    <!-- 性能读数里三项指标的名字（数值与单位由代码格式化，只有名字进这里） -->
+    <string name="clock_perf_cpu">CPU</string>
+    <string name="clock_perf_gpu">GPU</string>
+    <string name="clock_perf_fan">风扇</string>
 </resources>

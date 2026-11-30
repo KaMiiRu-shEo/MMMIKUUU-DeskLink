@@ -11,7 +11,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -29,6 +31,12 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class WsClientTest {
+
+    /** 每个用例前清空性能读数：PerfState 是进程级单例，不清理会让用例互相影响。 */
+    @Before
+    fun resetPerfState() {
+        PerfState.clear()
+    }
 
     /** 被测用的连接参数；token 故意给一个能看出差别的值。 */
     private fun config(): ConnectionConfig = ConnectionConfig(
@@ -126,6 +134,69 @@ class WsClientTest {
             WsLinkState.Offline,
             client.link.value
         )
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90JM：perf 帧不再丢弃
+    // ------------------------------------------------------------------
+
+    /**
+     * 用例 4：收到 `perf` 帧 → 写进 [PerfState]（本任务的核心链路）。
+     *
+     * 这一条验的是「WsClient 的 PERF 分支真的接上了」，而不只是 PerfState 自己能解析 ——
+     * 任务卡的起点正是 `Protocol.Msg.PERF -> Unit` 这一行把帧丢掉了。
+     */
+    @Test
+    fun perfFrameUpdatesPerfState() = runTest {
+        PerfState.clear()
+        val server = FakeWsServer()
+        val client = WsClient(config(), backgroundScope, server.factory)
+        client.start()
+        runCurrent()
+
+        val socket = server.last
+        socket.open()
+        runCurrent()
+
+        socket.receive(
+            """{"type":"perf","ts":3,"data":{"metrics":{"cpu_usage":37.5,"cpu_temp":62,
+               "gpu_usage":12.1,"gpu_temp":55,"fan_cpu":1200}}}"""
+        )
+        runCurrent()
+
+        val snapshot = PerfState.snapshot.value
+        assertTrue("收到 perf 帧后 PerfState 必须有值（不再是 Unit 丢弃）", snapshot != null)
+        assertEquals(37.5, snapshot!!.cpuUsage!!, 0.0001)
+        assertEquals(1200.0, snapshot.fanCpu!!, 0.0001)
+
+        // 会话结束（stop → finally 里的清理）→ 读数必须清空
+        client.stop()
+        runCurrent()
+        assertNull("断开后性能读数必须清空（界面显示 —）", PerfState.snapshot.value)
+    }
+
+    /** 用例 5：非法 perf 帧只记日志，链路照常（后面的帧还能解析）。 */
+    @Test
+    fun brokenPerfFrameDoesNotKillSession() = runTest {
+        PerfState.clear()
+        val server = FakeWsServer()
+        val client = WsClient(config(), backgroundScope, server.factory)
+        client.start()
+        runCurrent()
+
+        val socket = server.last
+        socket.open()
+        runCurrent()
+
+        socket.receive("""{"type":"perf","data":{"metrics":""")
+        runCurrent()
+        assertEquals("非法帧不许改状态", WsLinkState.Open, client.link.value)
+        assertNull("非法帧不许写读数", PerfState.snapshot.value)
+
+        // 会话还活着：再来一帧好的照样能解析
+        socket.receive("""{"type":"perf","data":{"metrics":{"cpu_usage":9.9}}}""")
+        runCurrent()
+        assertEquals(9.9, PerfState.snapshot.value!!.cpuUsage!!, 0.0001)
     }
 
     // ------------------------------------------------------------------

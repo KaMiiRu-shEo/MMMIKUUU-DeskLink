@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -20,13 +22,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.data.ClockRenderer
 import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.data.CLOCK_PERF_PLACEHOLDER
+import com.mmmikuuu.desklink.net.PerfState
+import com.mmmikuuu.desklink.ui.clock.PerfField
+import com.mmmikuuu.desklink.ui.clock.PerfLineLogic
+import com.mmmikuuu.desklink.ui.clock.rememberPerfLabels
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlin.math.cos
@@ -35,8 +43,9 @@ import kotlin.math.sin
 /*
  * perf 模块（任务 90JL3 起；P3 / P4 / P5 于任务 90JL9 补齐真实现）。
  *
- * 本文件负责**怎么排**，不负责**排什么**：四种排法共用同一份读数来源，
- * 而这份来源本期永远是空的（数据要等 90JM 从 PC 推过来）。
+ * 本文件负责**怎么排**，不负责**排什么**：四种排法共用同一份读数来源
+ * （[perfReadings] / [perfLineText]，都从 `net/PerfState` 读，**不在这里做任何网络请求**）。
+ * 任务 90JM 起读数是真的：PC 端推 `perf` 帧 → WsClient → PerfState → 这里；断连即清空。
  *
  * 三条口径写死在这里（对应协议 §1.5）：
  * 1. **不许显示假数据**：没有数据时一律画占位符 `—`（[CLOCK_PERF_PLACEHOLDER]），
@@ -52,10 +61,10 @@ import kotlin.math.sin
 /**
  * perf 模块入口。
  *
- * 读数来源在内部取 [perfReadings]（本期恒为空 = 只画占位符）。
+ * 读数来源在内部取（[perfReadings] / [perfLineText]，都读 `net/PerfState`，见 `PerfModule` 文件头）。
  * **刻意不把读数做成带默认值的参数**：Compose 的约定是「modifier 必须是第一个可选参数」，
  * 在它前面塞一个可选参数会让 lint 报 ModifierParameter（90JL9 实测多出 1 条 warning）。
- * 等 90JM 真的要外部传数据时，再把 readings 加成**必填**参数即可，同样不破坏这条约定。
+ * 90JM 接数据时也是从内部取，没有把 readings 提成参数，这条约定原样成立。
  *
  * @param dimAlpha 夜间降亮系数
  */
@@ -67,8 +76,10 @@ internal fun PerfModule(
 ) {
     val readings = perfReadings()
     when (ClockRenderers.of(slot.variant)) {
-        // P1 单行：所有指标连成一行（默认变体）
-        ClockRenderer.PERF_LINE -> PerfSingleLine(slot = slot, readings = readings, dimAlpha = dimAlpha, modifier = modifier)
+        // P1 单行：所有指标连成一行（默认变体）。
+        // 它是**一句话**，标签会折叠（GPU 温度跟在 GPU 占用后面时只写 `62°`），
+        // 所以不传 readings，自己取 perfLineText() 的成品文本。
+        ClockRenderer.PERF_LINE -> PerfSingleLine(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
         // P3 双环仪表：前 2 条作环，其余小列
         ClockRenderer.PERF_DUAL_GAUGE -> PerfDualGauge(slot = slot, readings = readings, dimAlpha = dimAlpha, modifier = modifier)
         // P4 横向条：每条一行「标签 + 进度条 + 读数」
@@ -76,17 +87,72 @@ internal fun PerfModule(
         // P5 单表盘：第 1 条当表盘，其余小列
         ClockRenderer.PERF_DIAL -> PerfDial(slot = slot, readings = readings, dimAlpha = dimAlpha, modifier = modifier)
         // 兜底：正常路径走不到（resolve 之后一定是登记过的短码），画 P1 保证不空白
-        else -> PerfSingleLine(slot = slot, readings = readings, dimAlpha = dimAlpha, modifier = modifier)
+        else -> PerfSingleLine(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
     }
 }
 
 /**
- * 本期实际传给渲染层的读数：**永远是空列表**。
+ * 本帧实际传给渲染层的读数（**任务 90JM 起有真数据**）。
  *
- * 单独写成函数是为了让「为什么是空的」只有一处答案，也让 90JM 接数据时
- * 只需要改这一个地方（把返回值换成上游推来的列表），四个排法一行都不用动。
+ * 数据只从 [PerfState] 读 —— 时钟页**不做任何网络请求**，也不持有连接
+ * （WS 由 PcStateProvider 那一路维护，收到 perf 帧就写进 PerfState）。
+ *
+ * 三层降级，一个都不许跳：
+ * 1. 没数据 / 刚断连（`PerfState.snapshot == null`）→ 空列表 → 各排法画占位符 `—`；
+ * 2. 帧里只带部分字段 → [PerfLineLogic.entriesOf] 只给出有值的那几项，缺的整项消失；
+ * 3. 字段值非法（NaN 之类）→ 上游 PerfState 已经把它当成「没有这一项」。
+ *
+ * 每一项的标签按**字段**取（CPU / GPU / 风扇），不用「折叠后的标签」：
+ * 环、条、表盘这些排法里每一条都独立成行，没有「上一条已经写了 CPU」这个上下文，
+ * 折叠只发生在 P1 单行里（见 [perfLineText]）。
  */
-internal fun perfReadings(): List<PerfReading> = emptyList()
+@Composable
+internal fun perfReadings(): List<PerfReading> {
+    val snapshot by PerfState.snapshot.collectAsState()
+    val entries = PerfLineLogic.entriesOf(snapshot)
+    // 三条文案先在**组合上下文里**取好，再进 map：
+    // stringResource 是 @Composable，不能写在普通 lambda（map 的入参）里面，
+    // 90JM 编译时实测报「@Composable invocations can only happen from the context of a @Composable function」。
+    val cpuLabel = stringResource(R.string.clock_perf_cpu)
+    val gpuLabel = stringResource(R.string.clock_perf_gpu)
+    val fanLabel = stringResource(R.string.clock_perf_fan)
+    if (entries.isEmpty()) return emptyList()
+    return entries.map { entry ->
+        PerfReading(
+            label = when (entry.field) {
+                PerfField.CPU_USAGE, PerfField.CPU_TEMP -> cpuLabel
+                PerfField.GPU_USAGE, PerfField.GPU_TEMP -> gpuLabel
+                PerfField.FAN_CPU -> fanLabel
+            },
+            // PerfEntry.value 已经是「数值 + 单位」的成品文本（37% / 62° / 1200），
+            // 所以这里 unit 留空，避免 PerfReading.reading 再拼一次单位
+            value = entry.value,
+            unit = "",
+            pct = entry.pct
+        )
+    }
+}
+
+/**
+ * P1 单行那一句的成品文本（`CPU 37% · 62° · GPU 12% · 风扇 1200`）。
+ *
+ * 为什么 P1 不用 [perfReadings] 拼：单行是**连贯的一句话**，CPU 温度紧跟 CPU 占用时
+ * 只写 `62°` 才不啰嗦（任务卡样张就是这个写法）；而环 / 条 / 表盘每一条都独立，
+ * 必须带全标签。两种口径的判定都在 [PerfLineLogic.entriesOf] 里，这里只负责取文案。
+ *
+ * 没有数据时返回占位符 `—`（`CLOCK_PERF_PLACEHOLDER`），**绝不编造读数**。
+ */
+@Composable
+internal fun perfLineText(): String {
+    val snapshot by PerfState.snapshot.collectAsState()
+    val entries = PerfLineLogic.entriesOf(snapshot)
+    val labels = rememberPerfLabels()
+    return PerfLineLogic.render(
+        entries = entries,
+        labelOf = labels,
+        placeholder = CLOCK_PERF_PLACEHOLDER
+    )
+}
 
 /* ============================================================================
  * P1 单行
@@ -96,12 +162,15 @@ internal fun perfReadings(): List<PerfReading> = emptyList()
  * P1 单行：所有指标连成一行。
  *
  * 口径（协议 §1.5）：Font.body（14sp）× scale、等宽数字、颜色 inkSecondary、
- * 左上对齐（它是个方块，内容不该浮在正中）。本期没有数据，画的是占位符 `—`。
+ * 左上对齐（它是个方块，内容不该浮在正中）。
+ *
+ * 任务 90JM 起文本来自 [perfLineText]：有数据就是
+ * `CPU 37% · 62° · GPU 12% · 风扇 1200`（缺字段自动跳过），
+ * 没数据就是占位符 `—`。
  */
 @Composable
 private fun PerfSingleLine(
     slot: ModuleSlot,
-    readings: List<PerfReading>,
     dimAlpha: Float,
     modifier: Modifier = Modifier
 ) {
@@ -110,12 +179,9 @@ private fun PerfSingleLine(
     val fontPx = with(density) { Tokens.Font.body.toPx() } * slot.scale
     val font = with(density) { fontPx.toSp() }
 
-    // 有数据就「CPU 37% · 内存 62%」连成一行；没数据就是那一个占位符
-    val text = if (readings.isEmpty()) {
-        CLOCK_PERF_PLACEHOLDER
-    } else {
-        readings.joinToString(" · ") { it.label + " " + it.reading }
-    }
+    // 有数据就「CPU 37% · 62° · GPU 12% · 风扇 1200」连成一行；没数据就是那一个占位符。
+    // 拼接与「缺字段不留残存分隔符」的判定全在 PerfLineLogic（纯函数，有单测）。
+    val text = perfLineText()
 
     Box(
         modifier = modifier.fillMaxSize(),

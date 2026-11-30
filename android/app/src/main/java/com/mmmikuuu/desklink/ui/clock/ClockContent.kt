@@ -7,21 +7,28 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.data.CLOCK_PERF_PLACEHOLDER
 import com.mmmikuuu.desklink.data.ClockLayout
 import com.mmmikuuu.desklink.data.ClockPreset
 import com.mmmikuuu.desklink.net.PcStateProvider
+import com.mmmikuuu.desklink.net.PerfState
 import com.mmmikuuu.desklink.ui.clock.edit.ClockEditHost
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.Tokens
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 
@@ -102,6 +109,62 @@ internal fun ClockScreen(
             backdrop = backdrop,
             onSaveLayout = onSaveLayout,
             onSaveTemplates = onSaveTemplates
+        )
+
+        // 任务 90JM：屏幕底部那一行性能小字（底注）。
+        //
+        // 为什么放在 ClockBoard 之外、而不是做成一个「底注模块」：
+        // 模块是要被编辑页拖动 / 缩放 / 显隐的对象，而这一行是**固定底注**——
+        // 使用者要的是「一低头就能看见」，不是「自己摆一个框出来」。
+        // 它也不与 perf 模块冲突：perf 模块默认隐藏（见 DEFAULT_CLOCK_LAYOUT），
+        // 底部行是该数据在默认布局下唯一的展示位置。
+        ClockPerfFooter(dimAlpha = dim)
+    }
+}
+
+/**
+ * 屏幕底部的性能读数行（任务 90JM）。
+ *
+ * 口径（全部来自任务卡与铁律）：
+ * 1. **只读 [PerfState]，不做任何网络请求**：本页从头到尾不碰 WS / HTTP；
+ * 2. 有数据时是 `CPU 37% · 62° · GPU 12% · 风扇 1200`（缺字段自动跳过，
+ *    拼接与格式化的判定全在纯函数 [PerfLineLogic]，有单测）；
+ * 3. 没数据 / 刚断连时是占位符 `—`（`CLOCK_PERF_PLACEHOLDER`），**绝不显示假数据**，
+ *    也**绝不残留上一帧**（`WsClient` 会话结束时会 [PerfState.clear]）；
+ * 4. 颜色只取 [LocalTokens]（inkTertiary，与 brand 同一档弱色），字号 [Tokens.Font.caption]；
+ * 5. 单行 + 省略号：窗口很窄时宁可截断，也不让这一行换行把表盘顶歪。
+ *
+ * @param dimAlpha 夜间降亮系数（22:00–07:00 是 0.62，与表盘其它文字同一口径）
+ */
+@Composable
+private fun ClockPerfFooter(dimAlpha: Float) {
+    val t = LocalTokens.current
+    // 订阅 PerfState：电脑端每推一帧这里就会重组一次（1.5s 一跳，代价只有一行文本）
+    val snapshot by PerfState.snapshot.collectAsState()
+    // 标签文案统一在 PerfLabels.kt 里取（两处展示共用，避免一处改了另一处没改）
+    val labels = rememberPerfLabels()
+    val text = PerfLineLogic.render(
+        entries = PerfLineLogic.entriesOf(snapshot),
+        labelOf = labels,
+        placeholder = CLOCK_PERF_PLACEHOLDER
+    )
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        // 底部居中：表盘是「一眼看时间」，这行小字是「低头看一眼」，都不该抢中心
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Text(
+            text = text,
+            // 与 brand 同一档弱色：它是辅助读数，不是主视觉
+            color = t.inkTertiary.copy(alpha = dimAlpha),
+            fontSize = Tokens.Font.caption,
+            // 等宽数字：数值每 1.5 秒变一次，比例字体会让整行左右抖动
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            // 贴边留 8dp（Tokens.Space.sm）；安全区已由上层 symmetricSafePadding 处理好
+            modifier = Modifier.padding(bottom = Tokens.Space.sm)
         )
     }
 }

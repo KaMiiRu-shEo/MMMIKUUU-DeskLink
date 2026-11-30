@@ -261,6 +261,9 @@ object PcStateProvider {
                 val previous = _state.value
                 // 四态的写入口只在这里（判定逻辑见 [deriveState]）
                 _state.value = newState
+                // 任务 90JM（硬性要求 5）：只要不是「在线」，性能读数立刻作废。
+                // 放在这里而不是界面里：时钟页没打开时也要清，否则下次打开会先闪一下旧数字。
+                PerfState.onPcStateChanged(newState)
                 // 任务 26 / 90A：只在「没在线 → 在线」的那一下记一次上次在线时间
                 // （在线 → 在线 的重算、其它三态之间的切换都不记，避免每次帧刷新都写盘）。
                 // 判据是纯函数 [isOnlineTransition]：看状态、不看时间差。

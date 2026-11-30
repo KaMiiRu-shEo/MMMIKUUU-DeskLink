@@ -313,6 +313,10 @@ class WsClient(
             // `PcStateProvider` 也就不会再发 `PowerOn` 信号 —— 表现就是
             // 「拔网线自动冻结后，插回网线永远不解冻」（任务 08 真机实测踩到过）。
             _powerState.value = null
+            // 任务 90JM：性能读数属于「这一次连接」。会话一结束（8 秒无帧 / 对端关闭 /
+            // 连接失败 / 主动 stop）就清空，**不留旧值** —— 电脑已经停了还显示最后那组数字，
+            // 就是「假装还活着」，时钟页必须看到的是 `—`。
+            PerfState.clear()
             events.close()
         }
     }
@@ -477,8 +481,17 @@ class WsClient(
             // 保活帧：活跃时间上面已经刷新过，这里不需要额外动作
             Protocol.Msg.PONG -> Unit
 
-            // 预留：性能帧首版不处理（§6.1 备注「仅 collector 启用」）
-            Protocol.Msg.PERF -> Unit
+            // 性能帧（任务 90JM）：不再丢弃，解析后写进 PerfState（只在内存里）。
+            //
+            // 帧形状是 {"type":"perf","ts":…,"data":{"metrics":{"cpu_usage":37.5,…}}}；
+            // PerfState.update 自己会挖 data.metrics，所以这里直接把整帧交给它。
+            // **解析失败不抛异常、不改旧值**：这是网络回调路径，崩一下整条链路就断了。
+            Protocol.Msg.PERF -> {
+                val snapshot = PerfState.update(frame)
+                if (snapshot == null) {
+                    Log.d(TAG, "perf 帧没有可识别的字段，保持原读数不变")
+                }
+            }
 
             // 未知 type 静默忽略：不回复、不改状态、不抛异常
             else -> Log.d(TAG, "忽略未知消息类型：$type")
