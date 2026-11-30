@@ -203,7 +203,7 @@ data class AppSettings(
     // v3 新增（任务 90JL4A，**同样不升 schemaVersion**）：
     // 用户「另存为」出来的表盘模板（本质是一份 ClockPreset：id + 名字 + 完整布局）。
     // 默认 emptyList()：老配置里没有这个键 → 反序列化成空列表，不崩、不需要迁移。
-    // 内置的三套预设（classic / instrument / vertical）不在这里，它们是代码常量（ClockPresets）。
+    // 内置预设（90JL9 起只剩 classic 一套）不在这里，它们是代码常量（ClockPresets）。
     val clockTemplates: List<ClockPreset> = emptyList()
 )
 

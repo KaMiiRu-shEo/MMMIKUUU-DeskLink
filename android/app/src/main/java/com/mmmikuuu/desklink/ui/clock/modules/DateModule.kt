@@ -17,6 +17,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import com.mmmikuuu.desklink.data.ClockRenderer
+import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockTick
@@ -49,17 +51,40 @@ internal fun DateModule(
     dimAlpha: Float,
     modifier: Modifier = Modifier
 ) {
+    // 分派口径（任务 90JL9 收紧）：两个已登记变体各自一个分支，**D1 不再兼任兜底**。
+    //
+    // 上一版是 `if (style == "D2") { ...; return }` + 后面直接写 D1 的绘制。
+    // 那种写法看着能跑，但它让「D1 的实现」和「认不出来的兜底」变成同一段代码 ——
+    // 以后有人删掉 D1 分支也不会报错。现在 D1 是显式分支，else 单独兜底。
+    when (ClockRenderers.of(slot.variant)) {
+        // D1 单行小字（默认变体）
+        ClockRenderer.DATE_SINGLE -> SingleLineDate(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // D2 竖排：年 / 月 / 日 / 星期各一行
+        ClockRenderer.DATE_STACKED -> StackedDate(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // 兜底：正常路径走不到（resolve 之后一定是登记过的短码），画 D1 保证不空白
+        else -> SingleLineDate(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+    }
+}
+
+/**
+ * D1 单行小字。
+ *
+ * 口径与 90JL 现状**逐字一致**（本卡硬性要求：不许改已实现变体的视觉）：
+ * 单行、框内水平与垂直居中、`Font.bodyLarge` 16sp × scale、字距 −0.2sp、
+ * 颜色 inkTertiary、超宽走省略号。
+ *
+ * 令牌与文案的计算从入口函数搬到这里，只是为了给 D2 让出分支位置，
+ * 参数一个字都没改（D1 的视觉因此没有任何变化）。
+ */
+@Composable
+private fun SingleLineDate(
+    slot: ModuleSlot,
+    tick: ClockTick,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
     val t = LocalTokens.current
     val density = LocalDensity.current
-
-    // D2 竖排（2026-11-29 新增）：年 / 月 / 日 / 星期各一行。
-    // 为什么必须补：`ClockPresets.VERTICAL` 给 date 的是 0.12 × 0.24 的窄高框，
-    // 而 D2 之前没有实现、回落到了 D1 的单行长句 —— 在 0.12 宽的框里必然被省略成
-    // 「2026 年 11…」，这就是「预设3 布局异常」的第二处。
-    if (slot.variant.style == "D2") {
-        StackedDate(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
-        return
-    }
 
     // 字号 = 令牌档 × 最终系数（含 module.scale 与 fitScale，见 ClockLayoutMath.fontScaleOf）
     val fontPx = with(density) { Tokens.Font.bodyLarge.toPx() } * slot.scale

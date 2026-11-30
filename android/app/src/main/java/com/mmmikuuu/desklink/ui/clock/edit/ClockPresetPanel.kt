@@ -44,7 +44,7 @@ import com.mmmikuuu.desklink.ui.theme.Tokens
  * 编辑态的「预设」面板（任务 90JL4A）。
  *
  * 一个面板干三件事，都是**编辑态内部**的操作，不直接写盘：
- * 1. 列出内置三套预设（classic / instrument / vertical）+ 用户自己另存的模板；
+ * 1. 列出内置预设（90JL9 起只剩「默认定稿」一套）+ 用户自己另存的模板；
  * 2. 点一条 → 套进当前草稿（由上层调 ClockEditLogic.applyPreset 并弹 Toast）；
  * 3. 模板可以删（内置预设不给删，「删除」按钮只在自己存的那几条上出现）。
  *
@@ -127,7 +127,7 @@ internal fun ClockPresetPanel(
                 }
             }
 
-            // ① 内置三套
+            // ① 内置预设（90JL9 起只剩「默认定稿」一套）
             Text(
                 text = stringResource(R.string.clock_edit_preset_builtin),
                 color = t.inkTertiary,

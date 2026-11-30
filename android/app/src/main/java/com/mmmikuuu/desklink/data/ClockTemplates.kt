@@ -16,7 +16,7 @@ package com.mmmikuuu.desklink.data
  * 这个文件不碰 Compose、不碰磁盘：写盘仍然只走 [com.mmmikuuu.desklink.data.SettingsStore.submit]。
  */
 
-/** 自定义模板 id 的前缀（与内置预设的 `classic` / `instrument` / `vertical` 区分开）。 */
+/** 自定义模板 id 的前缀（与内置预设的 `classic` 区分开）。 */
 const val CLOCK_TEMPLATE_ID_PREFIX: String = "custom:"
 
 /** 模板名字的长度上限：超过就截断，避免一条记录把设置 JSON 撑大。 */

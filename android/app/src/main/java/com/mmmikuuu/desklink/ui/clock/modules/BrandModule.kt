@@ -13,6 +13,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mmmikuuu.desklink.data.ClockRenderer
+import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
@@ -41,19 +43,36 @@ internal fun BrandModule(
     dimAlpha: Float,
     modifier: Modifier = Modifier
 ) {
+    // 分派口径（任务 90JL9 收紧）：两个已登记变体各自一个分支，**B1 不再兼任兜底**。
+    //
+    // 上一版写的是 `if (style == "B3") { ...; return }`，后面直接画 B1；
+    // 那样「B1 的实现」与「兜底」是同一段代码，删掉 B1 分支不会有任何报错。
+    when (ClockRenderers.of(slot.variant)) {
+        // B1 角落小字（默认变体）
+        ClockRenderer.BRAND_CORNER -> CornerBrand(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
+        // B3 竖排侧标：逐字竖排，贴右边缘
+        ClockRenderer.BRAND_VERTICAL -> VerticalBrand(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
+        // 兜底：正常路径走不到（resolve 之后一定是登记过的短码），画 B1 保证不空白
+        else -> CornerBrand(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
+    }
+}
+
+/**
+ * B1 角落小字。
+ *
+ * 口径（协议 §1.6）：`Font.caption` 12sp × scale、inkTertiary、不透明度 50%、单行省略号。
+ * 计算从入口搬进来只是为了给 B3 让出分支位置，参数与对齐方式**一字未改**。
+ */
+@Composable
+private fun CornerBrand(
+    slot: ModuleSlot,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
     val t = LocalTokens.current
     val density = LocalDensity.current
     val fontPx = with(density) { Tokens.Font.caption.toPx() } * slot.scale
     val font = with(density) { fontPx.toSp() }
-
-    // B3 竖排侧标（2026-11-29 新增）：逐字竖排，贴右边缘。
-    // 为什么必须补：`ClockPresets.VERTICAL` 给 brand 的是 0.05 × 0.16 的窄高框，
-    // 而 B3 之前回落到 B1 的单行小字 —— 一行「MMMIKUUU v0.13.0」在 0.05 宽的框里
-    // 会被省略成「MM…」，这就是「预设3 布局异常」的第四处。
-    if (slot.variant.style == "B3") {
-        VerticalBrand(slot = slot, dimAlpha = dimAlpha, modifier = modifier)
-        return
-    }
 
     Box(
         modifier = modifier.fillMaxSize(),

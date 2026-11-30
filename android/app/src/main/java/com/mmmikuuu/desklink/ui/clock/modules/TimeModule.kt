@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.mmmikuuu.desklink.data.ClockRenderer
+import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockTick
@@ -85,15 +87,33 @@ internal fun TimeModule(
     dimAlpha: Float,
     modifier: Modifier = Modifier
 ) {
-    when (slot.variant.style) {
-        // 日刻度：**只画数字**（默认布局用它）。刻度尺已拆成独立的 rail 模块（90JL6），
+    // 分派口径（任务 90JL9 收紧）：**每个已登记变体都有独立分支**，一个都不许共用 else。
+    //
+    // 两件事一起做：
+    // ① 分派键从裸字符串改成映射表 ClockRenderers —— 每个已登记变体在表里都有一项，
+    //    单测逐项断言「表 ↔ 注册表」一一对应，多一个少一个都红；
+    // ② T1 原先挤在 else 里（else 的语义是「认不出来的脏短码」），现在它有独立分支。
+    //    否则删掉 T1 的分支也不会有任何报错 —— 它照样能画出来，只是「没有实现证据」。
+    when (ClockRenderers.of(slot.variant)) {
+        // T1 翻页卡：两块卡拼 HH:mm
+        ClockRenderer.FLIP_CARD -> FlipCardTime(
+            slot = slot,
+            hour = tick.hour,
+            minute = tick.minute,
+            reduceMotion = reduceMotion,
+            dimAlpha = dimAlpha,
+            modifier = modifier
+        )
+        // T6 日刻度：**只画数字**（默认布局用它）。刻度尺已拆成独立的 rail 模块（90JL6），
         // 这样拖 time 时刻度不会跟着走，编辑框也只框住数字。
-        "T6" -> DayDialTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
-        // 竖排时刻表：时 / 分各一列（「竖构时刻表」预设用的就是它）
-        "T5" -> StackedTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
-        // 读数板：上下通栏细线 + 大号数字 + 右侧秒数（「仪表读数」预设用）
-        "T2" -> ReadoutTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
-        // T1 翻页卡（默认变体）
+        ClockRenderer.DAY_DIAL -> DayDialTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // T5 竖排时刻表：时 / 分各一列
+        ClockRenderer.STACKED_TIME -> StackedTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // T2 读数板：上下通栏细线 + 大号数字 + 右侧秒数
+        ClockRenderer.READOUT -> ReadoutTime(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // 兜底：只有「映射表里查不到」才会走到这里 —— 正常路径不可能，
+        // 因为单测把「注册表 ↔ 渲染器表」一一对应钉死了（多一个少一个都红）。
+        // 保持与 T1 相同的形态，保证任何异常输入都不会画出一片空白。
         else -> FlipCardTime(
             slot = slot,
             hour = tick.hour,

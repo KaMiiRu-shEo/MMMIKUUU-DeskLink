@@ -785,7 +785,17 @@ object ClockVariants {
      * 全部已登记的变体（顺序 = 文档顺序；每类的**第一个是默认变体**）。
      *
      * 只收使用者选定的：time 4 种、rail 1 种（90JL6 新增）、seconds 1 种、date 2 种、
-     * status 3 种、perf 4 种、brand 2 种，共 17 个。
+     * status 3 种、perf 4 种、brand 2 种，共 **17** 个。
+     *
+     * **关于「18」（2026-11-30 任务 90JL9 逐个核对）**：
+     * `grep -c "ClockVariant(" ClockLayout.kt` 数出 **18**，但其中一条是
+     * `data class ClockVariant(` 的**构造器声明**，不是变体。
+     * 真正的登记项是 **17** 个，与 `docs/设计/04-模块变体清单.md` 登记表的 17 行逐条吻合。
+     * 所以本卡「注册表里每个变体都要有真实现」按 **17** 个成立；
+     * 要凑成 18 只能**新增**一个变体（属范围外，已列入报告 §七 的人工决策项）。
+     *
+     * 单测 `allRegisteredVariantsExist` 与 `everyRegisteredVariantHasItsOwnRenderer`
+     * 把「每一项都得有实现」钉死。
      */
     val all: List<ClockVariant> = listOf(
         TIME_T1, TIME_T2, TIME_T5, TIME_T6,
@@ -939,21 +949,32 @@ fun ClockLayout.asPreset(id: String, name: String): ClockPreset =
     ClockPreset(id = id, name = name, layout = normalized())
 
 /**
- * 使用者选定的几套排版剧本（2026-11-28 依据 `docs/设计/08-时钟样片说明.md` §五 推荐）。
+ * 内置排版预设（**任务 90JL9 起只保留一件**：默认定稿）。
  *
- * 三套覆盖三种使用场景：床头一台钟 / 仪表读数 / 竖构图侧栏。
- * 套用任何一套都不会改 `schemaVersion`，也不会碰其它设置字段。
+ * 为什么从三套砍到一套：`instrument`（仪表读数）与 `vertical`（竖构时刻表）在 90JL6
+ * 那次「预设3 布局异常」里暴露过同一个问题 —— 预设是**布局数据**，它引用哪些变体
+ * 就必须有哪些变体的真实现，否则一打开就是错的。补完实现后使用者拍板：
+ * 「预设只留一套，变体要全」—— 也就是说，自定义的入口从「几套写死的剧本」
+ * 改成「注册表里 17 个变体随便挑」（选变体的界面在 90JL9A）。
+ *
+ * 套用预设不会改 `schemaVersion`，也不会碰其它设置字段。
  */
 object ClockPresets {
 
     /** 默认定稿：与 [DEFAULT_CLOCK_LAYOUT] **逐字段相同**，套用它 = 恢复默认外观。 */
     const val ID_CLASSIC: String = "classic"
 
-    /** 仪表读数：T2 读数板当主视觉。 */
-    const val ID_INSTRUMENT: String = "instrument"
+    /**
+     * 已删除的两套预设的 id（**只用于老配置兜底，不再出现在 [all] 里**）。
+     *
+     * 为什么要把它们写成常量：老版本写过「套用 instrument」这种记录、或者使用者
+     * 自己在模板里存过这个名字，升级后 `byId("instrument")` 会拿不到东西。
+     * 保留常量 + [fallbackOf] 让这类 id **回落成默认定稿而不是崩**（单测守着）。
+     */
+    const val ID_INSTRUMENT_LEGACY: String = "instrument"
 
-    /** 竖构时刻表：T5 竖排 + D2 竖排日期 + C5 胶囊 + B3 竖排标识。 */
-    const val ID_VERTICAL: String = "vertical"
+    /** 已删除：`vertical`（竖构时刻表）。理由同 [ID_INSTRUMENT_LEGACY]。 */
+    const val ID_VERTICAL_LEGACY: String = "vertical"
 
     /**
      * 默认定稿（原「经典翻页」）：**直接引用 [DEFAULT_CLOCK_MODULES]**，套用它 = 一键回到默认外观。
@@ -972,188 +993,27 @@ object ClockPresets {
         )
     )
 
-    /** 仪表读数：时间用 T2 撑满，秒数并入 T2 右侧所以秒线隐藏，性能用 P4 横向条打开。 */
-    val INSTRUMENT: ClockPreset = ClockPreset(
-        id = ID_INSTRUMENT,
-        name = "仪表读数",
-        layout = ClockLayout(
-            orientation = ClockLayout.ORIENTATION_LANDSCAPE,
-            modules = listOf(
-                // 时间：T2 读数板，左右各留 8% 呼吸位
-                ClockModule(
-                    id = "time",
-                    kind = ClockModuleKind.TIME,
-                    visible = true,
-                    x = 0.08f,
-                    y = 0.16f,
-                    w = 0.84f,
-                    h = 0.60f,
-                    scale = 1f,
-                    z = 30,
-                    style = "T2"
-                ),
-                // 秒线：T2 右侧已有秒数，这里隐藏避免重复读数
-                ClockModule(
-                    id = "seconds",
-                    kind = ClockModuleKind.SECONDS,
-                    visible = false,
-                    x = 0f,
-                    y = 0f,
-                    w = 1f,
-                    h = 0.02f,
-                    scale = 1f,
-                    z = 40,
-                    style = "S1"
-                ),
-                // 日期：仍在秒线下方那一行
-                ClockModule(
-                    id = "date",
-                    kind = ClockModuleKind.DATE,
-                    visible = true,
-                    x = 0f,
-                    y = 0.0267f,
-                    w = 1f,
-                    h = 0.06f,
-                    scale = 1f,
-                    z = 35,
-                    style = "D1"
-                ),
-                // 状态：右上角圆点，与现状一致
-                ClockModule(
-                    id = "status",
-                    kind = ClockModuleKind.STATUS,
-                    visible = true,
-                    x = 0.9761f,
-                    y = 0.0292f,
-                    w = 0.0096f,
-                    h = 0.0194f,
-                    scale = 1f,
-                    z = 50,
-                    style = "C1"
-                ),
-                // 性能：左下角 P4 横向条，这套剧本里打开
-                ClockModule(
-                    id = "perf",
-                    kind = ClockModuleKind.PERF,
-                    visible = true,
-                    x = 0.0191f,
-                    y = 0.8708f,
-                    w = 0.30f,
-                    h = 0.10f,
-                    scale = 1f,
-                    z = 20,
-                    style = "P4"
-                ),
-                // 标识：右下角小字（这套剧本里打开，压住右下角空白）
-                ClockModule(
-                    id = "brand",
-                    kind = ClockModuleKind.BRAND,
-                    visible = true,
-                    x = 0.8609f,
-                    y = 0.9308f,
-                    w = 0.12f,
-                    h = 0.04f,
-                    scale = 1f,
-                    z = 10,
-                    style = "B1"
-                )
-            )
-        )
-    )
-
-    /** 竖构时刻表：窄高的时间列 + 右侧竖排日期 + 底部胶囊 + 右边缘竖排标识。 */
-    val VERTICAL: ClockPreset = ClockPreset(
-        id = ID_VERTICAL,
-        name = "竖构时刻表",
-        layout = ClockLayout(
-            orientation = ClockLayout.ORIENTATION_LANDSCAPE,
-            modules = listOf(
-                // 时间：T5 竖排两列，居中偏左，给右侧留信息位
-                ClockModule(
-                    id = "time",
-                    kind = ClockModuleKind.TIME,
-                    visible = true,
-                    x = 0.30f,
-                    y = 0.16f,
-                    w = 0.22f,
-                    h = 0.62f,
-                    scale = 1f,
-                    z = 30,
-                    style = "T5"
-                ),
-                // 秒线：竖构图里不用（T5 不带秒），隐藏
-                ClockModule(
-                    id = "seconds",
-                    kind = ClockModuleKind.SECONDS,
-                    visible = false,
-                    x = 0f,
-                    y = 0f,
-                    w = 1f,
-                    h = 0.02f,
-                    scale = 1f,
-                    z = 40,
-                    style = "S1"
-                ),
-                // 日期：D2 四行竖排，贴在时间列右侧
-                ClockModule(
-                    id = "date",
-                    kind = ClockModuleKind.DATE,
-                    visible = true,
-                    x = 0.60f,
-                    y = 0.22f,
-                    w = 0.12f,
-                    h = 0.24f,
-                    scale = 1f,
-                    z = 35,
-                    style = "D2"
-                ),
-                // 状态：C5 胶囊徽标，底部居中
-                ClockModule(
-                    id = "status",
-                    kind = ClockModuleKind.STATUS,
-                    visible = true,
-                    x = 0.34f,
-                    y = 0.86f,
-                    w = 0.26f,
-                    h = 0.05f,
-                    scale = 1f,
-                    z = 50,
-                    style = "C5"
-                ),
-                // 性能：竖构图不放性能
-                ClockModule(
-                    id = "perf",
-                    kind = ClockModuleKind.PERF,
-                    visible = false,
-                    x = 0.0191f,
-                    y = 0.8908f,
-                    w = 0.24f,
-                    h = 0.08f,
-                    scale = 1f,
-                    z = 20,
-                    style = "P1"
-                ),
-                // 标识：B3 竖排侧标贴右边缘
-                ClockModule(
-                    id = "brand",
-                    kind = ClockModuleKind.BRAND,
-                    visible = true,
-                    x = 0.94f,
-                    y = 0.42f,
-                    w = 0.05f,
-                    h = 0.16f,
-                    scale = 1f,
-                    z = 10,
-                    style = "B3"
-                )
-            )
-        )
-    )
-
-    /** 全部预设（第一套是「恢复默认」用的默认定稿）。 */
-    val all: List<ClockPreset> = listOf(CLASSIC, INSTRUMENT, VERTICAL)
+    /** 全部内置预设：**只剩一套**（使用者 2026-11-30 拍板，任务 90JL9）。 */
+    val all: List<ClockPreset> = listOf(CLASSIC)
 
     /** 按 id 取预设；没有就返回 null（调用方自己决定要不要提示）。 */
     fun byId(id: String): ClockPreset? = all.firstOrNull { it.id == id }
+
+    /**
+     * 按 id 取预设，**取不到就回落默认定稿**（永远不返回 null）。
+     *
+     * 用在哪：老配置 / 老模板里可能还写着 `instrument`、`vertical`
+     * （这两套已在 90JL9 删除）。这类 id 不许让界面崩、也不许让表盘变空，
+     * 所以统一落到「默认定稿」——它同时也是「恢复默认外观」那个恒等布局。
+     *
+     * 空白 id 也按同一条处理（等于「没选预设」）。
+     */
+    fun fallbackOf(id: String): ClockPreset = byId(id) ?: CLASSIC
+
+    /** 这个 id 是不是**已删除**的内置预设（界面可以用来提示「此预设已下线」）。 */
+    fun isRemovedId(id: String): Boolean {
+        val key = id.trim().lowercase()
+        return key == ID_INSTRUMENT_LEGACY || key == ID_VERTICAL_LEGACY
+    }
 }
 

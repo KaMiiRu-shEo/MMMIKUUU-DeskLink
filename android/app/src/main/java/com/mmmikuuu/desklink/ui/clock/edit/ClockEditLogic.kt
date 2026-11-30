@@ -417,7 +417,7 @@ internal object ClockEditLogic {
     /**
      * 按 **(类型, 变体短码)** 给内容标定。空串 / 未知短码走该类型的默认口径。
      *
-     * 数值来源：2026-11-29 真机（3200×1440、560dpi）分别套用三套预设后逐模块量的
+     * 数值来源：2026-11-29 真机（3200×1440、560dpi）分别套用当时那三套预设后逐模块量的
      * 「内容墨迹外接矩形 ÷ 模块框」，原始数据见报告 §五.6。
      */
     fun contentSpecOf(kind: ClockModuleKind, style: String): ContentSpec {

@@ -11,6 +11,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawBehind
+import com.mmmikuuu.desklink.data.ClockRenderer
+import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 import com.mmmikuuu.desklink.ui.theme.Tokens
 
@@ -42,6 +44,27 @@ private const val MAX_LINE_FRACTION: Float = 1.0f
  */
 @Composable
 internal fun SecondsModule(
+    slot: ModuleSlot,
+    second: Int,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    // 分派口径（任务 90JL9 收紧）：登记变体各一个分支，else 只做兜底。
+    // 目前只登记了 S1，但形状与其它模块统一 —— 将来加 S2 时不必重新搭一遍结构。
+    when (ClockRenderers.of(slot.variant)) {
+        // S1 顶线：贴框顶向两侧生长的细线（默认变体）
+        ClockRenderer.TOP_LINE -> TopLineSeconds(slot = slot, second = second, dimAlpha = dimAlpha, modifier = modifier)
+        // 兜底：正常路径走不到（resolve 之后一定是登记过的短码）
+        else -> TopLineSeconds(slot = slot, second = second, dimAlpha = dimAlpha, modifier = modifier)
+    }
+}
+
+/**
+ * S1 顶线。绘制口径与 90JL 现状逐字一致，只是从入口函数搬到独立函数里，
+ * 好让「已登记变体 → 独立分支」这条结构对所有模块都成立。
+ */
+@Composable
+private fun TopLineSeconds(
     slot: ModuleSlot,
     second: Int,
     dimAlpha: Float,

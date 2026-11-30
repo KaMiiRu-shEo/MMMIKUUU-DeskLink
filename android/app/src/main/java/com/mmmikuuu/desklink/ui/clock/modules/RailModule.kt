@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.data.ClockRenderer
+import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.ui.clock.ClockTick
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
 
@@ -56,7 +58,14 @@ internal fun RailModule(
     dimAlpha: Float,
     modifier: Modifier = Modifier
 ) {
-    DayRail(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+    // 分派口径（任务 90JL9 收紧）：登记变体各一个分支，else 只做兜底。
+    // 目前只有 R1，但形状与其它模块统一 —— 将来加 R2 时不必重新搭一遍结构。
+    when (ClockRenderers.of(slot.variant)) {
+        // R1 日刻度尺：48 格横刻度 + accent 指针 + 00/06/12/18/24 五个标签
+        ClockRenderer.DAY_RAIL -> DayRail(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+        // 兜底：正常路径走不到（resolve 之后一定是登记过的短码）
+        else -> DayRail(slot = slot, tick = tick, dimAlpha = dimAlpha, modifier = modifier)
+    }
 }
 
 /**

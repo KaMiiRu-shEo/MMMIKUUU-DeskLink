@@ -147,10 +147,16 @@ class ClockVariantTest {
         }
     }
 
-    /** ②-c 至少 2 套预设、id 唯一、名字非空；套用后都能通过合法性钳制（不被改动）。 */
+    /**
+     * ②-c 内置预设**只剩 1 套**（90JL9 使用者拍板）、id 唯一、名字非空；
+     * 套用后都能通过合法性钳制（不被改动）。
+     *
+     * 上一版断言的是「至少 2 套」。口径变了（从「几套写死的剧本」改成「18 个变体随便挑」），
+     * 断言跟着改成「恰好 1 套」，否则「又被人加回第二套」这件事不会有人发现。
+     */
     @Test
-    fun presetsAreAtLeastTwoAndStayValid() {
-        assertTrue("至少要有 2 套预设", ClockPresets.all.size >= 2)
+    fun presetsAreExactlyOneAndStayValid() {
+        assertEquals("内置预设只允许 1 套（默认定稿）", 1, ClockPresets.all.size)
         assertEquals(
             "预设 id 不许重复",
             ClockPresets.all.size,
@@ -178,7 +184,7 @@ class ClockVariantTest {
         assertEquals(
             "竖屏调用者套用预设后仍是竖屏",
             ClockLayout.ORIENTATION_PORTRAIT,
-            ClockPresets.INSTRUMENT.applied(portrait).orientation
+            ClockPresets.CLASSIC.applied(portrait).orientation
         )
     }
 

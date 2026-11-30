@@ -23,6 +23,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mmmikuuu.desklink.data.ClockRenderer
+import com.mmmikuuu.desklink.data.ClockRenderers
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockStatus
@@ -57,10 +59,16 @@ internal fun StatusModule(
     dimAlpha: Float,
     modifier: Modifier = Modifier
 ) {
-    when (slot.variant.style) {
-        "C2" -> StatusTextLine(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
-        // C5 胶囊徽标（2026-11-29 新增）：竖构时刻表预设用它
-        "C5" -> StatusCapsule(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
+    // 分派口径（任务 90JL9 收紧）：三个已登记变体各自一个分支，**C1 不再兼任兜底**。
+    // 上一版把 C1 写在 else 里，等于「C1 = 认不出来的兜底」，删掉它不会有任何报错。
+    when (ClockRenderers.of(slot.variant)) {
+        // C1 圆点（默认变体）：只有一个点，文字进无障碍语义
+        ClockRenderer.STATUS_DOT -> StatusDotOnly(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
+        // C2 文字行：点 + 在线 / 离线 + 电脑名，一行排开（默认布局用它）
+        ClockRenderer.STATUS_TEXT -> StatusTextLine(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
+        // C5 胶囊徽标：点 + 在线态 + 电脑名，装在胶囊里
+        ClockRenderer.STATUS_CAPSULE -> StatusCapsule(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
+        // 兜底：正常路径走不到（resolve 之后一定是登记过的短码），画 C1 保证不空白
         else -> StatusDotOnly(slot = slot, status = status, dimAlpha = dimAlpha, modifier = modifier)
     }
 }
