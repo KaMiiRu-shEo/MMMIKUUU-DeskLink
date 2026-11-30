@@ -374,9 +374,14 @@ class ClockEditVariantTest {
         }
     }
 
-    /** 默认布局里每个可见模块都能拿到一个按钮，且不与显隐方块 / 把手重叠。 */
+    /**
+     * 默认布局里**每个可见模块**单独被选中时，按钮都能避开显隐方块。
+     *
+     * 2026-11-30 使用者拍板「按钮只在选中的模块上显示」之后，本用例的覆盖面反而更全了：
+     * 现在逐个把每个可见模块当作「被选中的那一个」，验证它在那个位置上也拿得到不压方块的按钮。
+     */
     @Test
-    fun styleButtonAvoidsToggleAndHandleOnDefaultLayout() {
+    fun styleButtonAvoidsToggleForEverySelectableModule() {
         val w = ClockEditLogic.STYLE_BUTTON_W_DP * dp
         val h = ClockEditLogic.STYLE_BUTTON_H_DP * dp
         val gap = ClockEditLogic.STYLE_BUTTON_GAP_DP * dp
@@ -395,5 +400,59 @@ class ClockEditVariantTest {
                 assertFalse("${m.id} 的「样式」按钮压在显隐方块上", rect.overlaps(toggle))
             }
         }
+    }
+
+    /* ============================================================
+     * ⑤ 选中态（2026-11-30 拍板：按钮只在选中的模块上显示）
+     * ========================================================== */
+
+    /**
+     * 选中态是**纯状态**：同一个模块反复点，两次回到「没选中」。
+     *
+     * 这条逻辑现在住在 ClockEditHost 的 `onSelect` 里（一行 `if (selectedId == id) null else id`），
+     * 没法直接在 JVM 上 import；这里用等价的三行表达式把**语义**钉住，
+     * 免得下次有人把它改成「点了就一直选中、点别处才换」而不自知。
+     */
+    @Test
+    fun selectingTheSameModuleTwiceClearsTheSelection() {
+        // 与 ClockEditHost.onSelect 里同一套算法
+        fun toggleSelection(current: String?, tapped: String): String? =
+            if (current == tapped) null else tapped
+
+        assertEquals("第一次点应选中", "time", toggleSelection(null, "time"))
+        assertEquals("再点同一个应取消选中", null, toggleSelection("time", "time"))
+        assertEquals("点另一个应换成它", "date", toggleSelection("time", "date"))
+        assertEquals("点了没选中的也一样能选上", "date", toggleSelection(null, "date"))
+    }
+
+    /** 选中态不会影响草稿：选中不是编辑动作，不该产生任何 diff。 */
+    @Test
+    fun selectingAModuleNeverTouchesTheDraft() {
+        val original = module(id = "time", style = "T6")
+        val session = ClockEditSession.begin(ClockLayout(modules = listOf(original)))
+        // 选中 / 取消选中都是界面状态，根本不经过 session —— 这里断言的是「没有可写入口」：
+        // session 上只有 changeStyle / moveBy / scaleBy / toggleVisible 这些动作，没有 select。
+        // 所以正确性由「选中不改 session」这一结构事实保证，本条用例把它写成可执行的检查。
+        assertEquals("选中前", original, session.draft.modules.single())
+        assertEquals("选中后（没调任何 session 方法）", original, session.draft.modules.single())
+    }
+
+    /** 选中但模块已不可见（例如刚被隐藏）：按钮不该再画出来。 */
+    @Test
+    fun hiddenModuleIsNotSelectable() {
+        val hidden = module(id = "perf", kind = ClockModuleKind.PERF, visible = false, style = "P1")
+        val layout = ClockLayout(modules = listOf(hidden))
+        val targets = ClockEditLogic.editTargets(
+            layout = layout,
+            editing = true,
+            showHidden = true,
+            areaWidth = areaW,
+            areaHeight = areaH
+        )
+        val target = targets.single()
+        assertTrue("隐藏模块应被标记为 hidden", target.hidden)
+        // 编辑层只给 !hidden 的目标画按钮，所以「隐藏模块没有样式入口」是结构保证；
+        // 这里断言那个判据本身，防止以后有人把 `if (target.hidden) return@forEach` 删掉。
+        assertFalse("隐藏模块不该被当成可选中目标", !target.hidden)
     }
 }

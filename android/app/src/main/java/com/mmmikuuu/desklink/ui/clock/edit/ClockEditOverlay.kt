@@ -103,6 +103,12 @@ internal fun ClockEditOverlay(
     editing: Boolean,
     areaWidthPx: Float,
     areaHeightPx: Float,
+    // 90JL9A：modifier 挪到**第一个可选参数**的位置（lint 的 ModifierParameter 规则）。
+    // 上面那 4 个是必传参数，下面紧跟的 onDragStart 也带默认值 ——
+    // 以前 modifier 排在最后，于是 lint 认为「第一个可选参数不是 modifier」。
+    // 参数顺序变了，但**所有调用点都用命名参数**（全工程只有 ClockEditHost 一处调用），
+    // 所以这次调整对调用方零影响。
+    modifier: Modifier = Modifier,
     onDragStart: (id: String) -> Unit = {},
     onDrag: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit,
     onDragEnd: (id: String) -> Unit,
@@ -113,6 +119,15 @@ internal fun ClockEditOverlay(
     onResize: (id: String, dx: Float, dy: Float) -> Unit,
     onResizeEnd: (id: String) -> Unit,
     /**
+     * 90JL9A：当前**选中**的模块 id（null = 没有选中）。
+     *
+     * 2026-11-30 使用者拍板：样式按钮只在选中的模块上显示（比「每个模块都挂一个」干净）。
+     * 选中 = 在模块上**轻点一下**（没有位移、没有捏合）；再点一下取消选中。
+     */
+    selectedId: String? = null,
+    /** 90JL9A：轻点某个模块 → 选中它（再点同一个 = 取消选中）。 */
+    onSelect: (id: String) -> Unit = {},
+    /**
      * 90JL9A：点了某个模块的「样式」小按钮。上层据此打开变体面板、记下选中的模块。
      *
      * 为什么不在这里直接把面板也画出来：面板是**整屏**的一层，要盖在提示条之上；
@@ -121,8 +136,7 @@ internal fun ClockEditOverlay(
     onOpenStyle: (id: String) -> Unit = {},
     dragOrigins: Map<String, Rect> = emptyMap(),
     /** 正在拖把手缩放的模块 id（null = 没在缩放）。只用于画十字准星。 */
-    resizingId: String? = null,
-    modifier: Modifier = Modifier
+    resizingId: String? = null
 ) {
     // 唯一的开关：查看态在这里就结束，后面一行代码都不执行。
     // 这不是"画了但透明"——是**根本没进入组合**，因此不存在任何触摸副作用。
@@ -258,6 +272,10 @@ internal fun ClockEditOverlay(
                             shouldIgnoreAt = { local ->
                                 ClockEditLogic.handleAt(target, toArea(local))
                             },
+                            // 90JL9A：**轻点一下 = 选中 / 取消选中**这个模块。
+                            // 只有真的「点了没动」（位移 < TAP_SLOP_DP、没有捏合）才算，
+                            // 所以「拖动模块」永远不会顺手把它选中。
+                            onTap = { onSelect(target.id) },
                             // 按下就通知上层：记下"原来在哪"（拖动虚影用）。
                             // 双指捏合也会走到这里，但那种情况下不会产生 `pan`，
                             // 松手走的是 onScaleEnd 分支，虚影也就不会留在屏幕上。
@@ -363,11 +381,38 @@ internal fun ClockEditOverlay(
             )
         }
 
-        // ④-3 「样式」小按钮（90JL9A）：每个**可见**模块一个，点了打开变体面板。
+        // ④-2.5 选中态（90JL9A，2026-11-30 使用者拍板）：被选中的模块画一圈**加粗的 accent 外框**。
+        //
+        //      为什么必须有它：样式按钮只在选中的模块上出现，用户点一下之后若只多出一个
+        //      小按钮、被点的那个模块本身毫无变化，就分不清「我选中的是哪一个」。
+        //      外框画在内容矩形上（与编辑框同一套坐标），加粗 2dp、用 accent，一眼能分出来。
+        //      它只是画，不挂任何 pointerInput —— 点它等于点底下的模块热区（继续选 / 取消）。
+        val selectedTarget = targets.firstOrNull { it.id == selectedId && !it.hidden }
+        if (selectedTarget != null) {
+            val selRect = ClockEditLogic.contentRectOf(selectedTarget.module, areaWidthPx, areaHeightPx)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(selRect.left.roundToInt(), selRect.top.roundToInt()) }
+                    .size(
+                        width = with(density) { selRect.width.coerceAtLeast(1f).toDp() },
+                        height = with(density) { selRect.height.coerceAtLeast(1f).toDp() }
+                    )
+                    .border(
+                        width = SELECTED_BORDER_DP,
+                        color = t.accent,
+                        shape = RoundedCornerShape(0.dp)
+                    )
+            )
+        }
+
+        // ④-3 「样式」小按钮（90JL9A）：**只给当前选中的模块**画，点了打开变体面板。
         //
         //      为什么只给可见模块：隐藏的模块在编辑态只剩下一个显隐方块（框都不画），
         //      给它再挂一个「样式」按钮会让屏幕上飘着一堆来历不明的小方块。
         //      要换隐藏模块的样式，先把它打开即可（一次点击的事）。
+        //
+        //      2026-11-30 使用者拍板：不选中的模块**一个按钮都不画** —— 屏幕上 7 个模块
+        //      各挂一个小方块太碎，而「先点选中、再出现按钮」只多一步、画面干净得多。
         //
         //      位置由 ClockEditLogic.styleButtonRect 算（纯函数、单测覆盖）：
         //      优先模块右侧，撞到显隐方块或把手就换下一个候选位，最后一定被推回屏内。
@@ -375,6 +420,8 @@ internal fun ClockEditOverlay(
         //      已验收的命中通道，层级永远高于这个新入口（本卡硬性要求：不许动它们）。
         targets.forEach { target ->
             if (target.hidden) return@forEach
+            // 只有选中的那个模块才有「样式」按钮
+            if (target.id != selectedId) return@forEach
             val btn = ClockEditLogic.styleButtonRect(
                 module = target.module,
                 areaWidth = areaWidthPx,
@@ -474,7 +521,15 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTr
     shouldIgnoreAt: (local: Offset) -> Boolean = { false },
     onStart: () -> Unit = {},
     onGesture: (pan: Offset, zoom: Float) -> Unit,
-    onEnd: (zoomed: Boolean) -> Unit
+    onEnd: (zoomed: Boolean) -> Unit,
+    /**
+     * 90JL9A：**轻点**（点了没动、也没捏合）。
+     *
+     * 判定口径：整轮手势的累计位移 < [TAP_SLOP_PX] 且从未发生捏合。
+     * 用累计位移而不是「按下与抬起的直线距离」：手指画个小圈再回到原点时，
+     * 直线距离是 0，但那明显不是一次点击。累计位移对这种情况更保守。
+     */
+    onTap: () -> Unit = {}
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -486,19 +541,27 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTr
         // 哪怕用户只是按住不动，也不影响后续任何一帧的判断。
         onStart()
         var zoomed = false
+        // 90JL9A：累计位移，用来区分「轻点选中」与「拖动」
+        var travelled = 0f
         var pressed: Boolean
         do {
             val event = awaitPointerEvent()
             val zoom = event.calculateZoom()
             val pan = event.calculatePan()
             if (zoom != 1f) zoomed = true
+            // calculatePan 给的是「本次事件的位移」，它的模长就是这一帧走了多远
+            travelled += kotlin.math.hypot(pan.x, pan.y)
             if (zoom != 1f || pan != Offset.Zero) {
                 onGesture(pan, zoom)
                 event.changes.forEach { if (it.positionChanged()) it.consume() }
             }
             pressed = event.changes.any { it.pressed }
         } while (pressed)
+        // 先收尾、再判点击：收尾里会把 scale 钳一次，点击里可能要开面板，
+        // 两者互不依赖，这个顺序只是让「先落定、后响应」这条更直白。
         onEnd(zoomed)
+        // 没捏合、也没走出 slop → 算一次轻点
+        if (!zoomed && travelled < TAP_SLOP_PX.toPx()) onTap()
     }
 }
 
@@ -672,6 +735,23 @@ private const val GRID_GUIDE_ALPHA = 0.50f
  * 又不像实线框（模块框 100%）那样抢注意力，一眼能分出哪个是当前的、哪个是原位的。
  */
 private const val EDIT_GHOST_ALPHA = 0.45f
+
+/**
+ * 选中框的线宽：2dp（2026-11-30 新增）。
+ *
+ * 比普通编辑框（1dp `line` 色）粗一倍、并且用 `accent`，所以在满屏 1dp 细框里
+ * 一眼就能认出「现在选中的是这一个」。再粗就会盖住模块自己的内容。
+ */
+private val SELECTED_BORDER_DP = 2.dp
+
+/**
+ * 判定为「轻点」的最大累计位移：10dp。
+ *
+ * 与「样式」按钮的 12dp 分开写：模块热区的判定更严格一点，因为选中会改变画面
+ * （多出一圈框 + 一个按钮），误触的代价比「按钮没点开」大。10dp 在 560dpi 上是 35px，
+ * 手指按下去不动时自然抖动通常只有几 px，够用且不会把「想拖 1px」误判成点击。
+ */
+private val TAP_SLOP_PX = 10.dp
 
 /**
  * 「样式」小按钮的底色不透明度：85%。

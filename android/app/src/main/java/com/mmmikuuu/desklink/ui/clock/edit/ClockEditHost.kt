@@ -101,6 +101,13 @@ internal fun ClockEditHost(
     // 空 id 也不合法（协议里 id 一定非空），所以 String? 刚好够用，不需要再包一层。
     var styleTargetId by remember { mutableStateOf<String?>(null) }
 
+    // 90JL9A（2026-11-30 使用者拍板）：当前**选中**的模块 id（null = 没选中）。
+    //
+    // 「选中」只有两个作用：① 给模块画一圈加粗 accent 外框；② 在那个模块旁边显示
+    // 「样式」小按钮。所以它在结构上就是「进编辑态时什么都没选、点一下才出现入口」。
+    // 退出编辑态时它跟着 Composable 一起消失，不需要在别处复位。
+    var selectedId by remember { mutableStateOf<String?>(null) }
+
     // 「任何交互都重置计时」的唯一依据：上一次交互的开机毫秒（SystemClock.elapsedRealtime）。
     //
     // 为什么用时间戳而不是「计数器 + LaunchedEffect(key=计数器)」：拖动是**每帧**都在回调的，
@@ -157,6 +164,7 @@ internal fun ClockEditHost(
                 pendingSaved = null
                 presetOpen = false
                 styleTargetId = null
+                selectedId = null
                 break
             }
             // 最多睡 POLL_MS 就醒一次：这样中途发生的交互能立刻被看到，
@@ -293,11 +301,23 @@ internal fun ClockEditHost(
                     resizingId = null
                     session = session?.settleScale(id)
                 },
+                selectedId = selectedId,
+                onSelect = { id ->
+                    // 90JL9A：轻点模块 = 选中它；再点同一个 = 取消选中。
+                    // 取消选中时顺手把样式面板也关掉 —— 否则会留下一块「对着没人选的模块」的板子。
+                    // 注意：这条路径在样式面板开着时走不到（面板是全屏的，点在面板上不会漏到模块），
+                    // 所以这里的清理是**防御性**的，不是主流程。
+                    touch()
+                    val next = if (selectedId == id) null else id
+                    selectedId = next
+                    if (next == null) styleTargetId = null
+                },
                 onOpenStyle = { id ->
                     // 90JL9A：点「样式」小按钮 → 打开变体面板。
                     // 打开面板也算一次交互（30 秒倒计时重新数），否则用户对着面板挑样式时
                     // 会被自动退出打断 —— 那比「不小心多停留 30 秒」难解释得多。
                     touch()
+                    selectedId = id
                     styleTargetId = id
                 },
                 dragOrigins = dragOrigins,
@@ -318,6 +338,7 @@ internal fun ClockEditHost(
                         session = null
                         presetOpen = false
                         styleTargetId = null
+                        selectedId = null
                         onSaveLayout(saved)
                     }
                 },
@@ -329,6 +350,7 @@ internal fun ClockEditHost(
                     pendingSaved = null
                     presetOpen = false
                     styleTargetId = null
+                    selectedId = null
                 }
             )
 
