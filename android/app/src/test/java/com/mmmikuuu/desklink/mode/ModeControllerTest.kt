@@ -255,6 +255,9 @@ class ModeControllerTest {
         /** 假实现返回的成功值；用来验证「桌宠失败不许阻塞模式切换」。 */
         var petSucceeds: Boolean = true
 
+        /** 桌宠被同步时，时钟页已经被请求过几次（应 >= 1，证明顺序是「先时钟、后桌宠」）。 */
+        var petClockCallsWhenSynced: Int = -1
+
         /**
          * 状态机自己的作用域。
          *
@@ -286,6 +289,8 @@ class ModeControllerTest {
                 petActions = object : PetModeActions {
                     override suspend fun sync(petPackage: String, deskMode: Boolean): Boolean {
                         petCalls += (if (deskMode) "on:" else "off:") + petPackage
+                        // 记录此刻时钟页的状态：桌宠必须排在 showClock 之后
+                        petClockCallsWhenSynced = actions.clockCalls.size
                         return petSucceeds
                     }
                 }
@@ -1260,6 +1265,11 @@ class ModeControllerTest {
         advanceUntilIdle()
 
         assertEquals(listOf("on:$PET"), h.petCalls)
+        assertEquals(
+            "桌宠必须在时钟页之后才同步（先时钟、后桌宠）",
+            1,
+            h.petClockCallsWhenSynced
+        )
     }
 
     /** 桌面模式 → 桌宠隐藏（off:包名）。 */

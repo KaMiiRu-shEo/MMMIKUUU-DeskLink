@@ -1,6 +1,7 @@
 package com.mmmikuuu.desklink.service
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import com.mmmikuuu.desklink.R
@@ -9,6 +10,7 @@ import com.mmmikuuu.desklink.mode.ModeDeviceActions
 import com.mmmikuuu.desklink.mode.PanelOutcome
 import com.mmmikuuu.desklink.ui.ClockActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -68,18 +70,47 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
     }
 
     /**
-     * 显示内部时钟页（任务 90JL）。
+     * 显示内部时钟页（任务 90JL；任务 90JO 第三轮补「等它真的出现」）。
      *
      * `startActivity` 必须在主线程发起，所以这里切到 `Dispatchers.Main`；
      * 方法本身是 suspend，调用方（状态机的 IO 消费者）照常等它返回。
      *
+     * **为什么要等**：桌宠跟随桌搭模式之后，`enterDesk` 是「先时钟页、后桌宠」。
+     * 如果只发完 `startActivity` 就返回，桌宠会在时钟页还没创建时抢着启动，
+     * 屏幕上先出现桌宠、后出现表盘 —— 顺序反了。
+     * 所以这里轮询 [ClockActivity.isShowing]（onCreate 末尾登记），再留一小段
+     * [CLOCK_SETTLE_MS] 给首帧上屏，之后才允许状态机启动桌宠。
+     *
      * 真机上「后台启动 Activity」有时会被系统静默拦掉（F-04 同一条限制）：
-     * 那种情况不抛异常，这里也只能如实把请求发出去并留一行日志 ——
-     * 是否真的上来，由转场遮罩那边的「目标窗口首帧」判定去确认，不在这一层假装成功。
+     * 那种情况不抛异常，这里等超时后**仍返回 true**（请求已经发出，不能当成硬失败），
+     * 只写一行日志；否则整次桌搭会被误判成「时钟页启动失败」。
+     *
+     * @return true = 启动请求已发出（并尽量等到可见）；false = 真正的硬失败（抛异常）
      */
     override suspend fun showClock(): Boolean = withContext(Dispatchers.Main) {
         try {
             ClockActivity.start(appContext)
+            val startedAt = SystemClock.uptimeMillis()
+            while (!ClockActivity.isShowing() &&
+                SystemClock.uptimeMillis() - startedAt < CLOCK_VISIBLE_TIMEOUT_MS
+            ) {
+                delay(CLOCK_VISIBLE_POLL_MS)
+            }
+            if (!ClockActivity.isShowing()) {
+                Log.w(
+                    TAG,
+                    "时钟页在 ${CLOCK_VISIBLE_TIMEOUT_MS}ms 内没有出现（可能被系统拦了后台启动）；" +
+                        "桌宠仍会随后尝试启动，但顺序保证不了"
+                )
+                return@withContext true
+            }
+            // onCreate 末尾只是登记了 showing，首帧还没画出来；留一点时间让窗口真正上屏
+            delay(CLOCK_SETTLE_MS)
+            Log.i(
+                TAG,
+                "时钟页已显示（等待 ${SystemClock.uptimeMillis() - startedAt}ms），" +
+                    "现在才允许启动桌宠"
+            )
             true
         } catch (e: Exception) {
             Log.e(TAG, "显示内部时钟页失败：${e.message}", e)
@@ -101,5 +132,14 @@ class AndroidModeActions(context: Context) : ModeDeviceActions {
     /** 日志 tag：本类的几条界面动作共用。 */
     private companion object {
         const val TAG: String = "AndroidModeActions"
+
+        /** 等时钟页创建出来的上限（毫秒）。超时也继续，只写日志。 */
+        const val CLOCK_VISIBLE_TIMEOUT_MS: Long = 1_500L
+
+        /** 轮询 `ClockActivity.isShowing()` 的间隔（毫秒）。 */
+        const val CLOCK_VISIBLE_POLL_MS: Long = 30L
+
+        /** 时钟页创建出来之后，再等首帧上屏的时间（毫秒）。 */
+        const val CLOCK_SETTLE_MS: Long = 250L
     }
 }

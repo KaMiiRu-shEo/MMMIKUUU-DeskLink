@@ -1108,7 +1108,7 @@ class ModeController(
     /**
      * 表第 13 行 —— `EnterDesk`
      *
-     * - 动作：切 DESK → 打开内部时钟页；
+     * - 动作：切 DESK → 打开内部时钟页（等它显示）→ 最后显示桌宠；
      * - 结果：[UiMode.DESK]。
      *
      * **2026-11-29（任务 90JO）彻底退出「启动第三方应用」业务**：
@@ -1140,9 +1140,10 @@ class ModeController(
 
         setUiMode(UiMode.DESK, reason)
 
+        // 任务 90JO 第三轮：启动顺序固定为「先模式 → 再时钟页（等它真的显示）→ 最后桌宠」。
+        // showClock 的实现会等 ClockActivity 创建并留一帧余量才返回（AndroidModeActions），
+        // 所以这里只要保证 syncPet 放在它后面，桌宠就不会抢在表盘前面出现。
         val clockOk = actions.showClock()
-        // 任务 90JO 第二轮：桌宠跟随桌搭模式 —— 进桌搭自动显示（未运行先启动，已运行只切权限）
-        syncPet(deskMode = true)
         if (!clockOk) {
             Log.e(TAG, "enterDesk：内部时钟页没有起来（本次没有任何第三方应用可兜底）")
             DebugBus.emit { DebugEvent.Error(TAG, "enterDesk：内部时钟页启动失败") }
@@ -1155,6 +1156,11 @@ class ModeController(
             "已进入桌搭模式，但内部时钟页启动失败（原因见日志页）"
         }
         _state.update { it.copy(steps = emptyList(), message = message) }
+
+        // 任务 90JO 第二轮：桌宠跟随桌搭模式 —— 进桌搭自动显示（未运行先启动，已运行只切权限）。
+        // 第三轮把这一步**挪到最后**：此刻模式已是 DESK、状态已更新、时钟页也已显示，
+        // 桌宠无论启动快慢都只会出现在表盘之后。
+        syncPet(deskMode = true)
     }
 
     /**
