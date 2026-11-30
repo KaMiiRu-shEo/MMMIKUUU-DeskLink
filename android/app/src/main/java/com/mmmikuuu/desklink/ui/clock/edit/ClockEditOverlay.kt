@@ -134,6 +134,14 @@ internal fun ClockEditOverlay(
      * 而本层画在提示条之下。交给上层统一管「谁在最上面」，层级与返回键就只有一个地方要改。
      */
     onOpenStyle: (id: String) -> Unit = {},
+    /**
+     * 90JL10：点了选中模块左上角的**删除小叉**。上层据此从草稿里删掉这个模块
+     * （删最后一个会被拒绝，提示由上层给 —— 本层只负责"点了"，不做产品判断）。
+     *
+     * 为什么放在 [onOpenStyle] 之后、同样带默认值：与新增参数同一套路，
+     * 所有调用点都用命名参数，所以插在中间对调用方零影响。
+     */
+    onDelete: (id: String) -> Unit = {},
     dragOrigins: Map<String, Rect> = emptyMap(),
     /** 正在拖把手缩放的模块 id（null = 没在缩放）。只用于画十字准星。 */
     resizingId: String? = null
@@ -483,6 +491,97 @@ internal fun ClockEditOverlay(
             }
         }
 
+        // ④-4 「删除」小叉（90JL10）：**只给当前选中的模块**画，点了把这个模块从草稿里删掉。
+        //
+        //      为什么也挂在"选中"上（与「样式」按钮同一入口）：屏幕上同时出现 7 个 ✕
+        //      会把表盘铺满小红叉，而"删东西"本来就是个低频、需要确认对象的操作 ——
+        //      「先点选中、再点 ✕」多一步，但绝不会误删（选中态还有一圈 2dp accent 外框帮你确认）。
+        //
+        //      位置由 ClockModulePool.deleteButtonRect 算（纯函数、单测覆盖）：
+        //      优先**左上角**（显隐方块在右上、把手在右下、样式按钮默认在右侧，左上角天生空着），
+        //      撞到已占用矩形就依次换候选位，最后一定被推回可用区域内。
+        //      候选里把显隐方块、把手、【样式按钮】三块都当成障碍物传进去 —— 它们是
+        //      已验收的命中通道，层级永远高于这个新入口。
+        //
+        //      提示（"最后一个不能删"）由上层给：本层只负责"点了"，不做产品判断，
+        //      这样规则只有一处真相（ClockModulePool.removeModule）。
+        targets.forEach { target ->
+            if (target.hidden) return@forEach
+            if (target.id != selectedId) return@forEach
+
+            // 样式按钮此刻在哪：删除叉必须避开它（两块按钮同时挂在一个模块上）
+            val styleRect = ClockEditLogic.styleButtonRect(
+                module = target.module,
+                areaWidth = areaWidthPx,
+                areaHeight = areaHeightPx,
+                widthPx = styleBtnW,
+                heightPx = styleBtnH,
+                gapPx = styleGapPx,
+                toggleRect = toggles.firstOrNull { it.id == target.id }?.rect,
+                handleRect = target.handleRect
+            )
+            val delSize = with(density) { ClockModulePool.DELETE_BUTTON_DP.dp.toPx() }
+            val delGap = with(density) { ClockModulePool.DELETE_BUTTON_GAP_DP.dp.toPx() }
+            val del = ClockModulePool.deleteButtonRect(
+                module = target.module,
+                areaWidth = areaWidthPx,
+                areaHeight = areaHeightPx,
+                sizePx = delSize,
+                gapPx = delGap,
+                avoid = listOfNotNull(styleRect, toggles.firstOrNull { it.id == target.id }?.rect, target.handleRect)
+            )
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(del.left.roundToInt(), del.top.roundToInt()) }
+                    .size(
+                        width = with(density) { del.width.toDp() },
+                        height = with(density) { del.height.toDp() }
+                    )
+                    // ⚠ 与拖动热区、把手、"样式"按钮同理：key 里不许出现每帧都会变的值（del）。
+                    .pointerInput(target.id) {
+                        // 与「样式」按钮同一套点击判定：按下就吃掉（不漏到底下的拖动热区），
+                        // 抬手时累计位移小于 12dp 才算点击 —— 想把模块拖走时手指从 ✕ 上划过，
+                        // 不会顺手把模块删掉（这是本卡最不能出错的一条）。
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            var moved = 0f
+                            var pressed = true
+                            var tapped = false
+                            while (pressed) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull()
+                                if (change != null) {
+                                    moved += change.positionChange().getDistance()
+                                    if (!change.pressed) tapped = moved < styleTapSlopPx
+                                    change.consume()
+                                }
+                                pressed = event.changes.any { it.pressed }
+                            }
+                            if (tapped) onDelete(target.id)
+                        }
+                    }
+                    .background(
+                        color = t.page.copy(alpha = STYLE_BUTTON_BG_ALPHA),
+                        shape = RoundedCornerShape(Tokens.Radius.sm)
+                    )
+                    .border(
+                        width = EDIT_BORDER_DP,
+                        // 删除是"破坏性"操作：描边与 ✕ 都用 accent，与「样式」按钮的 lineStrong 分开
+                        color = t.accent,
+                        shape = RoundedCornerShape(Tokens.Radius.sm)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.clock_edit_delete),
+                    color = t.accent,
+                    fontSize = Tokens.Font.caption,
+                    maxLines = 1
+                )
+            }
+        }
+
         // ⑤ 显隐小方块：**每个模块都有**（含隐藏的），画在框与热区之上，最后绘制所以在最上层。
         //    可见 = 实心（accent 填充）；隐藏 = 空心（只有描边）。
         toggles.forEach { toggle ->
@@ -808,12 +907,14 @@ private val EDIT_MIN_TOUCH_DP = 48.dp
  * 3. 只在不落在按钮上的位置起拖（按钮自己优先响应点击，不会被拖走）；
  * 4. 位置在一次编辑会话内保留，退出编辑后回到默认位置（不写盘、不新增设置项）。
  *
+ * @param onAdd 90JL10：点「＋ 添加」：打开模块池面板（列出 7 种模块，点一行加一个）
  * @param onPreset 点「预设」：打开预设面板（套用 / 另存为 / 删除）
  * @param onSave 点「保存」：写盘退出编辑
  * @param onCancel 点「取消」：丢弃草稿退出编辑
  */
 @Composable
 internal fun ClockEditHintBar(
+    onAdd: () -> Unit,
     onPreset: () -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
@@ -887,6 +988,16 @@ internal fun ClockEditHintBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
+            // 90JL10：第一个按钮是「＋ 添加」—— 摆在最左是因为它是进入编辑后
+            // 最常用的入口（拖 / 缩 / 换样式都是对"已有模块"的操作，加减模块才是新能力）。
+            // 用 accent 色，与右侧的「保存」同色，一眼能看出这两个是"改数据"的动作。
+            TextButton(onClick = onAdd, contentPadding = HINT_BUTTON_PADDING) {
+                Text(
+                    text = stringResource(R.string.clock_edit_add),
+                    color = t.accent,
+                    fontSize = Tokens.Font.body
+                )
+            }
             TextButton(onClick = onPreset, contentPadding = HINT_BUTTON_PADDING) {
                 Text(
                     text = stringResource(R.string.clock_edit_preset),

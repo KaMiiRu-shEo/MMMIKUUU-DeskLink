@@ -627,4 +627,23 @@
     <string name="clock_edit_variant_applied">已换成「%1$s」</string>
     <string name="clock_edit_preset_applied">已套用 %1$s，可继续手动调整</string>
     <string name="clock_edit_template_saved">已另存为「%1$s」</string>
+
+    <!-- ============ 任务 90JL10：编辑页自由增减模块 ============ -->
+    <!-- 提示条上的「+ 添加」按钮（在保存之前，用得最多的一条入口） -->
+    <string name="clock_edit_add">＋ 添加</string>
+    <!-- 模块池面板标题 -->
+    <string name="clock_edit_pool_title">添加模块</string>
+    <string name="clock_edit_pool_close">关闭</string>
+    <!-- 面板抬头说明：说清「加进来之后还能拖能改」和「同类可以加多个」 -->
+    <string name="clock_edit_pool_note">同一类可以加多个（例如两个日期各用不同样式）；加进来的模块会出现在画面正中，可以接着拖动、缩放、换样式。</string>
+    <!-- 每行右侧的数量：%1$d = 已有几个 -->
+    <string name="clock_edit_pool_count">已有 %1$d 个</string>
+    <!-- 添加成功提示：%1$s = 模块类型中文名（时间 / 日期 …） -->
+    <string name="clock_edit_pool_added">已添加「%1$s」，可继续拖动调整</string>
+    <!-- 删除小叉上画的字：只有一个 ✕ 号（20dp 见方，写两个汉字会挤出去） -->
+    <string name="clock_edit_delete">✕</string>
+    <!-- 删除成功的提示：%1$s = 被删掉的模块类型中文名 -->
+    <string name="clock_edit_deleted">已删除「%1$s」</string>
+    <!-- 删除最后一个模块时的拒绝提示（硬性要求：至少保留 1 个） -->
+    <string name="clock_edit_delete_last_blocked">表盘至少要保留 1 个模块，最后一个不能删</string>
 </resources>

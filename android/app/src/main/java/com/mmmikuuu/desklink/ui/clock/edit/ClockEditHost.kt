@@ -23,6 +23,8 @@ import com.mmmikuuu.desklink.data.ClockModule
 import com.mmmikuuu.desklink.data.ClockPreset
 import com.mmmikuuu.desklink.data.ClockTemplates
 import com.mmmikuuu.desklink.data.ClockVariantNames
+import com.mmmikuuu.desklink.ui.clock.edit.ClockModulePool.addingModule
+import com.mmmikuuu.desklink.ui.clock.edit.ClockModulePool.removingModule
 import com.mmmikuuu.desklink.ui.clock.ClockLogic
 import com.mmmikuuu.desklink.ui.clock.ClockTick
 import com.mmmikuuu.desklink.ui.clock.DriftOffset
@@ -108,6 +110,12 @@ internal fun ClockEditHost(
     // 退出编辑态时它跟着 Composable 一起消失，不需要在别处复位。
     var selectedId by remember { mutableStateOf<String?>(null) }
 
+    // 90JL10：模块池面板是否打开（只在编辑态有意义）。
+    //
+    // 与 [presetOpen] 平级：它是"往草稿里加一个模块"的入口，
+    // 面板本身不持有任何编辑数据（点一行就调 ClockModulePool.addingModule 改草稿）。
+    var poolOpen by remember { mutableStateOf(false) }
+
     // 「任何交互都重置计时」的唯一依据：上一次交互的开机毫秒（SystemClock.elapsedRealtime）。
     //
     // 为什么用时间戳而不是「计数器 + LaunchedEffect(key=计数器)」：拖动是**每帧**都在回调的，
@@ -163,6 +171,7 @@ internal fun ClockEditHost(
                 session = null
                 pendingSaved = null
                 presetOpen = false
+                poolOpen = false
                 styleTargetId = null
                 selectedId = null
                 break
@@ -184,6 +193,10 @@ internal fun ClockEditHost(
     BackHandler(enabled = editing) {
         if (styleTargetId != null) {
             styleTargetId = null
+            touch()
+        } else if (poolOpen) {
+            // 90JL10：模块池面板盖在预设面板之上（它从提示条直接打开），所以先关它
+            poolOpen = false
             touch()
         } else if (presetOpen) {
             presetOpen = false
@@ -312,6 +325,44 @@ internal fun ClockEditHost(
                     selectedId = next
                     if (next == null) styleTargetId = null
                 },
+                onDelete = { id ->
+                    // 90JL10：点了选中模块左上角的删除小叉。
+                    //
+                    // 三条语义（与拖动 / 缩放 / 换变体完全一致）：
+                    // 1. **只改草稿**，快照不动 → 删错了点「取消」仍然整份还原；
+                    // 2. 走 ClockModulePool.removeModule 这**唯一**的删除入口，
+                    //    "至少留 1 个"的产品规则只在那里判断（本层不复述规则）；
+                    // 3. 被拒 / id 不存在时返回的会话就是**原来那个**（不会出现半删状态），
+                    //    这时只弹一句中文提示，其余什么都不做。
+                    touch()
+                    val before = session
+                    val removal = before?.removingModule(id) ?: return@ClockEditOverlay
+                    session = removal.session
+                    when (val result = removal.result) {
+                        is ModuleRemoveResult.Removed -> {
+                            // 删掉的那个可能正被样式面板 / 选中态指着 —— 清理掉，
+                            // 否则会留下一块"对着已经不在的模块"的板子和一圈外框。
+                            if (styleTargetId == id) styleTargetId = null
+                            if (selectedId == id) selectedId = null
+                            Toast.makeText(
+                                context,
+                                context.getString(
+                                    R.string.clock_edit_deleted,
+                                    ClockVariantNames.kindName(result.removed.kind)
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        // 硬性要求 3：至少保留 1 个 —— 拒绝并给中文原因，数据一个字没动
+                        is ModuleRemoveResult.Rejected -> Toast.makeText(
+                            context,
+                            context.getString(R.string.clock_edit_delete_last_blocked),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        // 幂等：模块已经不在草稿里了，什么都不用做（也不提示，避免误解）
+                        is ModuleRemoveResult.NotFound -> Unit
+                    }
+                },
                 onOpenStyle = { id ->
                     // 90JL9A：点「样式」小按钮 → 打开变体面板。
                     // 打开面板也算一次交互（30 秒倒计时重新数），否则用户对着面板挑样式时
@@ -326,8 +377,17 @@ internal fun ClockEditHost(
 
             // 提示条最后画，保证它在最上面、不被模块边框压住
             ClockEditHintBar(
+                onAdd = {
+                    // 90JL10：打开 / 收起模块池面板。
+                    // 与预设面板互斥：两块板子都盖在编辑层上，叠在一起会互相挡（而且返回键要按两次），
+                    // 所以开其中一个就先关另一个。
+                    touch()
+                    presetOpen = false
+                    poolOpen = !poolOpen
+                },
                 onPreset = {
                     touch()
+                    poolOpen = false
                     presetOpen = !presetOpen
                 },
                 onSave = {
@@ -337,6 +397,7 @@ internal fun ClockEditHost(
                         pendingSaved = saved
                         session = null
                         presetOpen = false
+                        poolOpen = false
                         styleTargetId = null
                         selectedId = null
                         onSaveLayout(saved)
@@ -349,6 +410,7 @@ internal fun ClockEditHost(
                     session = null
                     pendingSaved = null
                     presetOpen = false
+                    poolOpen = false
                     styleTargetId = null
                     selectedId = null
                 }
@@ -391,6 +453,35 @@ internal fun ClockEditHost(
                     onClose = {
                         touch()
                         presetOpen = false
+                    }
+                )
+            }
+
+            // 90JL10：模块池面板（「+ 添加」→ 这里）。
+            //
+            // 位置：与预设面板同级、画在它之后（后画的在上）。两者互斥（开关时互相清），
+            // 所以实际上永远不会同时出现 —— 这一句只是让"后画的在上"这条规则保持一致。
+            //
+            // 加的是**草稿**（不写盘、不动快照）：加错了点「取消」仍然整份还原。
+            // 加完**不关面板**：方便连着加好几个（与预设 / 样式面板同一手感）。
+            if (poolOpen) {
+                ClockModulePoolPanel(
+                    layout = draft,
+                    onPick = { kind ->
+                        touch()
+                        session = session?.addingModule(kind)
+                        Toast.makeText(
+                            context,
+                            context.getString(
+                                R.string.clock_edit_pool_added,
+                                ClockVariantNames.kindName(kind)
+                            ),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onClose = {
+                        touch()
+                        poolOpen = false
                     }
                 )
             }
