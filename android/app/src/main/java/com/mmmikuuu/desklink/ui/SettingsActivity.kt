@@ -8,12 +8,14 @@ import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -100,6 +102,8 @@ import com.mmmikuuu.desklink.service.KeepAlive
 import com.mmmikuuu.desklink.ui.qr.ConnectPayload
 import com.mmmikuuu.desklink.ui.qr.QrImageDecoder
 import com.mmmikuuu.desklink.ui.qr.QrScanDialog
+import com.mmmikuuu.desklink.ui.settings.SettingsPage
+import com.mmmikuuu.desklink.ui.settings.SettingsSummary
 import com.mmmikuuu.desklink.ui.icons.BackIcon
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
@@ -199,6 +203,16 @@ class SettingsActivity : ComponentActivity() {
         val saveState by store.saveState.collectAsState()
         val stored by store.settings.collectAsState()
 
+        // 任务 90JI：当前在哪一页。null = 一级页（5 个入口），否则是某个二级页。
+        // 存的是枚举名（字符串）而不是枚举本身：rememberSaveable 能直接存 String，
+        // 转屏 / 被系统回收后再回来仍停在原来那一页，不会退回一级页。
+        var pageName by rememberSaveable { mutableStateOf<String?>(null) }
+        val page = SettingsPage.fromName(pageName)
+
+        // 系统返回键：在二级页里先回到一级页，只有在一级页才真的退出设置。
+        // 这样「返回箭头」与「系统返回」是同一套行为（任务 90JI 验收目标 ③）。
+        BackHandler(enabled = page != null) { pageName = null }
+
         // 表单里的主题值优先：它一改就立刻重排，不必等 500ms 防抖落盘
         val themedSettings = form?.settings ?: stored
         val themeMode = themeModeOf(themedSettings.appearance.themeMode)
@@ -212,8 +226,14 @@ class SettingsActivity : ComponentActivity() {
                 // 顶部由 ListTopBar 自己让（它的面色要一直铺到状态栏下面，才不会有断层）
                 Column(modifier = Modifier.fillMaxSize().pageBottomInset()) {
                     ListTopBar(
-                        title = stringResource(R.string.settings_title),
-                        onBack = { finish() }
+                        // 二级页的标题就是页名；一级页仍是「设置」
+                        title = if (page == null) {
+                            stringResource(R.string.settings_title)
+                        } else {
+                            stringResource(page.titleRes)
+                        },
+                        // 两个位置共用一条返回逻辑：能退页就退页，否则退出设置
+                        onBack = { if (page == null) finish() else pageName = null }
                     )
                     val current = form
                     if (current == null) {
@@ -232,7 +252,9 @@ class SettingsActivity : ComponentActivity() {
                         SettingsContent(
                             form = current,
                             saveState = saveState,
-                            keepAliveTick = keepAliveTick.intValue
+                            keepAliveTick = keepAliveTick.intValue,
+                            page = page,
+                            onOpenPage = { target -> pageName = target.name }
                         )
                     }
                 }
@@ -241,13 +263,24 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /**
-     * 全部设置分组 + 底部版本号。
+     * 设置页的全部内容：一级页（5 个入口）与五个二级页共用这一层。
      *
-     * 滚动容器只有这一层：设置项不多（20 行），用 verticalScroll 比 LazyColumn 简单，
-     * 也避免输入框在复用行里被回收、焦点乱跳。
+     * 为什么把两种页面放在同一个可组合里：
+     * 1. 所有的 launcher（应用选择器、相册、背景图、扫码）与 Debug 解锁状态只声明一次，
+     *    进二级页再返回不会重建 —— 行为与改造前完全一致（任务 90JI 硬性要求 1）；
+     * 2. 每个页面各自记住自己的滚动位置，一级页的滚动位置在进二级页时不会丢（验收目标 ③）。
+     *
+     * 滚动容器只有这一层：用 verticalScroll 而不是 LazyColumn，
+     * 避免输入框在复用行里被回收、焦点乱跳。
      */
     @Composable
-    private fun SettingsContent(form: SettingsForm, saveState: SaveState, keepAliveTick: Int) {
+    private fun SettingsContent(
+        form: SettingsForm,
+        saveState: SaveState,
+        keepAliveTick: Int,
+        page: SettingsPage?,
+        onOpenPage: (SettingsPage) -> Unit
+    ) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         val t = LocalTokens.current
@@ -289,6 +322,15 @@ class SettingsActivity : ComponentActivity() {
         var unlocked by remember { mutableStateOf(DevOptions.unlocked) }
         var tapHint by remember { mutableStateOf<String?>(null) }
         val tapCounter = remember { VersionTapCounter() }
+
+        // 任务 90JI：Debug 卡默认收起（用户拍板）；转屏后保持用户选过的展开 / 收起状态
+        var debugExpanded by rememberSaveable { mutableStateOf(false) }
+
+        // 任务 90JI：每一页各记一个滚动位置。
+        // 一级页的 ScrollState 存在这张表里，进二级页时它不参与布局但对象还在，
+        // 所以返回一级页时正好停在离开时的位置（验收目标 ③）。
+        val pageScrolls = remember { mutableMapOf<String, ScrollState>() }
+        val scroll = pageScrolls.getOrPut(page?.name ?: SCROLL_KEY_INDEX) { ScrollState(0) }
 
         // 从应用选择器返回：等保存收尾后把表单刷新成最新配置
         val pickerLauncher = rememberLauncherForActivityResult(
@@ -441,122 +483,159 @@ class SettingsActivity : ComponentActivity() {
 
         // 大屏/横屏上限宽 760dp 并居中：否则一行说明会被拉到 3000px，读起来很累，
         // 小屏（360dp）不受影响，仍然铺满可用宽度。
+        // 任务 90JI：滚动状态按页分开保存（见上面的 pageScrolls），返回时各页各停原位。
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(
                         horizontal = Tokens.Space.xl,
                         vertical = Tokens.Space.lg
                     ),
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.lg)
             ) {
-                // 任务 33：扫码导入成功后的顶部一次性提示（只出现 host:port，绝不带 token）
-                importNotice?.let { notice ->
-                    ListInlineBanner(
-                        text = notice.text,
-                        color = t.success,
-                        background = t.successSoft
+                // ---------------- 一级页：5 个入口卡 ----------------
+                // 只有一级页显示入口卡；每张卡下面一行摘要取当前关键值（任务 90JI 第 3 条）
+                if (page == null) {
+                    SettingsEntryCards(
+                        form = form,
+                        unlocked = unlocked,
+                        onOpenPage = onOpenPage
                     )
+                }
+                // 任务 33：扫码导入成功后的顶部一次性提示（只出现 host:port，绝不带 token）
+                // 任务 90JI：这条提示属于「连接」页（导入动作发生在那页）
+                if (page == SettingsPage.CONNECTION) {
+                    importNotice?.let { notice ->
+                        ListInlineBanner(
+                            text = notice.text,
+                            color = t.success,
+                            background = t.successSoft
+                        )
+                    }
                 }
                 // 任务 90JF：入口方式 = 边缘滑动时，提示「需要三键导航」并允许手动切换。
                 // 「入口方式」二选一由 90JG 提供；在那之前（传 null）唯一入口就是边缘滑动，
                 // 所以本组先显示。90JG 落地后把真实选择传给 shouldShowSection 即可，
                 // 选「悬浮球」时本组会自动消失，判断逻辑不用改。
-                if (NavModeController.shouldShowSection(edgeSwipeEntry = null)) {
+                // 任务 90JI：这一组是「常用」页第一张卡。
+                if (page == SettingsPage.COMMON &&
+                    NavModeController.shouldShowSection(edgeSwipeEntry = null)
+                ) {
                     NavModeSection()
                 }
-                ConnectionSection(
-                    form = form,
-                    cameraDenied = cameraDenied,
-                    galleryBusy = galleryBusy,
-                    galleryError = galleryError,
-                    onPickGallery = {
-                        if (!galleryBusy) {
-                            galleryError = null
-                            galleryLauncher.launch("image/*")
+                if (page == SettingsPage.CONNECTION) {
+                    ConnectionSection(
+                        form = form,
+                        cameraDenied = cameraDenied,
+                        galleryBusy = galleryBusy,
+                        galleryError = galleryError,
+                        onPickGallery = {
+                            if (!galleryBusy) {
+                                galleryError = null
+                                galleryLauncher.launch("image/*")
+                            }
+                        },
+                        onScanRequest = {
+                            // 已授权直接进扫码；没授权先申请，拒绝后仍保留本页所有手动输入
+                            if (context.checkSelfPermission(Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                cameraDenied = false
+                                scanning = true
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
                         }
-                    },
-                    onScanRequest = {
-                        // 已授权直接进扫码；没授权先申请，拒绝后仍保留本页所有手动输入
-                        if (context.checkSelfPermission(Manifest.permission.CAMERA) ==
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            cameraDenied = false
-                            scanning = true
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    )
+                }
+                // ---------------- 桌搭页：联动四个开关 + WOL 参数 ----------------
+                if (page == SettingsPage.DESK) {
+                    LinkSection(form)
+                    WakeSection(form)
+                }
+                // ---------------- 常用页：桌宠 + 过渡动画 ----------------
+                // 任务 90JO：前台 / 后台应用整组隐藏，同一位置改放桌宠（选应用 + 状态提示）。
+                // 任务 90JI：桌宠与过渡动画从原「桌搭」组拆出来，成为「常用」页的两张卡。
+                if (page == SettingsPage.COMMON) {
+                    PetSection(
+                        form = form,
+                        onPickPet = {
+                            pickerLauncher.launch(
+                                AppPickerActivity.intent(context, AppPickerActivity.MODE_PET)
+                            )
                         }
-                    }
-                )
-                WakeSection(form)
-                // 任务 90JO：前台 / 后台应用整组隐藏，同一位置改放桌宠（选应用 + 显示开关）
-                DeskSection(
-                    form = form,
-                    onPickPet = {
-                        pickerLauncher.launch(
-                            AppPickerActivity.intent(context, AppPickerActivity.MODE_PET)
+                    )
+                    TransitionSection(form)
+                }
+                // ---------------- 高级页：日志 → 诊断 → Debug（折叠）----------------
+                if (page == SettingsPage.ADVANCED) {
+                    LogSection(
+                        form = form,
+                        onOpenLog = {
+                            // 这个 lambda 的接收者是 ColumnScope，不是 Activity，所以要写明 this@SettingsActivity
+                            startActivity(Intent(this@SettingsActivity, LogActivity::class.java))
+                        }
+                    )
+                    // 任务 15：保活四道门。这里是「高级」页的诊断部分。
+                    KeepAliveSection(tick = keepAliveTick)
+                    // 任务 90JI：Debug 收进「高级」页并默认折叠；解锁门仍是「版本号 7 连点」，
+                    // 连点入口在一级页底部，所以折叠不影响解锁（硬性要求 4）。
+                    if (unlocked) {
+                        DebugSection(
+                            form = form,
+                            expanded = debugExpanded,
+                            onToggle = { debugExpanded = !debugExpanded }
                         )
                     }
-                )
-                LinkSection(form)
-                // 任务 15：保活四道门。放在「联动」之后、「悬浮窗几何」之前 ——
-                // 用户排查"亮屏不弹面板"时，第一眼就在这附近看到该开哪几道门。
-                KeepAliveSection(tick = keepAliveTick)
-                OverlaySection(form)
-                LogSection(
-                    form = form,
-                    onOpenLog = {
-                        // 这个 lambda 的接收者是 ColumnScope，不是 Activity，所以要写明 this@SettingsActivity
-                        startActivity(Intent(this@SettingsActivity, LogActivity::class.java))
+                    // 任务 90JD2：实验入口。只有 debug 包才会显示（release 空壳的 isAvailable() 恒为 false），
+                    // 并且和 Debug 分组共用「连点版本号 7 次」这道门，普通使用者的设置页看不到它。
+                    if (unlocked && OrientationAnchorProbe.isAvailable()) {
+                        OrientationProbeSection()
                     }
-                )
-                ReservedSection()
-                if (unlocked) {
-                    DebugSection(form)
                 }
-                // 任务 90JD2：实验入口。只有 debug 包才会显示（release 空壳的 isAvailable() 恒为 false），
-                // 并且和 Debug 分组共用「连点版本号 7 次」这道门，普通使用者的设置页看不到它。
-                if (unlocked && OrientationAnchorProbe.isAvailable()) {
-                    OrientationProbeSection()
+                // ---------------- 外观页：主题 / 动效 / 背景图 / 蒙层 / 网格 ----------------
+                if (page == SettingsPage.APPEARANCE) {
+                    AppearanceSection(form = form, onPickImage = { slot -> pickImage(slot) })
                 }
-                // 用户拍板（2026-11-15）：外观放在所有设置分组之后、保存状态/版本号之前
-                AppearanceSection(form = form, onPickImage = { slot -> pickImage(slot) })
-                SaveStateRow(saveState = saveState)
-                VersionFooter(
-                    tapHint = tapHint,
-                    unlocked = unlocked,
-                    onTap = {
-                        val tapped = tapCounter.onTap(SystemClock.elapsedRealtime())
-                        // 排查用：连点计数在 logcat 里可见（adb logcat -s SettingsActivity）
-                        Log.i(TAG, "版本号点击：" + tapped)
-                        when (val result = tapped) {
-                            is TapResult.Reached -> {
-                                // 只有第一次解锁才弹提示：之后再点 7 下不打扰
-                                val firstTime = DevOptions.unlock()
-                                unlocked = true
-                                tapHint = null
-                                if (firstTime) {
-                                    Toast.makeText(
-                                        context,
-                                        R.string.settings_unlock_success,
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                // ---------------- 一级页底部：保存状态 + 版本号 ----------------
+                if (page == null) {
+                    SaveStateRow(saveState = saveState)
+                    VersionFooter(
+                        tapHint = tapHint,
+                        unlocked = unlocked,
+                        onTap = {
+                            val tapped = tapCounter.onTap(SystemClock.elapsedRealtime())
+                            // 排查用：连点计数在 logcat 里可见（adb logcat -s SettingsActivity）
+                            Log.i(TAG, "版本号点击：" + tapped)
+                            when (val result = tapped) {
+                                is TapResult.Reached -> {
+                                    // 只有第一次解锁才弹提示：之后再点 7 下不打扰
+                                    val firstTime = DevOptions.unlock()
+                                    unlocked = true
+                                    tapHint = null
+                                    if (firstTime) {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.settings_unlock_success,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 }
-                            }
 
-                            is TapResult.Counting -> {
-                                tapHint = if (result.remaining <= DevOptions.HINT_FROM_REMAINING) {
-                                    context.getString(R.string.settings_unlock_hint, result.remaining)
-                                } else {
-                                    null
+                                is TapResult.Counting -> {
+                                    tapHint = if (result.remaining <= DevOptions.HINT_FROM_REMAINING) {
+                                        context.getString(R.string.settings_unlock_hint, result.remaining)
+                                    } else {
+                                        null
+                                    }
                                 }
                             }
                         }
-                    }
-                )
+                    )
+                }
                 // 底部留白：让最后一个输入框不贴着导航栏，软键盘弹出时也能滚到
                 Spacer(modifier = Modifier.height(Tokens.Space.xl))
             }
@@ -570,6 +649,91 @@ class SettingsActivity : ComponentActivity() {
                     scanning = false
                     importPayload(payload)
                 }
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 一级页：5 个分类入口（任务 90JI）
+    // ------------------------------------------------------------------
+
+    /**
+     * 一级页的 5 张入口卡。每张卡 = 页名（卡头）+ 一行摘要 + 「进入 ›」。
+     *
+     * 摘要取当前关键值，让人不进去也知道里面是什么状态：
+     * 常用 = 桌宠 + 过渡动效；连接 = IP:端口；桌搭 = 两个自动开关；外观 = 主题；高级 = 日志条数 + Debug 状态。
+     *
+     * 顺序固定为 [SettingsPage.entries]（常用 → 连接 → 桌搭 → 外观 → 高级），
+     * 与二级页内部的排序一起由 `SettingsItem` 的 order 常量锁住（单测会校验）。
+     */
+    @Composable
+    private fun SettingsEntryCards(
+        form: SettingsForm,
+        unlocked: Boolean,
+        onOpenPage: (SettingsPage) -> Unit
+    ) {
+        val context = LocalContext.current
+        val settings = form.settings
+        val appearance = settings.appearance
+
+        // 桌宠应用名要问 PackageManager（可能碰磁盘），放到 IO 线程查；主线程只拿结果
+        val petPkg = settings.petPackage.trim()
+        var petLabel by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(petPkg) {
+            petLabel = if (petPkg.isBlank()) {
+                null
+            } else {
+                withContext(Dispatchers.IO) { appLabel(context, petPkg) }
+            }
+        }
+
+        val separator = stringResource(R.string.settings_summary_separator)
+        val summaries = mapOf(
+            SettingsPage.COMMON to SettingsSummary.common(
+                petLabel = petLabel,
+                effectLabel = TransitionEffect.fromValue(settings.transition.effect).label,
+                unset = stringResource(R.string.settings_summary_pet_none),
+                separator = separator
+            ),
+            SettingsPage.CONNECTION to SettingsSummary.connection(
+                host = settings.pcHost,
+                port = settings.pcWsPort,
+                unset = stringResource(R.string.settings_summary_unset)
+            ),
+            SettingsPage.DESK to SettingsSummary.desk(
+                autoEnter = settings.autoEnterDeskOnBoot,
+                autoExit = settings.autoExitDeskOnShutdown,
+                enterLabel = stringResource(R.string.settings_summary_auto_enter),
+                exitLabel = stringResource(R.string.settings_summary_auto_exit),
+                on = stringResource(R.string.settings_summary_on),
+                off = stringResource(R.string.settings_summary_off),
+                separator = separator
+            ),
+            SettingsPage.APPEARANCE to SettingsSummary.appearance(
+                themeLabel = stringResource(
+                    AppearanceThemeOption.fromValue(appearance.themeMode).labelRes
+                ),
+                reduceMotion = appearance.reduceMotion,
+                reduceTag = stringResource(R.string.settings_summary_reduce_motion),
+                separator = separator
+            ),
+            SettingsPage.ADVANCED to SettingsSummary.advanced(
+                logBufferSize = settings.logBufferSize,
+                debugUnlocked = unlocked,
+                logPrefix = stringResource(R.string.settings_summary_log_prefix),
+                unit = stringResource(R.string.settings_summary_log_unit),
+                debugOn = stringResource(R.string.settings_summary_debug_on),
+                debugOff = stringResource(R.string.settings_summary_debug_locked),
+                separator = separator
+            )
+        )
+
+        for (page in SettingsPage.entries) {
+            ListEntryCard(
+                title = stringResource(page.titleRes),
+                summary = summaries.getValue(page),
+                actionText = stringResource(R.string.settings_page_enter),
+                onClick = { onOpenPage(page) }
             )
         }
     }
@@ -774,10 +938,11 @@ class SettingsActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * 连接：扫码导入 + PC 地址 / WS 端口 / token（§12 第 1 行）。
+     * 连接：PC 地址 / WS 端口 / token（§12 第 1 行）+ 扫码导入 + 相册导入。
      *
-     * 扫码导入放在最上面：换电脑 / 换 token 时，用户第一眼看到的就是「不用手抄」这条路。
-     * 相机权限被拒时只在行下方多一条警告说明，输入框完全不受影响（硬性要求 3）。
+     * 任务 90JI：行序按使用频率重排 —— 手填地址 / 端口 / token 最常改，放最上面；
+     * 扫码与相册导入是「换电脑时才用一次」的入口，压到页底。
+     * 控件本身（校验、权限申请、导入回调）一个字没改，只换了先后顺序。
      */
     @Composable
     private fun ConnectionSection(
@@ -789,7 +954,34 @@ class SettingsActivity : ComponentActivity() {
         onScanRequest: () -> Unit
     ) {
         val t = LocalTokens.current
-        ListSectionCard(title = stringResource(R.string.settings_group_connection)) {
+        // 任务 90JI：卡头不再写「连接」—— 二级页的标题栏已经写了，卡头重复一遍只是噪音
+        ListSectionCard(title = null) {
+            ListTextField(
+                label = stringResource(R.string.settings_label_pc_host),
+                value = form.text(TextFieldId.PC_HOST),
+                onValueChange = { form.onTextChange(TextFieldId.PC_HOST, it) },
+                error = form.error(TextFieldId.PC_HOST),
+                hint = stringResource(R.string.settings_hint_pc_host),
+                keyboardType = KeyboardType.Uri
+            )
+            ListRowDivider()
+            ListTextField(
+                label = stringResource(R.string.settings_label_ws_port),
+                value = form.text(TextFieldId.WS_PORT),
+                onValueChange = { form.onTextChange(TextFieldId.WS_PORT, it) },
+                error = form.error(TextFieldId.WS_PORT),
+                hint = stringResource(R.string.settings_hint_port),
+                keyboardType = KeyboardType.Number
+            )
+            ListRowDivider()
+            ListTextField(
+                label = stringResource(R.string.settings_label_token),
+                value = form.text(TextFieldId.AUTH_TOKEN),
+                onValueChange = { form.onTextChange(TextFieldId.AUTH_TOKEN, it) },
+                error = form.error(TextFieldId.AUTH_TOKEN),
+                hint = stringResource(R.string.settings_hint_token)
+            )
+            ListRowDivider()
             ListNavRow(
                 title = stringResource(R.string.settings_scan_title),
                 value = stringResource(R.string.settings_scan_value),
@@ -823,32 +1015,6 @@ class SettingsActivity : ComponentActivity() {
                     color = t.danger
                 )
             }
-            ListRowDivider()
-            ListTextField(
-                label = stringResource(R.string.settings_label_pc_host),
-                value = form.text(TextFieldId.PC_HOST),
-                onValueChange = { form.onTextChange(TextFieldId.PC_HOST, it) },
-                error = form.error(TextFieldId.PC_HOST),
-                hint = stringResource(R.string.settings_hint_pc_host),
-                keyboardType = KeyboardType.Uri
-            )
-            ListRowDivider()
-            ListTextField(
-                label = stringResource(R.string.settings_label_ws_port),
-                value = form.text(TextFieldId.WS_PORT),
-                onValueChange = { form.onTextChange(TextFieldId.WS_PORT, it) },
-                error = form.error(TextFieldId.WS_PORT),
-                hint = stringResource(R.string.settings_hint_port),
-                keyboardType = KeyboardType.Number
-            )
-            ListRowDivider()
-            ListTextField(
-                label = stringResource(R.string.settings_label_token),
-                value = form.text(TextFieldId.AUTH_TOKEN),
-                onValueChange = { form.onTextChange(TextFieldId.AUTH_TOKEN, it) },
-                error = form.error(TextFieldId.AUTH_TOKEN),
-                hint = stringResource(R.string.settings_hint_token)
-            )
         }
     }
 
@@ -872,7 +1038,8 @@ class SettingsActivity : ComponentActivity() {
         val transitionUri = appearance.transitionBackgroundUri
             ?: form.settings.transition.imageUri
 
-        ListSectionCard(title = stringResource(R.string.settings_group_appearance)) {
+        // 任务 90JI：卡头不再写「外观」—— 二级页的标题栏已经写了，避免标题重复
+        ListSectionCard(title = null) {
             Text(
                 text = stringResource(R.string.settings_theme_title),
                 style = ListRowTitleStyle,
@@ -982,6 +1149,17 @@ class SettingsActivity : ComponentActivity() {
                     )
                 }
             )
+            // 任务 90JI：悬浮窗网格从原「悬浮窗几何」组搬进「外观」页最后一行。
+            // 取值 4–48、校验、写盘（gridSizeDp）一个字没改，只是换了位置。
+            ListRowDivider()
+            ListTextField(
+                label = stringResource(R.string.settings_label_grid),
+                value = form.text(TextFieldId.GRID_SIZE),
+                onValueChange = { form.onTextChange(TextFieldId.GRID_SIZE, it) },
+                error = form.error(TextFieldId.GRID_SIZE),
+                hint = stringResource(R.string.settings_hint_grid),
+                keyboardType = KeyboardType.Number
+            )
         }
     }
 
@@ -989,10 +1167,25 @@ class SettingsActivity : ComponentActivity() {
     // 分组：唤醒
     // ------------------------------------------------------------------
 
-    /** 唤醒：MAC / 广播地址 / 就绪端口（§12 第 2、3 行）。 */
+    /**
+     * 唤醒参数：就绪端口 / 唤醒 MAC / 广播地址（§12 第 2、3 行）。
+     *
+     * 任务 90JI：这三项都不常改，所以放在「桌搭」页的下半部分；
+     * 行序按「改到的概率」排 —— 先就绪端口（换电脑可能要改），再 MAC，最后广播地址。
+     * 控件与校验（含 MAC 失焦归一）保持原样。
+     */
     @Composable
     private fun WakeSection(form: SettingsForm) {
         ListSectionCard(title = stringResource(R.string.settings_group_wake)) {
+            ListTextField(
+                label = stringResource(R.string.settings_label_ready_port),
+                value = form.text(TextFieldId.READY_PORT),
+                onValueChange = { form.onTextChange(TextFieldId.READY_PORT, it) },
+                error = form.error(TextFieldId.READY_PORT),
+                hint = stringResource(R.string.settings_hint_ready_port),
+                keyboardType = KeyboardType.Number
+            )
+            ListRowDivider()
             val macRaw = form.text(TextFieldId.WOL_MAC)
             val normalized = (normalizeMac(macRaw) as? ParseResult.Ok)?.value
             ListTextField(
@@ -1017,15 +1210,6 @@ class SettingsActivity : ComponentActivity() {
                 hint = stringResource(R.string.settings_hint_broadcast),
                 keyboardType = KeyboardType.Uri
             )
-            ListRowDivider()
-            ListTextField(
-                label = stringResource(R.string.settings_label_ready_port),
-                value = form.text(TextFieldId.READY_PORT),
-                onValueChange = { form.onTextChange(TextFieldId.READY_PORT, it) },
-                error = form.error(TextFieldId.READY_PORT),
-                hint = stringResource(R.string.settings_hint_ready_port),
-                keyboardType = KeyboardType.Number
-            )
         }
     }
 
@@ -1034,25 +1218,30 @@ class SettingsActivity : ComponentActivity() {
     // ------------------------------------------------------------------
 
     /**
-     * 桌搭分组。
+     * 桌宠卡（任务 90JI 从原「桌搭」组拆出来，放进「常用」页第一张卡之后）。
      *
      * 任务 90JO：原先的「前台应用 / 后台应用」两行已**整组不渲染**（不是置灰），
-     * 同一位置改放桌宠（一行选应用 + 一个「显示桌宠」开关）。
-     * 过渡动画属于桌搭观感，原样保留在本分组里。
+     * 同一位置改放桌宠（一行选应用 + 状态提示）。
+     * 这里只多包一层 [ListSectionCard]，卡片里的内容一行未改。
      */
     @Composable
-    private fun DeskSection(form: SettingsForm, onPickPet: () -> Unit) {
+    private fun PetSection(form: SettingsForm, onPickPet: () -> Unit) {
+        // 任务 90JI：卡头留空 —— 卡里第一行就是「桌宠应用」，再写一遍卡头等于重复
+        ListSectionCard(title = null) {
+            PetControl(form = form, onPickPet = onPickPet)
+        }
+    }
+
+    /**
+     * 过渡动画卡（任务 90JI 从原「桌搭」组拆出来，是「常用」页最后一张卡）。
+     *
+     * 标题 / 副标题 / 动效 / 时长四行，取值、校验、写盘逻辑原样不动。
+     */
+    @Composable
+    private fun TransitionSection(form: SettingsForm) {
         val t = LocalTokens.current
 
-        ListSectionCard(title = stringResource(R.string.settings_group_desk)) {
-            PetControl(form = form, onPickPet = onPickPet)
-            ListRowDivider()
-            Text(
-                text = stringResource(R.string.settings_label_transition),
-                modifier = Modifier.padding(top = Tokens.Space.md),
-                style = ListRowTitleStyle,
-                color = t.ink
-            )
+        ListSectionCard(title = stringResource(R.string.settings_label_transition)) {
             ListTextField(
                 label = stringResource(R.string.settings_label_transition_title),
                 value = form.text(TextFieldId.TRANSITION_TITLE),
@@ -1060,6 +1249,7 @@ class SettingsActivity : ComponentActivity() {
                 error = form.error(TextFieldId.TRANSITION_TITLE),
                 hint = null
             )
+            ListRowDivider()
             ListTextField(
                 label = stringResource(R.string.settings_label_transition_subtitle),
                 value = form.text(TextFieldId.TRANSITION_SUBTITLE),
@@ -1067,9 +1257,10 @@ class SettingsActivity : ComponentActivity() {
                 error = form.error(TextFieldId.TRANSITION_SUBTITLE),
                 hint = null
             )
+            ListRowDivider()
             Text(
                 text = stringResource(R.string.settings_label_transition_effect),
-                modifier = Modifier.padding(top = Tokens.Space.xs),
+                modifier = Modifier.padding(top = Tokens.Space.md),
                 style = ListBodyStyle,
                 color = t.inkSecondary
             )
@@ -1086,6 +1277,7 @@ class SettingsActivity : ComponentActivity() {
                     }
                 }
             )
+            ListRowDivider()
             ListTextField(
                 label = stringResource(R.string.settings_label_transition_duration),
                 value = form.text(TextFieldId.TRANSITION_DURATION_MS),
@@ -1193,25 +1385,6 @@ class SettingsActivity : ComponentActivity() {
                 subtitle = stringResource(R.string.settings_switch_screen_on_note),
                 checked = settings.autoShowPanelOnScreenOn,
                 onCheckedChange = { form.commit(settings.copy(autoShowPanelOnScreenOn = it)) }
-            )
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 分组：悬浮窗几何
-    // ------------------------------------------------------------------
-
-    /** 悬浮窗几何：网格大小（§12 第 10 行）。 */
-    @Composable
-    private fun OverlaySection(form: SettingsForm) {
-        ListSectionCard(title = stringResource(R.string.settings_group_overlay)) {
-            ListTextField(
-                label = stringResource(R.string.settings_label_grid),
-                value = form.text(TextFieldId.GRID_SIZE),
-                onValueChange = { form.onTextChange(TextFieldId.GRID_SIZE, it) },
-                error = form.error(TextFieldId.GRID_SIZE),
-                hint = stringResource(R.string.settings_hint_grid),
-                keyboardType = KeyboardType.Number
             )
         }
     }
@@ -1392,55 +1565,52 @@ class SettingsActivity : ComponentActivity() {
     }
 
     // ------------------------------------------------------------------
-    // 分组：预留
-    // ------------------------------------------------------------------
-
-    /**
-     * 预留两项（§12 第 12、13 行）。
-     *
-     * 硬性要求 2：这两项在 AppSettings 里没有字段（FEASIBILITY.md F-17 明确首版不加，
-     * 加了就要升 schema 并写迁移，会破坏持久化兼容）。所以这里只显示固定值 + 中文说明，
-     * 没有任何输入控件，也不会调用 store。
-     */
-    @Composable
-    private fun ReservedSection() {
-        ListSectionCard(
-            title = stringResource(R.string.settings_group_reserved),
-            subtitle = stringResource(R.string.settings_reserved_badge)
-        ) {
-            ListReadOnlyRow(
-                title = stringResource(R.string.settings_reserved_perf_interval),
-                value = stringResource(R.string.settings_reserved_perf_interval_value),
-                tag = stringResource(R.string.settings_reserved_badge)
-            )
-            ListRowDivider()
-            ListReadOnlyRow(
-                title = stringResource(R.string.settings_reserved_perf_list),
-                value = stringResource(R.string.settings_reserved_perf_list_value),
-                tag = stringResource(R.string.settings_reserved_badge)
-            )
-            ListNote(text = stringResource(R.string.settings_reserved_note))
-        }
-    }
-
-    // ------------------------------------------------------------------
     // 分组：Debug
     // ------------------------------------------------------------------
 
     /**
-     * Debug 分组（§12 第 14–20 行 / §17.3）。
+     * Debug 分组（§12 第 14–20 行 / §17.3），任务 90JI 收进「高级」页并**默认折叠**。
      *
-     * 只有版本号连点 7 次解锁后整组才出现；总开关默认关闭，关闭时 6 个子项一律不显示。
+     * 三重门一层不少：
+     * 1. 整组只在版本号 7 连点解锁后才出现（[DevOptions.unlocked]）；
+     * 2. 出现后默认是收起状态，点折叠头右侧的「展开」才看到内容（用户拍板）；
+     * 3. 总开关默认关闭，关闭时 6 个子项一律不显示。
+     *
      * 6 个子项都写进已存在的 DebugConfig 字段，不新增任何数据模型字段。
      */
     @Composable
-    private fun DebugSection(form: SettingsForm) {
+    private fun DebugSection(form: SettingsForm, expanded: Boolean, onToggle: () -> Unit) {
         ListSectionCard(
             title = stringResource(R.string.settings_group_debug),
             subtitle = stringResource(R.string.settings_debug_unlocked_badge)
         ) {
             val t = LocalTokens.current
             val debug = form.settings.debug
+            // 折叠头：整行可点，右侧按钮文字跟着展开状态换；值用次要色（它是状态，不是按钮）
+            ListNavRow(
+                title = stringResource(R.string.settings_debug_fold_title),
+                value = stringResource(
+                    if (expanded) {
+                        R.string.settings_debug_fold_value_expanded
+                    } else {
+                        R.string.settings_debug_fold_value_collapsed
+                    }
+                ),
+                subtitle = stringResource(R.string.settings_debug_fold_note),
+                onClick = onToggle,
+                valueHighlighted = false,
+                actionText = stringResource(
+                    if (expanded) {
+                        R.string.settings_debug_fold_collapse
+                    } else {
+                        R.string.settings_debug_fold_expand
+                    }
+                )
+            )
+            if (!expanded) {
+                return@ListSectionCard
+            }
+            ListRowDivider()
             ListSwitchRow(
                 title = stringResource(R.string.settings_debug_master),
                 subtitle = stringResource(R.string.settings_debug_master_note),
@@ -1706,6 +1876,13 @@ class SettingsActivity : ComponentActivity() {
 
         /** 日志 tag：adb logcat -s SettingsActivity。 */
         const val TAG: String = "SettingsActivity"
+
+        /**
+         * 一级页在「每页一个滚动位置」那张表里的键（任务 90JI）。
+         *
+         * 二级页用枚举名当键，一级页没有枚举，所以单独给一个不会与枚举名撞车的字符串。
+         */
+        const val SCROLL_KEY_INDEX: String = "SettingsIndex"
 
         /** 「已保存 18:45:05」里的时间部分。 */
         private fun formatClock(at: Long): String {
@@ -2171,6 +2348,50 @@ internal fun ListNavRow(
             onClick = onClick,
             trailingChevron = true
         )
+    }
+}
+
+/**
+ * 一级页的一张入口卡（任务 90JI）：卡头是页名，卡里一行摘要 + 右侧「进入 ›」。
+ *
+ * 为什么单独写一个而不是直接复用 [ListNavRow]：那个组件的标题是 16sp 行标题、
+ * 值在标题下面，而入口卡要的是「页名当卡头、摘要当唯一一行」，两者层级不同。
+ * 内部仍然只用现有样式常量（ListBodyStyle / Tokens.Space / ListTextButton），
+ * 不引入任何新字号、新颜色、新圆角。
+ */
+@Composable
+internal fun ListEntryCard(
+    title: String,
+    summary: String,
+    actionText: String,
+    onClick: () -> Unit
+) {
+    val t = LocalTokens.current
+    ListSectionCard(title = title) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .heightIn(min = 48.dp)
+                .padding(vertical = Tokens.Space.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = summary,
+                modifier = Modifier.weight(1f),
+                style = ListBodyStyle,
+                color = t.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(Tokens.Space.md))
+            // 点这一整行与点按钮走同一个回调；按钮只是让「这里可以进」看得见
+            ListTextButton(
+                text = actionText,
+                onClick = onClick,
+                trailingChevron = true
+            )
+        }
     }
 }
 

@@ -318,9 +318,7 @@
     <string name="settings_group_wake">唤醒</string>
     <string name="settings_group_desk">桌搭</string>
     <string name="settings_group_link">联动</string>
-    <string name="settings_group_overlay">悬浮窗几何</string>
     <string name="settings_group_log">日志</string>
-    <string name="settings_group_reserved">预留</string>
     <string name="settings_group_debug">Debug</string>
 
     <!-- 连接：任务 33 新增「扫码导入」一行；相机被拒时这一行仍然不影响手动填写 -->
@@ -401,14 +399,6 @@
     <string name="settings_hint_foreground">桌搭模式只显示这一个（单选）。</string>
     <string name="settings_hint_background">可以多个（多选），按勾选顺序启动。</string>
     <string name="settings_hint_transition_duration">0–60000 毫秒；关机动画播多久后自动关闭。</string>
-
-    <!-- 预留项：不许为它们新增数据模型字段（FEASIBILITY.md F-17） -->
-    <string name="settings_reserved_badge">预留，暂不生效</string>
-    <string name="settings_reserved_perf_interval">perf 推送间隔</string>
-    <string name="settings_reserved_perf_interval_value">1500 ms</string>
-    <string name="settings_reserved_perf_list">性能悬浮窗列表</string>
-    <string name="settings_reserved_perf_list_value">空</string>
-    <string name="settings_reserved_note">这两项首版没有对应数据字段（FEASIBILITY.md F-17），改动不会保存，等 P8 接入性能悬浮窗时再补字段与迁移。</string>
 
     <!-- Debug 分组：只有版本号连点 7 次解锁后才出现 -->
     <string name="settings_debug_unlocked_badge">开发者选项</string>
@@ -652,4 +642,37 @@
     <string name="clock_perf_cpu">CPU</string>
     <string name="clock_perf_gpu">GPU</string>
     <string name="clock_perf_fan">风扇</string>
+
+    <!-- ============ 任务 90JI：设置分类与排序（一级页 + 五个二级页） ============ -->
+    <!-- 一级页只有 5 个入口；「连接 / 桌搭 / 外观」复用上面的分组标题，这里只补两个新页名 -->
+    <string name="settings_page_common">常用</string>
+    <string name="settings_page_advanced">高级</string>
+    <!-- 入口卡右侧的动作字：点它进入二级页 -->
+    <string name="settings_page_enter">进入</string>
+    <!-- 摘要里表示「还没配置」的词（连接页没有 IP 时显示） -->
+    <string name="settings_summary_unset">未配置</string>
+    <!-- 摘要里表示「开 / 关」的两个词（桌搭页两个开关） -->
+    <string name="settings_summary_on">开</string>
+    <string name="settings_summary_off">关</string>
+    <!-- 摘要里的分隔符（「桌宠 · 淡入」这种） -->
+    <string name="settings_summary_separator">" · "</string>
+    <!-- 常用页摘要的两段：桌宠没选时的词、过渡动效前缀 -->
+    <string name="settings_summary_pet_none">未选择桌宠</string>
+    <!-- 桌搭页摘要里两个开关的名字（只用于摘要这一行，行内标题另有文案） -->
+    <string name="settings_summary_auto_enter">自动进桌搭</string>
+    <string name="settings_summary_auto_exit">自动退桌搭</string>
+    <!-- 外观页摘要：开了减少动效时追加的一段 -->
+    <string name="settings_summary_reduce_motion">已减少动效</string>
+    <!-- 高级页摘要：日志条数前缀、单位，以及 Debug 的两种状态 -->
+    <string name="settings_summary_log_prefix">日志</string>
+    <string name="settings_summary_log_unit">条</string>
+    <string name="settings_summary_debug_on">Debug 已开启</string>
+    <string name="settings_summary_debug_locked">Debug 未解锁</string>
+    <!-- Debug 折叠头：默认收起，点右侧按钮展开 -->
+    <string name="settings_debug_fold_title">调试选项</string>
+    <string name="settings_debug_fold_note">默认收起，避免误改；点右侧按钮展开或收起。</string>
+    <string name="settings_debug_fold_expand">展开</string>
+    <string name="settings_debug_fold_collapse">收起</string>
+    <string name="settings_debug_fold_value_expanded">已展开</string>
+    <string name="settings_debug_fold_value_collapsed">已收起</string>
 </resources>
