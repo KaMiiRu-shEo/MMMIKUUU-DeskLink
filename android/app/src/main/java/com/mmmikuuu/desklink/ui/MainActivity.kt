@@ -132,6 +132,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 
 /**
  * 主界面（任务书 §11.1，任务 11；任务 22 换成新视觉：图标化操作 + 三点抽屉）。
@@ -201,6 +202,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 任务 90JQ：登记「这块主面板还活着」的弱引用（只给 PanelLauncher 做只读查询）。
+        // 为什么要登记：PanelLauncher 判断「后台启动有没有被系统拦」必须知道实例还在不在、
+        // 有没有在 finish —— 而 isForeground 是 onResume/onPause 维护的，屏幕熄着时它并不可靠。
+        // 用弱引用：绝不会因为这张登记表把 Activity 泄漏到进程结束。
+        aliveInstance = WeakReference(this)
 
         // 任务 25A：全面屏适配的第一步 —— 必须在 setContent 之前调用。
         // 它做两件事：① 让窗口内容画到状态栏 / 导航条 / 刘海底下（底色才能真正铺满整屏）；
@@ -345,6 +352,10 @@ class MainActivity : ComponentActivity() {
 
     /** Activity 销毁：把计时协程的作用域整体取消，绝不留活到进程结束的任务。 */
     override fun onDestroy() {
+        // 任务 90JQ：这块面板已经销毁 → 注销弱引用（只注销自己，防旧的 onDestroy 把新实例抹掉）
+        if (aliveInstance?.get() === this) {
+            aliveInstance = null
+        }
         minuteTickScope.cancel()
         super.onDestroy()
     }
@@ -1570,10 +1581,45 @@ class MainActivity : ComponentActivity() {
          *
          * onResume 置 true、onPause 置 false。只给 [com.mmmikuuu.desklink.service.PanelLauncher]
          * 读，界面自己不读它做任何业务判断。
+         *
+         * **任务 90JQ 起它不再是「到前台」的唯一判据**：屏幕熄着时它可能是 `true`
+         * （onPause 不一定来），拿它当判据会误判。判据见 `PanelLauncher.classifyLaunch`。
          */
         @Volatile
         var isForeground: Boolean = false
             private set
+
+        /**
+         * 进程内「最近一块主面板」的弱引用（任务 90JQ）。
+         *
+         * 只在 `onCreate` 登记、`onDestroy` 注销；弱引用保证不会把 Activity 泄漏到进程结束。
+         * 为什么用弱引用而不是强引用：主面板会被反复创建/销毁（进模式、回面板），
+         * 强引用一旦漏清就是内存泄漏 + 「幽灵实例」误判。
+         */
+        @Volatile
+        private var aliveInstance: WeakReference<MainActivity>? = null
+
+        /**
+         * 只读查询：主面板这块 Activity 现在「在不在、有没有在收尾」（任务 90JQ）。
+         *
+         * 这是本任务在 [MainActivity] 里**唯一**新增的对外查询；它只读状态、不做任何判断，
+         * 三态判定统一在 `PanelLauncher.classifyLaunch` 里（纯函数、有 JVM 单测）。
+         *
+         * 三个字段的真实含义：
+         * - `exists`：弱引用还能取到实例。**注意**：`finish()` 之后实例也可能还活着（等销毁）；
+         * - `finishing`：`isFinishing()`，已经调过 `finish()` / 被系统要求结束；
+         * - `destroyed`：`isDestroyed()`，`onDestroy` 已走完（此后再取不到实例）。
+         *
+         * 屏幕熄着时这四项的实测值见 `docs/验收报告/90JQ-报告.md` §二（真机取数，不是推测）。
+         */
+        fun presence(): PanelPresence {
+            val activity = aliveInstance?.get() ?: return PanelPresence(false, false, false)
+            return PanelPresence(
+                exists = true,
+                finishing = activity.isFinishing,
+                destroyed = activity.isDestroyed
+            )
+        }
 
     }
 }
@@ -1602,6 +1648,31 @@ private const val MINUTE_TICK_MS: Long = 60_000L
 
 /** 背景图读盘 / 解码的日志 tag（与页面共用 MainActivity，方便 logcat 一条命令过滤）。 */
 private const val BACKGROUND_TAG = "MainActivity"
+
+/**
+ * 主面板「这块 Activity 还在不在」的只读快照（任务 90JQ）。
+ *
+ * 由 [MainActivity.presence] 产出，只描述状态、不做任何判断 ——
+ * 「算不算被系统拦」由 `PanelLauncher.classifyLaunch` 这个纯函数决定（有 JVM 单测）。
+ *
+ * 为什么要这个类型：`isForeground` 是 `onResume`~`onPause` 的进程内标志，屏幕熄着时
+ * 它不可靠（onPause 不一定来）。而「实例还在、没在 finish」才是「面板真的拉起来了」的硬证据。
+ *
+ * @param exists 弱引用还能取到这块 Activity（finish 之后、onDestroy 之前也可能为 true）
+ * @param finishing 已经调过 finish()（`isFinishing()`）
+ * @param destroyed onDestroy 已走完（`isDestroyed()`）
+ */
+data class PanelPresence(
+    val exists: Boolean,
+    val finishing: Boolean,
+    val destroyed: Boolean
+) {
+    /** 实例在、且没有在收尾/销毁 = 这块面板还活着（哪怕当前不可见：屏幕熄着就是这种）。 */
+    val alive: Boolean get() = exists && !finishing && !destroyed
+
+    /** 一行中文，写日志用（报告里的量测表就是照这几项填的）。 */
+    fun describe(): String = "实例在=$exists 正在收尾=$finishing 已销毁=$destroyed"
+}
 
 /**
  * 控制台「该不该在模式变化时收尾」的唯一判据（任务 90A，纯函数、有 JVM 单测）。

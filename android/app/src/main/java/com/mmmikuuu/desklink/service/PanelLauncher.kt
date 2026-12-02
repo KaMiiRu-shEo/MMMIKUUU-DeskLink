@@ -28,9 +28,13 @@ import kotlinx.coroutines.withContext
  * Android 10+ 限制**后台启动 Activity**：服务（哪怕在前台）里 `startActivity` 也常常被拦。
  * 而且被拦时**不抛异常**（静默失败），只看返回值根本发现不了。
  *
- * 所以判定方式是「等一小会儿再看主界面有没有真的到前台」：
- * 用 [MainActivity] 在 `onResume` / `onPause` 里维护的进程内标志，等到
- * [Protocol.PANEL_LAUNCH_TIMEOUT] 还没到前台，就认定被系统拦了。
+ * 所以判定方式是「等一小会儿，再看这块主面板还在不在」：
+ * 用 [MainActivity.presence]（弱引用 + `isFinishing` / `isDestroyed`）判断实例是否还活着，
+ * 再由纯函数 [classifyLaunch] 给出三态结论（任务 90JQ 修正了旧判据的熄屏误判）。
+ *
+ * 历史（任务 08 的旧判据，**已废弃**）：以前只看 [MainActivity.isForeground]——
+ * 等 [Protocol.PANEL_LAUNCH_TIMEOUT] 还没到前台就认定被系统拦。屏幕熄着时主面板永远不会
+ * `onResume`，这条判据**必然误判**，而且会把「自己的收尾逻辑刚把面板放行」也写成「系统拦了」。
  *
  * 兜底路径是**全屏 Intent 通知**（`setFullScreenIntent`）：
  * - Android 14 起 `USE_FULL_SCREEN_INTENT` 不再默认授予非通话/闹钟类应用，
@@ -60,33 +64,84 @@ object PanelLauncher {
     private const val KEY_FULL_SCREEN_GUIDE_SHOWN: String = "full_screen_intent_guide_shown"
 
     /**
-     * 弹面板：先试 `startActivity`，失败 / 被拦就发全屏 Intent 通知。
+     * 弹面板：先试 `startActivity`，真的没拉起来才发全屏 Intent 通知。
      *
      * 调用方是 [com.mmmikuuu.desklink.mode.ModeController]，运行在 IO 线程上；
      * 只有 `startActivity` 那一下切到主线程。
+     *
+     * ### 任务 90JQ：判据从「到前台了吗」改成三态
+     *
+     * 旧判据是「等 1200ms，看 [MainActivity.isForeground] 有没有变 true」，屏幕熄着时**必然误判**
+     * （熄屏时主面板一起就 `onStop`，永远不会 `onResume` 到前台），而且会被我们自己的收尾逻辑触发。
+     * 现在改看「这块 Activity 还活着没有」，三态见 [classifyLaunch]：
+     *
+     * - [LaunchVerdict.SHOWN]：到前台了 → 成功；
+     * - [LaunchVerdict.ALIVE_NOT_VISIBLE]：实例在、没在收尾，只是当前不可见（屏幕熄着 / 刚被自己的
+     *   收尾逻辑放行）→ **不发通知**，只记日志。返回的仍是 [PanelMethod.ACTIVITY]，
+     *   因为「面板确实起来了」，下游的落点与熄屏语义**一个字都不改**；
+     * - [LaunchVerdict.BLOCKED]：实例不存在 / 已 finish / 系统明确拒绝 → 才发兜底通知。
      */
     suspend fun showPanel(context: Context): PanelOutcome {
         val app = context.applicationContext
 
-        if (MainActivity.isForeground) {
-            Log.i(TAG, "主界面已经在前台，不需要再启动一次")
+        // 探针：启动前把当时能拿到的信号原样写进日志（量测与现场排查都靠这一行）。
+        val presenceBefore = MainActivity.presence()
+        Log.i(
+            TAG,
+            "探针（启动前）：isForeground=${MainActivity.isForeground}；${presenceBefore.describe()}"
+        )
+
+        // 已经在真前台、且实例确实还活着 → 不需要再启动一次。
+        // 任务 90JQ：这里不能只看 isForeground —— 它是进程内静态标志，可能残留（屏幕熄着时尤其不可信），
+        // 必须同时确认「实例在、没在收尾」，否则会把一块已经不存在/正在退场的面板当成「已在前台」。
+        if (MainActivity.isForeground && presenceBefore.alive) {
+            Log.i(TAG, "主界面已经在前台（实例在、未收尾），不需要再启动一次")
             return PanelOutcome(PanelMethod.ACTIVITY, "主界面已在前台")
         }
 
         val timeoutMs = Protocol.PANEL_LAUNCH_TIMEOUT.inWholeMilliseconds
         val startError = startActivity(app)
         if (startError == null) {
-            // 给系统一点时间把 Activity 拉起来，再判断是不是被「后台启动限制」静默拦掉了
+            // 给系统一点时间把 Activity 拉起来，再判断这块面板到底还在不在
             delay(Protocol.PANEL_LAUNCH_TIMEOUT)
-            if (MainActivity.isForeground) {
+            val presenceAfter = MainActivity.presence()
+            Log.i(
+                TAG,
+                "探针（${timeoutMs}ms 后）：isForeground=${MainActivity.isForeground}；${presenceAfter.describe()}"
+            )
+            val verdict = classifyLaunch(
+                startRejected = false,
+                foreground = MainActivity.isForeground,
+                instanceExists = presenceAfter.exists,
+                instanceFinishing = presenceAfter.finishing,
+                instanceDestroyed = presenceAfter.destroyed
+            )
+            if (verdict == LaunchVerdict.SHOWN) {
                 Log.i(TAG, "启动主界面成功：${timeoutMs}ms 内已进入前台")
-                return PanelOutcome(PanelMethod.ACTIVITY, "startActivity 成功")
+                return PanelOutcome(PanelMethod.ACTIVITY, "startActivity 成功，${timeoutMs}ms 内已到前台")
             }
-            Log.w(TAG, "startActivity 没有抛异常，但 ${timeoutMs}ms 内主界面没到前台 → 判定被后台启动限制拦截")
+            if (!shouldPostFallbackNotification(verdict)) {
+                // 屏幕熄着时就是这一态：系统放行了、Activity 也起来了，只是没有可见窗口 → 不会 onResume。
+                // 这条**绝不能**再写成「被系统拦」——它是 90JP 排查时最大的误导源。
+                Log.i(
+                    TAG,
+                    "面板已拉起但当前不可见（屏幕熄灭或已被本应用收尾），不发兜底通知：" +
+                        "isForeground=${MainActivity.isForeground}；${presenceAfter.describe()}"
+                )
+                return PanelOutcome(
+                    PanelMethod.ACTIVITY,
+                    "面板已拉起但当前不可见（屏幕熄灭或已被本应用收尾），不发兜底通知"
+                )
+            }
+            Log.w(
+                TAG,
+                "startActivity 没有抛异常，但 ${timeoutMs}ms 后主面板实例已不在（已收尾/已销毁）" +
+                    "→ 判定被后台启动限制拦截；${presenceAfter.describe()}"
+            )
         }
 
         val reason = startError
-            ?: "startActivity 被系统静默拦截（${timeoutMs}ms 内主界面没有到前台）"
+            ?: "startActivity 被系统静默拦截（${timeoutMs}ms 后主面板实例已不在）"
         return postFullScreenNotification(app, reason)
     }
 
@@ -298,3 +353,64 @@ object PanelLauncher {
         }
     }
 }
+
+/**
+ * 「后台启动到底成没成」的三态结论（任务 90JQ，纯逻辑，有 JVM 单测）。
+ *
+ * 为什么需要三态而不是「是 / 否」：屏幕熄着时主面板**必然**到不了前台（没有可见窗口就不会 `onResume`），
+ * 但它其实**已经起来了**（`onCreate/onStart` 都走过）。旧判据只有「到没到前台」两个答案，
+ * 于是把「已拉起但不可见」错判成「被系统拦」，发了一条多余的通知，还把自家 bug 写成了系统限制。
+ */
+internal enum class LaunchVerdict {
+    /** 到前台了：主面板真的在用户眼前（屏幕亮着、窗口可见）。 */
+    SHOWN,
+
+    /** 实例还在、没在收尾 —— 面板拉起来了，但当前不可见（屏幕熄着 / 刚被自己的收尾逻辑放行）。**不发通知**。 */
+    ALIVE_NOT_VISIBLE,
+
+    /** 实例不存在 / 已 finish / 已销毁 / 系统明确拒绝 → 才需要发兜底通知。 */
+    BLOCKED
+}
+
+/**
+ * 三态判据的唯一实现（任务 90JQ，纯函数：只有布尔入参，不碰 Activity、不碰系统）。
+ *
+ * 判定顺序（**顺序本身就是语义**，改之前先看单测 `PanelLaunchVerdictTest`）：
+ * 1. [startRejected] = true（`startActivity` 抛了异常 / 系统明确拒绝）→ [LaunchVerdict.BLOCKED]，
+ *    这一条优先于一切：拒绝就是拒绝，跟实例在不在无关；
+ * 2. `foreground` 为真**且**实例还活着 → [LaunchVerdict.SHOWN]。
+ *    为什么还要加实例条件：`isForeground` 是进程内静态标志，可能残留（上一块面板留下的 true），
+ *    单看它会误判「已在前台」；
+ * 3. 实例在、且没在 finish/销毁 → [LaunchVerdict.ALIVE_NOT_VISIBLE]（屏幕熄着就是这一态）；
+ * 4. 其余（实例不在 / 正在收尾 / 已销毁）→ [LaunchVerdict.BLOCKED]。
+ *
+ * @param startRejected `startActivity` 是否被系统明确拒绝（抛了 SecurityException / 找不到 Activity）
+ * @param foreground 进程内 `MainActivity.isForeground`（onResume~onPause；**单独不可信**）
+ * @param instanceExists 弱引用还能取到 MainActivity 实例
+ * @param instanceFinishing `isFinishing()`（已经调过 finish）
+ * @param instanceDestroyed `isDestroyed()`（onDestroy 已走完）
+ */
+internal fun classifyLaunch(
+    startRejected: Boolean,
+    foreground: Boolean,
+    instanceExists: Boolean,
+    instanceFinishing: Boolean,
+    instanceDestroyed: Boolean
+): LaunchVerdict {
+    val alive = instanceExists && !instanceFinishing && !instanceDestroyed
+    return when {
+        startRejected -> LaunchVerdict.BLOCKED
+        foreground && alive -> LaunchVerdict.SHOWN
+        alive -> LaunchVerdict.ALIVE_NOT_VISIBLE
+        else -> LaunchVerdict.BLOCKED
+    }
+}
+
+/**
+ * 这一态要不要发兜底通知（任务 90JQ）。
+ *
+ * **只有 [LaunchVerdict.BLOCKED] 要发**：这是硬性要求 4 的落点 —— 修误报时不许把真兜底一起关掉。
+ * 生产代码也走这个函数（见 `showPanel`），所以单测断言它，就等于断言「生产里发不发通知」。
+ */
+internal fun shouldPostFallbackNotification(verdict: LaunchVerdict): Boolean =
+    verdict == LaunchVerdict.BLOCKED
