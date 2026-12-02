@@ -42,3 +42,6 @@ pytest-of-*/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# 助手工作记忆（不进仓库，开源前也不用清）
+.workbuddy/
