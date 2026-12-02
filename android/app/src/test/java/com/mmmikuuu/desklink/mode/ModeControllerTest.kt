@@ -156,6 +156,9 @@ class ModeControllerTest {
         /** 前 N 次 `showPanel()` 直接抛异常（模拟「拉起被系统拦 + 通知也发不出去」）。 */
         var panelThrows: Int = 0
 
+        /** 任务 90JP：`showPanel()` 被调到时的回调（用来断言「拉起那一刻模式是什么」）。 */
+        var onShowPanel: (() -> Unit)? = null
+
         /** 亮的亮屏 / 熄屏命令是否成功。 */
         var screenOk: Boolean = true
 
@@ -197,6 +200,7 @@ class ModeControllerTest {
         }
 
         override suspend fun showPanel(): PanelOutcome {
+            onShowPanel?.invoke()
             calls += "panel"
             if (panelThrows > 0) {
                 panelThrows -= 1
@@ -412,6 +416,94 @@ class ModeControllerTest {
         assertEquals("模式不能变", modeBefore, h.controller.state.value.uiMode)
         assertEquals("一个包都不许冻", suspendedBefore, h.packages.suspended.toSet())
         assertFalse("不许熄屏", h.actions.calls.contains("sleep"))
+    }
+
+    // ------------------------------------------------------------------
+    // 任务 90JP：关机收尾豁免窗口
+    // ------------------------------------------------------------------
+
+    /**
+     * 关机路径的**顺序守护**：`showPanel()` 被调用的那一刻，模式**还是 DESK**。
+     *
+     * 这条不是"缺陷"，而是**故意保留**的现场（2026-12-02 真机日志：三次关机复现里，主面板的
+     * `START` 都带 `BAL_ALLOW_VISIBLE_WINDOW` —— 后台启动之所以被允许，正因为时钟页还活着、
+     * 本应用有可见窗口）。所以修法不是把 showPanel 挪到 PANEL 之后（那会丢掉这个授权），
+     * 而是给主面板 `onStop` 的守卫加一条有限期豁免。谁把顺序改成"等 PANEL 再 showPanel"，
+     * 这条用例会红。
+     */
+    @Test
+    fun t90jp_powerOff_showsPanelWhileStillDesk() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        var modeAtShowPanel: UiMode? = null
+        h.actions.onShowPanel = { modeAtShowPanel = h.controller.uiMode }
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertEquals("拉起主面板那一刻模式必须仍是桌搭（承载后台启动授权）", UiMode.DESK, modeAtShowPanel)
+        assertEquals("落点不许变：必须是主面板", UiMode.PANEL, h.controller.state.value.uiMode)
+        assertTrue("照常熄屏", h.actions.calls.contains("sleep"))
+    }
+
+    /** 关机路径会打开豁免窗口：这段时间里主面板 `onStop` 不该收掉自己。 */
+    @Test
+    fun t90jp_powerOff_opensGuardWindow() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        assertFalse("关机前不该有豁免窗口", h.controller.isShutdownReturnInProgress())
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertTrue("关机结束瞬间窗口仍在（刚发完熄屏命令，主面板可能紧跟着 onStop）", h.controller.isShutdownReturnInProgress())
+    }
+
+    /** 窗口是自过期的：时间一到，90JL8 的守卫必须恢复（否则那个老 bug 会回来）。 */
+    @Test
+    fun t90jp_guardWindow_expiresByItself() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+        assertTrue(h.controller.isShutdownReturnInProgress())
+
+        h.now += ShutdownGuardWindow.WINDOW_MS
+        assertFalse("窗口到点自动关闭，守卫恢复", h.controller.isShutdownReturnInProgress())
+    }
+
+    /** 开关关闭（不做任何动作）时**不许**开窗口：那条路径压根没拉起主面板。 */
+    @Test
+    fun t90jp_powerOff_switchOff_doesNotOpenGuardWindow() = runTest {
+        val h = Harness(this)
+        h.settings = h.settings.copy(autoExitDeskOnShutdown = false)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.controller.dispatch(ModeEvent.PowerOff)
+        advanceUntilIdle()
+
+        assertFalse(h.controller.isShutdownReturnInProgress())
+    }
+
+    /** 正常「回主面板」路径不受影响：落点 PANEL、不熄屏、也不开豁免窗口。 */
+    @Test
+    fun t90jp_returnToConsole_isUnaffected() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.controller.dispatch(ModeEvent.ReturnToConsole)
+        advanceUntilIdle()
+
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+        assertFalse("手动回主面板不熄屏", h.actions.calls.contains("sleep"))
+        assertFalse("手动回主面板不开豁免窗口", h.controller.isShutdownReturnInProgress())
     }
 
     // ------------------------------------------------------------------

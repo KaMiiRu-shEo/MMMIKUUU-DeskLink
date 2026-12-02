@@ -271,6 +271,22 @@ class ModeController(
     /** 当前模式的快捷读法（只需要模式的场景用它）。 */
     val uiMode: UiMode get() = _state.value.uiMode
 
+    /**
+     * 「关机收尾中」的豁免窗口（任务 90JP）。
+     *
+     * 只由 [handlePowerOff] 打开，时间是**自过期**的（见 [ShutdownGuardWindow]）；
+     * 主面板 `onStop` 的守卫用它区分「时钟页盖住了我」和「关机流程正要留下我」。
+     */
+    private val shutdownGuard = ShutdownGuardWindow()
+
+    /**
+     * 现在是否处在「关机收尾中」的豁免窗口里（任务 90JP）。
+     *
+     * 只读：给 [com.mmmikuuu.desklink.ui.MainActivity.onStop] 的守卫用，用来避免把
+     * 关机流程自己拉起的主面板当成「被时钟页盖住」而收掉。
+     */
+    fun isShutdownReturnInProgress(): Boolean = shutdownGuard.isOpen(clock())
+
     // ------------------------------------------------------------------
     // 串行化
     // ------------------------------------------------------------------
@@ -724,6 +740,19 @@ class ModeController(
      *
      * 落点仍然是 [UiMode.PANEL]（由 `ReturnToConsole` 的 `enterConsole()` 写入），
      * 并且**等它真的落到 PANEL 之后才熄屏**（见 [scheduleSleepAfterConsoleSettled]）。
+     *
+     * ### 2026-12-02（任务 90JP）为什么**不**把「等 PANEL 再 showPanel」当修法
+     *
+     * 直觉修法是「先 dispatch → 等 uiMode 变成 PANEL → 再 showPanel」，让守卫不可能看到 DESK。
+     * 真机日志否掉了它：三次关机复现里，主面板的 `START` 都带着
+     * `BAL_ALLOW_VISIBLE_WINDOW` —— 后台启动 Activity 之所以**被允许**，正是因为拉起那一刻
+     * **时钟页还活着、本应用有可见窗口**。若等到 PANEL（那时 `enterConsole()` 已经把时钟页 finish 掉），
+     * 本应用一个可见窗口都没有，这次启动就会退化成「被系统静默拦截 → 只能发通知」；
+     * 而屏幕熄着时，1.2 秒的「是否到前台」判定**必然**失败，更是直接走兜底通知。
+     * 也就是说：现在的「先 showPanel、后 PANEL」顺序是**承载后台启动授权**的，动了就是拆地基。
+     *
+     * 所以真正的修法是给守卫一条**有限期**的豁免（[ShutdownGuardWindow]）：
+     * 顺序一个字不动，只让 `onStop` 守卫别把这条路径上自己拉起的主面板收掉。
      */
     private suspend fun handlePowerOff(extras: List<String>) {
         val settings = settingsProvider()
@@ -741,6 +770,20 @@ class ModeController(
             "PowerOff：电脑已关机（1074）→ **复用「回到主面板」操作**" +
                 "（与悬浮面板点「回到主面板」是同一条事件 ReturnToConsole + 同样的拉起方式）" +
                 (if (extras.isEmpty()) "" else "；注意：追加验收包 $extras 不会传给那条事件")
+        )
+
+        // ④ 任务 90JP（2026-12-02 真机 bug）：从这里到熄屏完成，主面板是**这条关机流程自己拉起的**。
+        //
+        // 为什么需要这个窗口：下面 ①（dispatch）是异步入队，真正把模式写成 PANEL 的 enterConsole()
+        // 要等当前动作跑完才轮到它 —— 真机上「主面板已被拉起、模式还是 DESK」这段有 300–1700ms。
+        // 屏幕亮着时主面板会真的跑到前台，不会 onStop；但屏幕**已熄灭**时主面板一起就立刻 onStop，
+        // 90JL8 的守卫会把它当成「时钟页盖住了主面板」而 finish 掉 → 亮屏只剩系统桌面。
+        // 窗口是自过期的，最长 [ShutdownGuardWindow.WINDOW_MS]，漏关也不会永久关掉那条守卫。
+        shutdownGuard.open(clock())
+        Log.i(
+            TAG,
+            "PowerOff：已开启主面板 onStop 守卫豁免（最长 ${ShutdownGuardWindow.WINDOW_MS}ms）：" +
+                "这段时间模式可能还是 DESK，但这块主面板必须留住"
         )
 
         // ① 与桌面 / 桌搭模式的「回到主面板」完全一致：投递同一条事件。
