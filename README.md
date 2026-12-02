@@ -2,18 +2,13 @@
 
 **用手机远程给电脑开机，电脑开关机时手机自动亮屏/熄屏并切换「桌搭模式」** —— 一台已 root 的 Android 手机 + 一个跑在 Windows 上的常驻小程序。
 
-| 图位 | 文件名（放到 `docs/截图/`） | 建议内容 |
-|---|---|---|
+| 图位  | 文件名（放到 `docs/截图/`）            | 建议内容                                 |
+| --- | ----------------------------- | ------------------------------------ |
 | 图 1 | `docs/截图/readme-01-panel.png` | 主面板：显示「电脑在线 · <电脑名>」+「开机 / 模式切换」两个按钮 |
-| 图 2 | `docs/截图/readme-02-desk.png` | 桌搭模式：翻页时钟铺满整屏 |
+| 图 2 | `docs/截图/readme-02-desk.png`  | 桌搭模式：翻页时钟铺满整屏                        |
 
-> 截好图按上表两个文件名放进 `docs/截图/`，然后把下面这两行取消注释（去掉 `<!--` 和 `-->`），GitHub 上就会显示。
+> 截好图按上表两个文件名放进 `docs/截图/`，然后把下面这两行取消注释（去掉 \`\`），GitHub 上就会显示。  
 > 参考来源：`docs/验收报告/90-截图/S1-在线与PC名.png`（图 1）、`S5-切回桌搭后.png`（图 2）。
-
-<!--
-![主面板](docs/截图/readme-01-panel.png)
-![桌搭模式](docs/截图/readme-02-desk.png)
--->
 
 > 注意：截图里可能有你的电脑名、Wi-Fi 名、token 二维码 —— 公开仓库前请先打码（任务 92 会复核）。
 
@@ -31,14 +26,14 @@
 
 ## 前置条件
 
-| 条件 | 说明 | 不满足会怎样 |
-|---|---|---|
-| **手机已 root** | Magisk / KernelSU 均可，`adb shell su -c id` 要返回 `uid=0(root)` | 冻结、亮屏、ping 全部失效，App 只能看不能做 |
-| Android 12+（API 31+） | 悬浮窗按 Android 12 的新限制实现；`minSdk 26`，但只在 12+ 上验过 | 老系统上悬浮窗行为不保证 |
-| 手机**无锁屏密码** | 设计上要求无密码（本软件不处理解锁） | 亮屏后停在锁屏页，桌搭应用看不到 |
-| Windows 10 / 11 | 电脑端是 Python 冻结成的 exe | — |
-| 电脑已配置 WOL | BIOS 开 Wake-on-LAN、关 ErP；网卡开「Wake on Magic Packet」；**有线**接入 | 「开机」按钮发得出包，但电脑不醒 |
-| 手机与电脑**同一局域网** | 同一个路由器/AP，能互相 ping 通 | 面板显示「离线」，唤醒包到不了电脑 |
+| 条件                   | 说明                                                          | 不满足会怎样                     |
+| -------------------- | ----------------------------------------------------------- | -------------------------- |
+| **手机已 root**         | Magisk / KernelSU 均可，`adb shell su -c id` 要返回 `uid=0(root)` | 冻结、亮屏、ping 全部失效，App 只能看不能做 |
+| Android 12+（API 31+） | 悬浮窗按 Android 12 的新限制实现；`minSdk 26`，但只在 12+ 上验过              | 老系统上悬浮窗行为不保证               |
+| 手机**无锁屏密码**          | 设计上要求无密码（本软件不处理解锁）                                          | 亮屏后停在锁屏页，桌搭应用看不到           |
+| Windows 10 / 11      | 电脑端是 Python 冻结成的 exe                                        | —                          |
+| 电脑已配置 WOL            | BIOS 开 Wake-on-LAN、关 ErP；网卡开「Wake on Magic Packet」；**有线**接入 | 「开机」按钮发得出包，但电脑不醒           |
+| 手机与电脑**同一局域网**       | 同一个路由器/AP，能互相 ping 通                                        | 面板显示「离线」，唤醒包到不了电脑          |
 
 > 端口固定：服务 `8765`（手机连这个）、本机控制台 `8766`（只有电脑自己能开）。两个端口都要空着。
 
@@ -53,7 +48,7 @@
 
 **成功判据**：托盘区出现 DeskLink 图标；浏览器打开教程页，页面上有「先把手机连上这台电脑」「确认端口与 token」两节；exe 同目录多出 `config.json` 与 `logs\agent.log` 两份文件。
 
-> token 就是这套系统的钥匙（拿到它 = 能开你的机、能冻结你的应用）。教程页的 token 默认打码，点「显示」看、点「复制」复制。**不要贴到群里、不要提交进 Git。**
+> token 就是这套系统的钥匙（拿到它 = 能开你的机、能冻结你的应用）。教程页的 token 默认打码，点「显示」看、点「复制」复制。**不要贴到群里、不要提交进 Git。**  
 > 想换 token：控制台 → 设置 → token 行点「生成」（32 位十六进制，自动复制到剪贴板），保存后手机侧要重新填。
 
 ### ① 装 APK
@@ -70,7 +65,7 @@ adb install -r dist\MMMIKUUU-0.14.0-debug.apk
 
 ### ② 给悬浮窗权限（「显示在其他应用上层」）
 
-手机：设置 → 应用管理 → MMMIKUUU → 权限 → **显示在其他应用上层 / 悬浮窗** → 允许。
+手机：设置 → 应用管理 → MMMIKUUU → 权限 → **显示在其他应用上层 / 悬浮窗** → 允许。  
 懒人版（数据线接着时）：
 
 ```powershell
@@ -80,7 +75,7 @@ adb shell appops get com.mmmikuuu.desklink SYSTEM_ALERT_WINDOW
 
 **成功判据**：第二条命令输出里有 `SYSTEM_ALERT_WINDOW: allow`；回到手机桌面，**从屏幕左边缘向内滑一下**，能弹出「控制面板」小卡片（里面有「开机」「模式切换」两个按钮）。
 
-> 这个入口是**隐形**的：一列 20dp 宽、整屏高、完全透明的热区（`dumpsys window` 里能看到 `mAttrs={(0,138)(70x2897)` 这样一个窗口），所以屏幕上看不到小条，属正常。
+> 这个入口是**隐形**的：一列 20dp 宽、整屏高、完全透明的热区（`dumpsys window` 里能看到 `mAttrs={(0,138)(70x2897)` 这样一个窗口），所以屏幕上看不到小条，属正常。  
 > 小米/HyperOS 还要额外开两个：设置 → 应用设置 → MMMIKUUU → **后台弹出界面**（允许）、**自启动**（允许）。不开的话，权限是通的但面板弹不出来。
 
 ### ③ 给通知权限
@@ -105,15 +100,15 @@ adb shell dumpsys package com.mmmikuuu.desklink | findstr POST_NOTIFICATIONS
 
 **手动填**（扫码不行时）：设置 → 连接，填三格：
 
-| 字段 | 填什么 |
-|---|---|
+| 字段    | 填什么                                                      |
+| ----- | -------------------------------------------------------- |
 | PC 地址 | 电脑的局域网 IP，`ipconfig` 里「以太网」那块的 IPv4 地址（例：`<PC_IP>`） |
-| WS 端口 | `8765`（没改过就别动） |
-| token | 第 0 步复制的 32 位十六进制 |
+| WS 端口 | `8765`（没改过就别动）                                           |
+| token | 第 0 步复制的 32 位十六进制                                        |
 
 **成功判据**：主面板「连接状态」**3 秒内**从「离线/错误」变成「**电脑在线**」，并显示「电脑：<你的电脑名>」；扫码成功时顶部还会弹一条「已导入并重连：<ip>:<端口>」。
 
-> 想验证电脑侧到底在不在：电脑上 `curl.exe -s http://127.0.0.1:8766/api/status` 应返回 `"running": true`。
+> 想验证电脑侧到底在不在：电脑上 `curl.exe -s http://127.0.0.1:8766/api/status` 应返回 `"running": true`。  
 > 这个地址只绑本机回环（127.0.0.1），返回里带明文 token —— 只在自己电脑上看，别截图外发。
 
 ### ⑤ 填唤醒 MAC 与广播地址
@@ -128,7 +123,7 @@ getmac /v
 
 看「以太网」那一行的物理地址，形如 `AA-BB-CC-DD-EE-FF`，填进手机时用冒号：`AA:BB:CC:DD:EE:FF`。
 
-2. 算广播地址：看 `ipconfig` 的 IPv4 地址与子网掩码。
+1. 算广播地址：看 `ipconfig` 的 IPv4 地址与子网掩码。
 
 ```powershell
 ipconfig
@@ -136,7 +131,7 @@ ipconfig
 
 IPv4 `<PC_IP>` + 掩码 `255.255.255.0` → 网段是 `<网段>` → **广播地址 `<BROADCAST_IP>`**（把最后一段换成 255）。
 
-3. 手机：设置 → 唤醒，填「唤醒 MAC」「广播地址」，顺便确认「就绪端口」（默认 `3389`；本机装了远程桌面/共享建议填 `445`）。
+1. 手机：设置 → 唤醒，填「唤醒 MAC」「广播地址」，顺便确认「就绪端口」（默认 `3389`；本机装了远程桌面/共享建议填 `445`）。
 
 **成功判据**：两条一起验 —— 手机点「开机」后，电脑端**真的起来了**；手机上依次看到「已发送唤醒包，等待电脑就绪…（第 N 次探测）」→「**电脑已就绪**」→ 过渡页自动收掉。
 
@@ -160,12 +155,12 @@ adb shell dumpsys package cn.youxiao.flitik | findstr suspended
 
 手机：设置 → **「保活（四道门）」** 分组，从上到下四行：
 
-| 行 | 要做到 |
-|---|---|
-| 电池优化白名单 | 点进去 → 选「允许」→ 回来这行显示 **已加入** |
-| 自启动管理 | 点进去 → 允许本应用自启（小米：应用设置 → 授权管理 → 自启动） |
-| 后台弹出界面 | HyperOS 特有，允许（见 ② 的说明） |
-| 省电策略 | 改成「无限制」（设置 → 应用管理 → MMMIKUUU → 省电策略） |
+| 行       | 要做到                                  |
+| ------- | ------------------------------------ |
+| 电池优化白名单 | 点进去 → 选「允许」→ 回来这行显示 **已加入**          |
+| 自启动管理   | 点进去 → 允许本应用自启（小米：应用设置 → 授权管理 → 自启动）  |
+| 后台弹出界面  | HyperOS 特有，允许（见 ② 的说明）               |
+| 省电策略    | 改成「无限制」（设置 → 应用管理 → MMMIKUUU → 省电策略） |
 
 **成功判据**：**重启手机**（不做别的操作），30 秒内——回到桌面从左边缘向内滑能拉出控制面板、通知栏有「点此打开控制面板」、主面板「连接状态」显示「电脑在线」。用命令复核服务是否自启：
 
@@ -173,7 +168,7 @@ adb shell dumpsys package cn.youxiao.flitik | findstr suspended
 adb shell "dumpsys activity services com.mmmikuuu.desklink | grep -E 'ServiceRecord|isForeground'"
 ```
 
-应看到 `com.mmmikuuu.desklink/.service.CoreService` 且 `isForeground=true`。
+应看到 `com.mmmikuuu.desklink/.service.CoreService` 且 `isForeground=true`。  
 （注意：`grep` 写在**引号里面**，它是在手机上执行的；Android 没有 `findstr`。）
 
 > ⚠️ **重装 App 之后这四道门会被系统清掉**（尤其 `adb install -r` 之后），要回来重新走一遍 ⑦。这是 Android 的行为，不是 App 的 bug。
@@ -182,14 +177,14 @@ adb shell "dumpsys activity services com.mmmikuuu.desklink | grep -E 'ServiceRec
 
 ## 日常怎么用
 
-| 场景 | 怎么做 | 会发生什么 |
-|---|---|---|
-| **出门前** | 手机主面板点「**开机**」 | 发魔术包 → 等端口通 → 过渡页自动收起 → 直接进桌搭模式 |
-| **回家/电脑开机后** | 什么都不用做 | 手机自动亮屏 → 解冻应用 → 后台先起、前台置顶 → 进桌搭 |
-| **要用电脑干正事** | 点「**桌面模式**」（主面板或悬浮面板的切换键） | 桌搭应用被冻结、回到普通桌面；再点「桌搭模式」就回来 |
-| **应用卡住/想全部放出来** | 主面板右上角「⋯」→「**全部解冻（应急）**」 | 逐个包解冻并显示结果，桌搭以外的应用也能一起放出来 |
-| **想临时开面板** | 从屏幕左边缘向内滑 / 点通知「点此打开控制面板」 | 面板弹出，10 秒不动或点面板外面自动收起 |
-| **电脑关机** | 正常点开始菜单关机 | 手机 3 秒内出「电脑正在关机…」→ 冻结 → 回面板 → 熄屏 |
+| 场景              | 怎么做                       | 会发生什么                            |
+| --------------- | ------------------------- | -------------------------------- |
+| **出门前**         | 手机主面板点「**开机**」            | 发魔术包 → 等端口通 → 过渡页自动收起 → 直接进桌搭模式  |
+| **回家/电脑开机后**    | 什么都不用做                    | 手机自动亮屏 → 解冻应用 → 后台先起、前台置顶 → 进桌搭  |
+| **要用电脑干正事**     | 点「**桌面模式**」（主面板或悬浮面板的切换键） | 桌搭应用被冻结、回到普通桌面；再点「桌搭模式」就回来       |
+| **应用卡住/想全部放出来** | 主面板右上角「⋯」→「**全部解冻（应急）**」  | 逐个包解冻并显示结果，桌搭以外的应用也能一起放出来        |
+| **想临时开面板**      | 从屏幕左边缘向内滑 / 点通知「点此打开控制面板」 | 面板弹出，10 秒不动或点面板外面自动收起            |
+| **电脑关机**        | 正常点开始菜单关机                 | 手机 3 秒内出「电脑正在关机…」→ 冻结 → 回面板 → 熄屏 |
 
 > 关掉浏览器标签**不会**退出电脑端：8765/8766 只在托盘右键「退出」（或 Ctrl+C、系统关机）时释放。
 
@@ -217,7 +212,7 @@ ipconfig
 
 - ① 打不开 → 电脑端没起，回第 0 步；托盘图标在但页面打不开 → 8766 被占用，见 ② 的处理方式。
 - ② 输出里有 `LISTENING` 且 PID 不是 DeskLinkAgent → 那个程序占了 8765，关掉它，或把 `config.json` 的 `port` 改成别的（手机侧 WS 端口要同步改）。
-- ③ 没有输出 → 规则没建，管理员 PowerShell 跑：
+- ③ 没有输出 → 规则没建，管理员 PowerShell 跑：  
   `netsh advfirewall firewall add rule name="DeskLink 8765" dir=in action=allow protocol=TCP localport=8765`
 - ④ 手机是 `<网段>`、电脑是 `<另一网段>` → 不在同一网段（双路由/中继常见），换到同一个 Wi-Fi。
 - 面板提示「token 不对 / 401」→ token 不一致：电脑端设置页点「生成」重发一个，手机扫码或手填。
@@ -256,6 +251,8 @@ adb shell "dumpsys window windows | grep -A2 desklink"
 
 - ① 不是 `allow` → 回第 ② 步重新授权。
 - ② 没有输出 → 服务被系统杀了：设置 → 保活（四道门）四行重做一遍；小米还要单独允许「后台弹出界面」。
+  |   |   |
+  | - | - |
 - ③ 没有那个窗口 → 悬浮窗权限有、但窗口没加上，重启 App 一次；日志里 `adb logcat -d | grep "隐形热区"` 会有 `请求显示隐形热区（...）：id=sidebar ... 完全透明`。
 - 有窗口、滑了没反应 → 大概率是「后台弹出界面」被挡（HyperOS）：打开它，然后**杀掉 App 重开**（改权限后必须重启进程才生效）。
 - **App 主面板在前台时热区是主动隐藏的**（日志：`请求隐藏边缘入口（隐形热区）`），这是设计——避免它挡住你自己的按钮。退到桌面或别的 App 再滑。
@@ -277,7 +274,10 @@ Get-WinEvent -FilterHashtable @{LogName='System'; Id=1074} -MaxEvents 5 | Format
 - ① 是 `false` → 用**管理员身份**重新启动 `DeskLinkAgent.exe`（订阅系统日志要权限）：托盘右键「退出」，再右键 exe「以管理员身份运行」。
 - ② 有 1074 但手机没动 → 手机与电脑的连接断了：看面板是不是「离线」；断链 8 秒后手机会自己按「电脑没了」处理（冻结 + 回面板），这也算兜底成功。
 - ② 没有 1074 → 这台电脑不是「正常关机」（长按电源键、拔电、蓝屏都不产生 1074），见「已知限制」第 1、2 条。
+  |   |   |
+  | - | - |
 - 想验手机这一侧是否正常：控制台 → 日志，或 `adb logcat -d | findstr "power.off"`，正常会看到收到 `power.off` 后 2 秒内开始冻结。
+
 
 ### 5. 重启手机后配置丢了 / 服务不自启
 
@@ -316,6 +316,7 @@ adb shell "dumpsys package com.mmmikuuu.desklink | grep -o 'stopped=[a-z]*'"
 
 ---
 
+
 ## 目录结构
 
 ```
@@ -350,12 +351,12 @@ dist/        构建产物（APK / exe / zip）。不入 Git，由上面的命令
 
 ### 环境
 
-| 东西 | 本机实测位置 | 说明 |
-|---|---|---|
-| JDK 17 | `<JDK_HOME>\17` | `android/gradle.properties` 里 `org.gradle.java.home` 指过去，不依赖系统 `JAVA_HOME` |
-| Android SDK | `<ANDROID_SDK>\Sdk` | 需要 `platforms;android-34`、`build-tools;34.0.0`、`platform-tools`；`android/local.properties` 里写 `sdk.dir` |
-| Python | 3.12.10，项目内 `.venv` | `py -3.12 -m venv .venv` → `.venv\Scripts\python.exe -m pip install -r pc_agent\requirements.txt` |
-| adb | `<PLATFORM_TOOLS>` | 手机开「USB 调试」或「无线调试」 |
+| 东西          | 本机实测位置              | 说明                                                                                                      |
+| ----------- | ------------------- | ------------------------------------------------------------------------------------------------------- |
+| JDK 17      | `<JDK_HOME>\17`        | `android/gradle.properties` 里 `org.gradle.java.home` 指过去，不依赖系统 `JAVA_HOME`                              |
+| Android SDK | `<ANDROID_SDK>\Sdk`    | 需要 `platforms;android-34`、`build-tools;34.0.0`、`platform-tools`；`android/local.properties` 里写 `sdk.dir` |
+| Python      | 3.12.10，项目内 `.venv` | `py -3.12 -m venv .venv` → `.venv\Scripts\python.exe -m pip install -r pc_agent\requirements.txt`       |
+| adb         | `<PLATFORM_TOOLS>` | 手机开「USB 调试」或「无线调试」                                                                                      |
 
 一条命令自检（不通过会逐条列出来）：
 
@@ -407,11 +408,11 @@ PyInstaller 直接产出 `dist\DeskLinkAgent.exe`（本机 **19,279,701 字节**
 
 ### 打包产物
 
-| 产物 | 怎么来 | 进 Git 吗 |
-|---|---|---|
-| `dist\MMMIKUUU-0.14.0-debug.apk` | `assembleDebug` 后复制改名 | ❌ 不进（`.gitignore` 排除 `dist/`、`*.apk`） |
-| `dist\DeskLinkAgent\` + `DeskLinkAgent-onedir.zip` | `scripts\build-exe.ps1` | ❌ 不进 |
-| `dist\DeskLinkAgent-单文件.exe` | `desklink-onefile.spec` 打完后改名 | ❌ 不进 |
+| 产物                                                 | 怎么来                           | 进 Git 吗                               |
+| -------------------------------------------------- | ----------------------------- | ------------------------------------- |
+| `dist\MMMIKUUU-0.14.0-debug.apk`                   | `assembleDebug` 后复制改名         | ❌ 不进（`.gitignore` 排除 `dist/`、`*.apk`） |
+| `dist\DeskLinkAgent\` + `DeskLinkAgent-onedir.zip` | `scripts\build-exe.ps1`       | ❌ 不进                                  |
+| `dist\DeskLinkAgent-单文件.exe`                       | `desklink-onefile.spec` 打完后改名 | ❌ 不进                                  |
 
 **产物一律不入库**，发布时挂在 GitHub Release 附件里。仓库里只放源码、脚本和文档。
 
@@ -421,11 +422,11 @@ PyInstaller 直接产出 `dist\DeskLinkAgent.exe`（本机 **19,279,701 字节**
 
 三个数字不是一回事，别以为装错了：
 
-| 数字 | 本版值 | 从哪看 |
-|---|---|---|
-| 手机端版本 | `0.14.0`（versionCode 14） | 手机 设置 → 应用管理 → MMMIKUUU；或 `adb shell dumpsys package com.mmmikuuu.desklink \| findstr version` |
-| 电脑端文件版本 | `0.1.0` | 右键 `DeskLinkAgent.exe` → 属性 → 详细信息 |
-| 接口版本 `agentVersion` | `1.0` | `curl http://127.0.0.1:8766/api/status` 的返回里 |
+| 数字                  | 本版值                      | 从哪看                                                                                            |
+| ------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
+| 手机端版本               | `0.14.0`（versionCode 14） | 手机 设置 → 应用管理 → MMMIKUUU；或 `adb shell dumpsys package com.mmmikuuu.desklink \| findstr version` |
+| 电脑端文件版本             | `0.1.0`                  | 右键 `DeskLinkAgent.exe` → 属性 → 详细信息                                                             |
+| 接口版本 `agentVersion` | `1.0`                    | `curl http://127.0.0.1:8766/api/status` 的返回里                                                   |
 
 `agentVersion` 是**协议/接口**的版本（握手时上报），跟文件版本各自独立演进。
 
@@ -433,15 +434,15 @@ PyInstaller 直接产出 `dist\DeskLinkAgent.exe`（本机 **19,279,701 字节**
 
 ## 文档
 
-| 文档 | 内容 |
-|---|---|
-| [任务书.md](任务书.md) | 技术设计书 v1.2：字段名、状态机、协议的唯一权威来源 |
-| [PLAN.md](PLAN.md) | 实施计划（任务卡、契约、验收口径） |
-| [FEASIBILITY.md](FEASIBILITY.md) | 可行性复核与 F-01…F-22 问题清单 |
-| [docs/SETUP.md](docs/SETUP.md) | 环境安装（SDK / Python / 真机 / 防火墙 / WOL） |
-| [docs/acceptance.md](docs/acceptance.md) | 验收索引：每张卡判据 + 指向 `docs/验收报告/` 的真实输出 |
-| [docs/工作流程/](docs/工作流程/) | 逐卡任务书（含提示词与验收标准） |
-| [docs/验收报告/](docs/验收报告/) | 每张卡的验收报告与真机截图 |
+| 文档                                       | 内容                                  |
+| ---------------------------------------- | ----------------------------------- |
+| [任务书.md](任务书.md)                         | 技术设计书 v1.2：字段名、状态机、协议的唯一权威来源        |
+| [PLAN.md](PLAN.md)                       | 实施计划（任务卡、契约、验收口径）                   |
+| [FEASIBILITY.md](FEASIBILITY.md)         | 可行性复核与 F-01…F-22 问题清单               |
+| [docs/SETUP.md](docs/SETUP.md)           | 环境安装（SDK / Python / 真机 / 防火墙 / WOL） |
+| [docs/acceptance.md](docs/acceptance.md) | 验收索引：每张卡判据 + 指向 `docs/验收报告/` 的真实输出  |
+| [docs/工作流程/](docs/工作流程/)                 | 逐卡任务书（含提示词与验收标准）                    |
+| [docs/验收报告/](docs/验收报告/)                 | 每张卡的验收报告与真机截图                       |
 
 ## 许可
 
