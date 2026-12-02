@@ -32,6 +32,12 @@ pytest-cache-files-*/
 pytest-of-*/
 .pytest-*/
 
+# pip 的中间目录（pip install 在仓库根目录跑时会留下，任务 91 实测遇到）
+pip-build-tracker-*/
+pip-ephem-wheel-cache-*/
+pip-install-*/
+pip-unpack-*/
+
 # 本机环境备份与测试脚手架（不属于交付物）
 *-acl-recovery/
 .venvlib/
