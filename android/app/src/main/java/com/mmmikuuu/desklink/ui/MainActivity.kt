@@ -289,27 +289,28 @@ class MainActivity : ComponentActivity() {
         // 看起来像「退出时钟又跳回了另一个 App」。onStop 发生在时钟页真正盖住本页之后，
         // 此刻 finish() 不会露出系统桌面，也不会再有这个窗口。
         //
-        // 任务 90JP（2026-12-02 真机 bug）：**同一段 onStop 也会发生在关机路径上**。
-        // 电脑关机时状态机先投递 ReturnToConsole（异步入队，模式还是 DESK）再拉起本页；
-        // 屏幕若已熄灭，本页一起来就立刻 onStop —— 旧代码会把「关机流程自己拉起、正要留给
-        // 用户亮屏看到的那块主面板」当成「被时钟页盖住的主面板」收掉，结果亮屏只剩系统桌面。
-        // 所以这里改用纯函数 [consoleStopAction] 判断：关机收尾中（有限期豁免窗口）只留不收。
+        // 任务 90JP（2026-12-02 真机 bug）：**同一段 onStop 也会发生在"回主面板"的两条自动路径上**。
+        // ① 电脑关机：状态机先投递 ReturnToConsole（异步入队，模式还是 DESK）再拉起本页；
+        // ② 电脑端消失 / 断链：状态机先拉起本页，再收时钟页、最后才落 PANEL。
+        // 两条路上屏幕若已熄灭，本页一起来就立刻 onStop —— 旧代码会把「状态机自己拉起、正要留给
+        // 用户看到的那块主面板」当成「被时钟页盖住的主面板」收掉，结果只剩系统桌面。
+        // 所以这里改用纯函数 [consoleStopAction] 判断：回主面板途中（有限期豁免窗口）只留不收。
         val controller = ModeController.get(this)
         when (
             consoleStopAction(
                 uiMode = controller.state.value.uiMode,
                 consoleFinished = consoleFinished,
-                shutdownReturning = controller.isShutdownReturnInProgress()
+                consoleReturning = controller.isConsoleReturnInProgress()
             )
         ) {
             ConsoleStopAction.FINISH ->
                 finishConsole("时钟页已盖住本页（桌搭模式），主面板退出任务，避免退出时钟时被翻出来")
 
-            ConsoleStopAction.SHUTDOWN_RETURNING ->
+            ConsoleStopAction.CONSOLE_RETURNING ->
                 Log.i(
                     TAG,
-                    "控制台退场豁免：关机收尾中（模式仍是桌搭，但这块主面板是关机流程自己拉起、" +
-                        "要留给用户亮屏看到的）→ 不结束主面板"
+                    "控制台退场豁免：正在回主面板（关机 / 断链）中，模式仍是桌搭，" +
+                        "但这块主面板是状态机自己拉起、要留给用户看到的 → 不结束主面板"
                 )
 
             ConsoleStopAction.ALREADY_FINISHED,
@@ -522,21 +523,22 @@ class MainActivity : ComponentActivity() {
      */
     private fun finishConsole(reason: String) {
         if (consoleFinished) return
-        // 任务 90JP（2026-12-02）：关机收尾中**任何**「主面板自己收尾」都要跳过。
+        // 任务 90JP（2026-12-02）：**正在回主面板**（关机 / 断链）时，任何「主面板自己收尾」都要跳过。
         //
         // 为什么放在这个唯一入口上，而不是只改 onStop 那一处：真机复验时发现还有第二条收尾路径
-        // —— 90A 的 `ModeController.state` 观察者（「桌搭动作已完成」那条）。关机时主面板是在
-        // `handlePowerOff` 还持有动作锁（busy=true）时被拉起的，等 busy 落回 false、模式却仍是
-        // DESK（ReturnToConsole 还排在队列里），那条观察者就会把这块面板收掉。
-        // 它和 onStop 守卫是同一个根因的两个出口，只堵一个等于没堵（2026-12-02 真机两次复验：
+        // —— 90A 的 `ModeController.state` 观察者（「桌搭动作已完成」那条）。主面板是在
+        // 状态机还持有动作锁（busy=true）时被拉起的，等 busy 落回 false、模式却仍是
+        // DESK（PANEL 要等这条动作跑完才写入），那条观察者就会把这块面板收掉。
+        // 它和 onStop 守卫是同一个根因的两个出口，只堵一个等于没堵（2026-12-02 真机三次复验：
         // 屏幕熄灭走 onStop 那条；屏幕常亮走这条）。
         //
-        // 豁免是有期限的（见 ShutdownGuardWindow，最长 6 秒），时间一到所有收尾语义恢复原样。
+        // 豁免是有期限的（见 ConsoleReturnGuardWindow：关机 6 秒 / 断链 2.5 秒），
+        // 时间一到所有收尾语义恢复原样。
         val controller = ModeController.get(this)
-        if (controller.isShutdownReturnInProgress()) {
+        if (controller.isConsoleReturnInProgress()) {
             Log.i(
                 TAG,
-                "控制台退场豁免（${reason}）：关机收尾中 → 不结束主面板（这块面板要留给用户亮屏看到）"
+                "控制台退场豁免（${reason}）：正在回主面板（关机 / 断链）中 → 不结束主面板（这块面板要留给用户看到）"
             )
             return
         }

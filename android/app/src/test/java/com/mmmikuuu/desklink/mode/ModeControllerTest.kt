@@ -454,12 +454,12 @@ class ModeControllerTest {
         val h = Harness(this)
         h.controller.dispatch(ModeEvent.EnterDesk)
         advanceUntilIdle()
-        assertFalse("关机前不该有豁免窗口", h.controller.isShutdownReturnInProgress())
+        assertFalse("关机前不该有豁免窗口", h.controller.isConsoleReturnInProgress())
 
         h.controller.dispatch(ModeEvent.PowerOff)
         advanceUntilIdle()
 
-        assertTrue("关机结束瞬间窗口仍在（刚发完熄屏命令，主面板可能紧跟着 onStop）", h.controller.isShutdownReturnInProgress())
+        assertTrue("关机结束瞬间窗口仍在（刚发完熄屏命令，主面板可能紧跟着 onStop）", h.controller.isConsoleReturnInProgress())
     }
 
     /** 窗口是自过期的：时间一到，90JL8 的守卫必须恢复（否则那个老 bug 会回来）。 */
@@ -471,10 +471,10 @@ class ModeControllerTest {
 
         h.controller.dispatch(ModeEvent.PowerOff)
         advanceUntilIdle()
-        assertTrue(h.controller.isShutdownReturnInProgress())
+        assertTrue(h.controller.isConsoleReturnInProgress())
 
-        h.now += ShutdownGuardWindow.WINDOW_MS
-        assertFalse("窗口到点自动关闭，守卫恢复", h.controller.isShutdownReturnInProgress())
+        h.now += ConsoleReturnGuardWindow.SHUTDOWN_WINDOW_MS
+        assertFalse("窗口到点自动关闭，守卫恢复", h.controller.isConsoleReturnInProgress())
     }
 
     /** 开关关闭（不做任何动作）时**不许**开窗口：那条路径压根没拉起主面板。 */
@@ -488,7 +488,7 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.PowerOff)
         advanceUntilIdle()
 
-        assertFalse(h.controller.isShutdownReturnInProgress())
+        assertFalse(h.controller.isConsoleReturnInProgress())
     }
 
     /** 正常「回主面板」路径不受影响：落点 PANEL、不熄屏、也不开豁免窗口。 */
@@ -503,7 +503,7 @@ class ModeControllerTest {
 
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
         assertFalse("手动回主面板不熄屏", h.actions.calls.contains("sleep"))
-        assertFalse("手动回主面板不开豁免窗口", h.controller.isShutdownReturnInProgress())
+        assertFalse("手动回主面板不开豁免窗口", h.controller.isConsoleReturnInProgress())
     }
 
     // ------------------------------------------------------------------
@@ -1303,9 +1303,40 @@ class ModeControllerTest {
         h.controller.dispatch(ModeEvent.WsDown)
         advanceUntilIdle()
 
-        // 90JL8：断链回面板不主动拉起主面板 → 没有页面接盘，任务一起移除
-        assertEquals("断链落点是主面板，时钟页必须一起收（连任务移除）", listOf("hide+removeTask"), h.actions.clockCalls)
+        // 90JP 第二轮（2026-12-02 使用者拍板）：断链也把主面板拉到前台 → 有页面接盘，
+        // 时钟页**只 finish 自己**，绝不能再删任务（删了会把刚起来的主面板一起拔掉）。
+        assertTrue("必须先拉起主面板（否则露出来的是系统桌面）", h.actions.calls.contains("panel"))
+        assertEquals("有主面板接盘 → 时钟页只关自己", listOf("hide"), h.actions.clockCalls)
         assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /** 断链时主面板**没**拉起来：仍然连任务一起移除，避免最近任务里留一张空卡片（90JL8 的原始理由）。 */
+    @Test
+    fun t90jp_wsDown_panelFailed_stillRemovesTask() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+        h.actions.clockCalls.clear()
+        h.actions.panelQueue.addLast(PanelOutcome(PanelMethod.FAILED, "测试：断链时拉起被拦"))
+
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+
+        assertEquals("没人接盘 → 必须连任务移除", listOf("hide+removeTask"), h.actions.clockCalls)
+        assertEquals(UiMode.PANEL, h.controller.state.value.uiMode)
+    }
+
+    /** 断链不是关机：**不许**熄屏（网络抖一下就把屏幕灭了，那是另一个 bug）。 */
+    @Test
+    fun t90jp_wsDown_neverSleepsScreen() = runTest {
+        val h = Harness(this)
+        h.controller.dispatch(ModeEvent.EnterDesk)
+        advanceUntilIdle()
+
+        h.controller.dispatch(ModeEvent.WsDown)
+        advanceUntilIdle()
+
+        assertFalse("断链不许熄屏", h.actions.calls.contains("sleep"))
     }
 
     /** ③ 应急解冻是安全绳，落点 PANEL，时钟页也要收。 */

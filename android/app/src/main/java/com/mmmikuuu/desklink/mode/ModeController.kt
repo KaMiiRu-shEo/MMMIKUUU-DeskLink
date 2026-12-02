@@ -272,20 +272,21 @@ class ModeController(
     val uiMode: UiMode get() = _state.value.uiMode
 
     /**
-     * 「关机收尾中」的豁免窗口（任务 90JP）。
+     * 「正在回主面板」的豁免窗口（任务 90JP）。
      *
-     * 只由 [handlePowerOff] 打开，时间是**自过期**的（见 [ShutdownGuardWindow]）；
-     * 主面板 `onStop` 的守卫用它区分「时钟页盖住了我」和「关机流程正要留下我」。
+     * 由 [handlePowerOff]（关机）与 [handleWsDown]（断链回面板）各打开一次，
+     * 时间是**自过期**的（见 [ConsoleReturnGuardWindow]）；
+     * 主面板 `onStop` 的守卫用它区分「时钟页盖住了我」和「回主面板的动作正要留下我」。
      */
-    private val shutdownGuard = ShutdownGuardWindow()
+    private val consoleReturnGuard = ConsoleReturnGuardWindow()
 
     /**
-     * 现在是否处在「关机收尾中」的豁免窗口里（任务 90JP）。
+     * 现在是否处在「正在回主面板」的豁免窗口里（任务 90JP）。
      *
-     * 只读：给 [com.mmmikuuu.desklink.ui.MainActivity.onStop] 的守卫用，用来避免把
-     * 关机流程自己拉起的主面板当成「被时钟页盖住」而收掉。
+     * 只读：给 [com.mmmikuuu.desklink.ui.MainActivity.onStop] 与 `finishConsole` 的守卫用，
+     * 用来避免把自己拉起的主面板当成「被时钟页盖住」而收掉。
      */
-    fun isShutdownReturnInProgress(): Boolean = shutdownGuard.isOpen(clock())
+    fun isConsoleReturnInProgress(): Boolean = consoleReturnGuard.isOpen(clock())
 
     // ------------------------------------------------------------------
     // 串行化
@@ -772,17 +773,17 @@ class ModeController(
                 (if (extras.isEmpty()) "" else "；注意：追加验收包 $extras 不会传给那条事件")
         )
 
-        // ④ 任务 90JP（2026-12-02 真机 bug）：从这里到熄屏完成，主面板是**这条关机流程自己拉起的**。
+        // 任务 90JP（2026-12-02 真机 bug）：从这里到熄屏完成，主面板是**这条关机流程自己拉起的**。
         //
         // 为什么需要这个窗口：下面 ①（dispatch）是异步入队，真正把模式写成 PANEL 的 enterConsole()
         // 要等当前动作跑完才轮到它 —— 真机上「主面板已被拉起、模式还是 DESK」这段有 300–1700ms。
         // 屏幕亮着时主面板会真的跑到前台，不会 onStop；但屏幕**已熄灭**时主面板一起就立刻 onStop，
         // 90JL8 的守卫会把它当成「时钟页盖住了主面板」而 finish 掉 → 亮屏只剩系统桌面。
-        // 窗口是自过期的，最长 [ShutdownGuardWindow.WINDOW_MS]，漏关也不会永久关掉那条守卫。
-        shutdownGuard.open(clock())
+        // 窗口是自过期的，最长 [ConsoleReturnGuardWindow.SHUTDOWN_WINDOW_MS]，漏关也不会永久关掉那条守卫。
+        consoleReturnGuard.open(clock(), ConsoleReturnGuardWindow.SHUTDOWN_WINDOW_MS)
         Log.i(
             TAG,
-            "PowerOff：已开启主面板 onStop 守卫豁免（最长 ${ShutdownGuardWindow.WINDOW_MS}ms）：" +
+            "PowerOff：已开启主面板收尾豁免（最长 ${ConsoleReturnGuardWindow.SHUTDOWN_WINDOW_MS}ms）：" +
                 "这段时间模式可能还是 DESK，但这块主面板必须留住"
         )
 
@@ -1016,10 +1017,44 @@ class ModeController(
             return
         }
 
-        // 任务 90JL：断链也要把时钟页收掉 —— 落点是 PANEL，时钟页不能留在屏幕上。
-        // 90JL8：断链回面板不主动拉起主面板，没有页面接盘 → 连任务一起移除，
-        // 否则最近任务里会留下一个空的 DeskLink 卡片（真机实测）。
-        actions.hideClock(removeTask = true)
+        // 任务 90JP 第二轮（2026-12-02 使用者拍板「断链也回主面板」）：
+        // 90JL8 当年是「不拉主面板 → 没有页面接盘 → 连任务一起移除」，结果时钟页一关，
+        // 露出来的是**系统桌面**（真机实测：21:21:59 断链，桌面一直亮到 21:22:48 用户手动开面板）。
+        // 现在反过来：**先把主面板拉到前台，再收时钟页**，于是
+        // ① 露出来的就是主面板；② 有时钟页接盘，时钟页可以只 finish 自己、不必删任务。
+        //
+        // 顺序与关机路径**完全一致**，理由也一样：拉起那一刻时钟页还活着、本应用有可见窗口，
+        // 后台启动才拿得到 BAL_ALLOW_VISIBLE_WINDOW；先收时钟页再去拉，就会被系统静默拦截。
+        //
+        // 窗口：这条链全部在同一个动作里跑完（showPanel ≤1.2s + 收时钟 + 冻结 + setUiMode），
+        // 真机实测 0.4–1.5 秒，所以窗口比关机那条短（[ConsoleReturnGuardWindow.WS_DOWN_WINDOW_MS]）。
+        consoleReturnGuard.open(clock(), ConsoleReturnGuardWindow.WS_DOWN_WINDOW_MS)
+        val panel = try {
+            actions.showPanel()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "WsDown：拉起主面板抛异常：${e.message}")
+            null
+        }
+        // 只有「真的到前台（ACTIVITY）」才算有人接盘；全屏通知 / 失败 都不算 ——
+        // 那两种情况下任务里没有活着的页面，仍然要连任务一起移除，否则最近任务里留下空卡片。
+        val panelAlive = panel?.method == PanelMethod.ACTIVITY
+        if (panelAlive) {
+            Log.i(
+                TAG,
+                "WsDown：已把主面板拉到前台（方式=${panel.method}）→ 时钟页只关自己（任务交给主面板）"
+            )
+        } else {
+            Log.w(
+                TAG,
+                "WsDown：主面板没拉起来（${describePanel(panel)}）→ 时钟页仍连任务一起移除，避免最近任务留空卡片"
+            )
+        }
+
+        // 90JL：断链要把时钟页收掉（落点是 PANEL，时钟页不能留在屏幕上）。
+        // 90JP：有主面板接盘时**只 finish**，绝不能删任务（删了会把刚起来的主面板一起拔掉）。
+        actions.hideClock(removeTask = !panelAlive)
         Log.i(TAG, "WsDown：已收掉内部时钟页（落点是主面板，时钟页不该继续显示）")
         // 断链回面板同样算离开桌搭：桌宠跟着收起
         syncPet(deskMode = false)
