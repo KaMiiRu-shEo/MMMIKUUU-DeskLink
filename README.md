@@ -2,15 +2,32 @@
 
 **用手机远程给电脑开机，电脑开关机时手机自动亮屏/熄屏并切换「桌搭模式」** —— 一台已 root 的 Android 手机 + 一个跑在 Windows 上的常驻小程序。
 
-| 图位  | 文件名（放到 `docs/截图/`）            | 建议内容                                 |
-| --- | ----------------------------- | ------------------------------------ |
-| 图 1 | `docs/截图/readme-01-panel.png` | 主面板：显示「电脑在线 · <电脑名>」+「开机 / 模式切换」两个按钮 |
-| 图 2 | `docs/截图/readme-02-desk.png`  | 桌搭模式：翻页时钟铺满整屏                        |
+**图 1 · 主面板** —— 左边是「连接状态：电脑在线 + 电脑名」，右边是「开机 / 桌面模式 / 桌搭模式」三个按钮。
 
-> 截好图按上表两个文件名放进 `docs/截图/`，然后把下面这两行取消注释（去掉 \`\`），GitHub 上就会显示。  
-> 参考来源：`docs/验收报告/90-截图/S1-在线与PC名.png`（图 1）、`S5-切回桌搭后.png`（图 2）。
+![主面板：显示「电脑在线」与电脑名，下面是「开机 / 桌面模式 / 桌搭模式」三个按钮](docs/截图/readme-01-panel.jpg)
 
-> 注意：截图里可能有你的电脑名、Wi-Fi 名、token 二维码 —— 公开仓库前请先打码（任务 92 会复核）。
+**图 2 · 桌搭模式** —— 翻页时钟铺满整屏，左上角是绿色的「在线 · 电脑名」。
+
+![桌搭模式：翻页时钟铺满整屏，左上角是绿色在线状态](docs/截图/readme-02-desk.jpg)
+
+> 上面两张图就是仓库里的 `docs/截图/readme-01-panel.jpg` 与 `docs/截图/readme-02-desk.jpg`。
+> 它们**真身是 JPEG**（文件头 `FF D8 FF`），所以扩展名是 `.jpg`——放成 `.png` 只会得到一个打不开的文件。
+> 截图里有电脑名、Wi-Fi 名、token 二维码之类的东西 —— 公开仓库前请先打码（任务 92 会复核）。
+
+---
+
+## 先看形态：电脑端只有「文件夹版」一种，没有单文件 exe
+
+| 你拿到的                                        | 里面是什么                                                     | 怎么用                            |
+| ------------------------------------------- | --------------------------------------------------------- | ------------------------------ |
+| `DeskLinkAgent-onedir.zip`（**推荐发给别人**）     | 压缩包里是一个 `DeskLinkAgent\` 文件夹：`DeskLinkAgent.exe` + `_internal\` + 配置模板 + 使用说明 | 解压 → 进文件夹 → 双击 `DeskLinkAgent.exe` |
+| `dist\DeskLinkAgent\`（本机已构建好的文件夹）           | 同上，额外带你本机那份 `config.json`（含真 token，别外传）                  | 直接双击里面的 `DeskLinkAgent.exe`       |
+
+- **不要找「单文件 exe」**：从 v0.12 起电脑端就是**文件夹版（onedir）**，`DeskLinkAgent-单文件.exe`、
+  以及平铺在 `dist\` 根目录的 `DeskLinkAgent.exe` 都**已废弃并从发布物中移除**，看到它们请当旧版本处理。
+- 为什么废弃：单文件版每次启动要把运行时解包进 `%TEMP%`，临时目录不可写时直接报
+  `Could not create temporary directory!`；文件夹版把运行时摊在 exe 旁边，没有解包这一步，也不需要管理员。
+- **exe 必须和 `_internal\` 待在一起**：只拷一个 exe 出去跑不起来。
 
 ---
 
@@ -31,7 +48,7 @@
 | **手机已 root**         | Magisk / KernelSU 均可，`adb shell su -c id` 要返回 `uid=0(root)` | 冻结、亮屏、ping 全部失效，App 只能看不能做 |
 | Android 12+（API 31+） | 悬浮窗按 Android 12 的新限制实现；`minSdk 26`，但只在 12+ 上验过              | 老系统上悬浮窗行为不保证               |
 | 手机**无锁屏密码**          | 设计上要求无密码（本软件不处理解锁）                                          | 亮屏后停在锁屏页，桌搭应用看不到           |
-| Windows 10 / 11      | 电脑端是 Python 冻结成的 exe                                        | —                          |
+| Windows 10 / 11      | 电脑端是 Python 冻结成的**文件夹版**（`DeskLinkAgent.exe` + `_internal\`），不是单文件 exe | —                          |
 | 电脑已配置 WOL            | BIOS 开 Wake-on-LAN、关 ErP；网卡开「Wake on Magic Packet」；**有线**接入 | 「开机」按钮发得出包，但电脑不醒           |
 | 手机与电脑**同一局域网**       | 同一个路由器/AP，能互相 ping 通                                        | 面板显示「离线」，唤醒包到不了电脑          |
 
@@ -343,7 +360,7 @@ dist/        构建产物（APK / exe / zip）。不入 Git，由上面的命令
 4. **必须 root。** `pm suspend` 冻结、`input keyevent` 亮灭屏、ICMP ping 全走 `su`。没 root 就是「能连上、什么也做不了」。
 5. **端口是固定的 8765 / 8766。** 撞上别的程序就改 `config.json` 的 `port`（手机侧 WS 端口同步改）；控制台端口写死在代码里。
 6. **入口是隐形的。** 面板入口是一条 20dp 宽、整屏高、完全透明的左边缘热区，不是看得见的小条；主面板自身在前台时它还会主动隐藏。找不到入口就用通知栏那条常驻通知。
-7. **单文件版 exe 有解包前提。** 单文件每次启动会把运行时解到 `%TEMP%`，临时目录不可写时报 `Could not create temporary directory!`；文件夹版（onedir）没有这个问题。日常用文件夹版。
+7. **单文件版 exe 已废弃，只发文件夹版。** 单文件版每次启动会把运行时解到 `%TEMP%`，临时目录不可写时报 `Could not create temporary directory!`；文件夹版（onedir）没有这个问题，也不需要管理员。电脑端请用 `dist\DeskLinkAgent\` 文件夹或 `DeskLinkAgent-onedir.zip`，**不要找单文件 exe**。
 
 ---
 
@@ -396,23 +413,22 @@ powershell -ExecutionPolicy Bypass -File scripts\build-exe.ps1
 
 产出 `dist\DeskLinkAgent\`（exe + `_internal\`，共 104 个文件，exe **4,366,401 字节**）、免安装包 `dist\DeskLinkAgent-onedir.zip`。注意：**exe 必须和 `_internal\` 待在一起**，只拷 exe 跑不起来。
 
-单文件版（一个 exe 走天下，启动时解包到 `%TEMP%`）：
-
-```powershell
-.venv\Scripts\python.exe -m PyInstaller pc_agent\desklink-onefile.spec --noconfirm
-```
-
-PyInstaller 直接产出 `dist\DeskLinkAgent.exe`（本机 **19,279,701 字节**）。交付目录里把它改名成 `DeskLinkAgent-单文件.exe`（**只是改个名**，免得和 `DeskLinkAgent\` 文件夹同名看混）：单文件版要单独放在一个空文件夹里双击，它会在旁边生成自己的 `config.json` 与 `logs\`。
+上面这条命令**只产文件夹版**，不会再有单文件 exe：脚本只调 `pc_agent\desklink.spec`（里面是
+`EXE(exclude_binaries=True)` + `COLLECT`），打完先核对「exe + `_internal\` 都在」，结尾再检查一遍
+`dist\` 根目录有没有残留的单文件 exe。（`pc_agent\desklink-onefile.spec` 是 v0.12 之前的历史文件，
+留在仓库里只为留痕，**不要再拿它打包**。）
 
 > PyInstaller 只是**打包工具**，不是运行时依赖：装它用 `pip install -r pc_agent\requirements-build.txt`，产物运行不需要 Python。
 
 ### 打包产物
 
-| 产物                                                 | 怎么来                           | 进 Git 吗                               |
-| -------------------------------------------------- | ----------------------------- | ------------------------------------- |
-| `dist\MMMIKUUU-0.14.0-debug.apk`                   | `assembleDebug` 后复制改名         | ❌ 不进（`.gitignore` 排除 `dist/`、`*.apk`） |
-| `dist\DeskLinkAgent\` + `DeskLinkAgent-onedir.zip` | `scripts\build-exe.ps1`       | ❌ 不进                                  |
-| `dist\DeskLinkAgent-单文件.exe`                       | `desklink-onefile.spec` 打完后改名 | ❌ 不进                                  |
+| 产物                                                 | 怎么来                       | 进 Git 吗                               |
+| -------------------------------------------------- | ------------------------- | ------------------------------------- |
+| `dist\MMMIKUUU-0.14.0-debug.apk`                   | `assembleDebug` 后复制改名     | ❌ 不进（`.gitignore` 排除 `dist/`、`*.apk`） |
+| `dist\DeskLinkAgent\` + `DeskLinkAgent-onedir.zip` | `scripts\build-exe.ps1`   | ❌ 不进                                  |
+
+**没有「单文件 exe」这一项**——已废弃，`dist\` 里也不该出现（出现就是旧版本残留，删掉）。
+`dist\_deprecated\` 只放被下线的旧产物，永远不发布。
 
 **产物一律不入库**，发布时挂在 GitHub Release 附件里。仓库里只放源码、脚本和文档。
 

@@ -218,6 +218,26 @@ else {
     throw "还有 $($StillLocked.Count) 个文件带网络标记（例如：$sample）。请检查文件权限后重试。"
 }
 
+# ---- 5.5 产物形态守卫：不再生产、也不容忍单文件 exe ----
+# 背景：v0.12 起电脑端只发文件夹版（onedir）。单文件 exe 每次启动都要把运行时解包到 %TEMP%，
+# 临时目录不可写时报 "Could not create temporary directory!"，所以它已废弃（任务 91A）。
+# 第 1 步会把 dist\ 整个删掉，正常情况下这里不会命中；留这一步是为了「万一有人把旧 exe 拷回来」，
+# 脚本也能当场发现并清掉，绝不会把废弃产物一起发出去。
+Write-Step '确认 dist\ 根目录没有单文件 exe（已废弃的产物）'
+$StrayOnefile = Join-Path $DistDir ($AppName + '.exe')
+if (Test-Path -LiteralPath $StrayOnefile) {
+    try {
+        Remove-Item -LiteralPath $StrayOnefile -Force -ErrorAction Stop
+        Write-Warn ("发现并删除废弃的单文件产物：" + $StrayOnefile)
+    }
+    catch {
+        throw "发现废弃的单文件 exe 但删不掉：$StrayOnefile（$($_.Exception.Message)）。它可能正在运行，请先右键托盘「退出」再重试。"
+    }
+}
+else {
+    Write-Ok '没有（dist\ 里只有 DeskLinkAgent\ 文件夹版）'
+}
+
 # ---- 6. 汇总数字 ----
 $ExeItem = Get-Item -LiteralPath $ExePath
 $SizeBytes = $ExeItem.Length
