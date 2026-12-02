@@ -49,7 +49,10 @@ import com.mmmikuuu.desklink.net.PcStateProvider
 import com.mmmikuuu.desklink.net.Protocol
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.SystemBarIconsEffect
 import com.mmmikuuu.desklink.ui.theme.Tokens
+import com.mmmikuuu.desklink.ui.theme.applyDeskLinkSystemBars
+import com.mmmikuuu.desklink.ui.theme.pageBottomInset
 
 /**
  * Debug 只读面板（任务书 §17.4，任务 14；任务 23 换新视觉并接入主题）。
@@ -75,6 +78,9 @@ class DebugActivity : ComponentActivity() {
         // 配置的唯一入口：只在没读过盘时补读一次，避免把设置页 500ms 防抖里的改动冲掉
         val store = SettingsStore.get(this)
 
+        // 任务 90JJ：边到边 + 系统栏透明（必须早于 setContent，否则会先闪一帧白底导航栏）
+        applyDeskLinkSystemBars(themeModeOf(store.settings.value.appearance.themeMode))
+
         setContent {
             // 首次进入补一次读盘；读完 settings 会触发重组
             LaunchedEffect(Unit) {
@@ -87,7 +93,10 @@ class DebugActivity : ComponentActivity() {
             val debugEnabled = settings.debug.enabled
 
             // 任务 23：Debug 页也跟随外观主题；深色下事件类型色从 LocalTokens 取
-            DeskLinkTheme(mode = themeModeOf(settings.appearance.themeMode)) {
+            val themeMode = themeModeOf(settings.appearance.themeMode)
+            DeskLinkTheme(mode = themeMode) {
+                // 任务 90JJ：主题变了系统栏图标跟着换明暗
+                SystemBarIconsEffect(themeMode)
                 // 总开关变化时同步总线：开启则 start，关闭则 stop + 清空
                 LaunchedEffect(debugEnabled) {
                     DebugSession.sync(debugEnabled)
@@ -374,7 +383,9 @@ class DebugActivity : ComponentActivity() {
     private fun BottomBar(canClear: Boolean, onClear: () -> Unit, onBack: () -> Unit) {
         val t = LocalTokens.current
         Surface(color = t.surface) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            // 任务 90JJ：底栏的面色一直铺到导航栏底下（Surface 从栏顶画到底），
+            // 按钮再让开导航栏 —— 这样三键模式下不会出现一条浅色缝，按钮也不会被压住
+            Column(modifier = Modifier.fillMaxWidth().pageBottomInset()) {
                 ListRowDivider()
                 Row(
                     modifier = Modifier

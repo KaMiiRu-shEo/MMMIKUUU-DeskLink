@@ -54,7 +54,10 @@ import com.mmmikuuu.desklink.data.SaveState
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.SystemBarIconsEffect
 import com.mmmikuuu.desklink.ui.theme.Tokens
+import com.mmmikuuu.desklink.ui.theme.applyDeskLinkSystemBars
+import com.mmmikuuu.desklink.ui.theme.pageBottomInset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -85,6 +88,8 @@ class AppPickerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         store = SettingsStore.get(this)
         initialMode = intent.getStringExtra(EXTRA_MODE) ?: MODE_FOREGROUND
+        // 任务 90JJ：边到边 + 系统栏透明（必须早于 setContent，否则会先闪一帧白底导航栏）
+        applyDeskLinkSystemBars(themeModeOf(store.settings.value.appearance.themeMode))
         setContent {
             LaunchedEffect(Unit) {
                 if (!store.hasLoadedFromDisk) {
@@ -93,7 +98,10 @@ class AppPickerActivity : ComponentActivity() {
             }
             val settings by store.settings.collectAsState()
             // 任务 23：本页跟随 appearance.themeMode；深色下所有组件都从 LocalTokens 取色
-            DeskLinkTheme(mode = themeModeOf(settings.appearance.themeMode)) {
+            val themeMode = themeModeOf(settings.appearance.themeMode)
+            DeskLinkTheme(mode = themeMode) {
+                // 任务 90JJ：主题变了系统栏图标跟着换明暗（栏本身保持透明）
+                SystemBarIconsEffect(themeMode)
                 PickerScreen()
             }
         }
@@ -224,7 +232,8 @@ class AppPickerActivity : ComponentActivity() {
 
         val t = LocalTokens.current
         Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // 任务 90JJ：底色铺到导航栏底下，内容列让开底部导航栏 —— 应用列表最后一项不会被压住
+            Column(modifier = Modifier.fillMaxSize().pageBottomInset()) {
                 ListTopBar(
                     // 任务 90JO：桌宠模式换标题，桌搭页签保持原文案
                     title = stringResource(

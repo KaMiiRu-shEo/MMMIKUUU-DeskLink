@@ -47,7 +47,10 @@ import com.mmmikuuu.desklink.data.RingLog
 import com.mmmikuuu.desklink.data.SettingsStore
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.SystemBarIconsEffect
 import com.mmmikuuu.desklink.ui.theme.Tokens
+import com.mmmikuuu.desklink.ui.theme.applyDeskLinkSystemBars
+import com.mmmikuuu.desklink.ui.theme.pageBottomInset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -93,6 +96,8 @@ class LogActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = SettingsStore.get(this)
+        // 任务 90JJ：边到边 + 系统栏透明（必须早于 setContent，否则会先闪一帧白底导航栏）
+        applyDeskLinkSystemBars(themeModeOf(store.settings.value.appearance.themeMode))
         setContent {
             // 日志页只读内存，但主题要跟随已保存的外观配置（任务 23）
             LaunchedEffect(Unit) {
@@ -101,7 +106,10 @@ class LogActivity : ComponentActivity() {
                 }
             }
             val settings by store.settings.collectAsState()
-            DeskLinkTheme(mode = themeModeOf(settings.appearance.themeMode)) {
+            val themeMode = themeModeOf(settings.appearance.themeMode)
+            DeskLinkTheme(mode = themeMode) {
+                // 任务 90JJ：主题切了，系统栏图标跟着换明暗（栏本身保持透明）
+                SystemBarIconsEffect(themeMode)
                 LogScreen()
             }
         }
@@ -129,7 +137,9 @@ class LogActivity : ComponentActivity() {
 
         val t = LocalTokens.current
         Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // 任务 90JJ：底色铺到导航栏底下（Surface 满屏），内容列让开底部导航栏；
+            // 列表因此整块落在安全区里，最后一条日志不会被三键导航栏盖住
+            Column(modifier = Modifier.fillMaxSize().pageBottomInset()) {
                 ListTopBar(
                     title = stringResource(R.string.log_title),
                     onBack = { finish() }

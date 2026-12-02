@@ -23,12 +23,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -101,8 +103,11 @@ import com.mmmikuuu.desklink.ui.qr.QrScanDialog
 import com.mmmikuuu.desklink.ui.icons.BackIcon
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
+import com.mmmikuuu.desklink.ui.theme.SystemBarIconsEffect
 import com.mmmikuuu.desklink.ui.theme.TitleTextStyle
 import com.mmmikuuu.desklink.ui.theme.Tokens
+import com.mmmikuuu.desklink.ui.theme.applyDeskLinkSystemBars
+import com.mmmikuuu.desklink.ui.theme.pageBottomInset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -147,6 +152,11 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SettingsStore.get(this)
+        // 任务 90JJ：进页面第一件事 —— 开边到边 + 两根系统栏设成透明 + 图标明暗按主题定。
+        // 必须早于 setContent：晚一步就会先闪一帧系统默认的白底导航栏。
+        // 这里读到的主题可能是盘上的旧值（还没 load 完），不要紧：Compose 里的
+        // SystemBarIconsEffect 会在配置到位后把图标明暗纠回正确值。
+        applyDeskLinkSystemBars(themeModeOf(store.settings.value.appearance.themeMode))
         setContent {
             // 任务 23：整页跟随 appearance.themeMode；主题切换只重排这一层，SettingsForm 不丢
             SettingsScreen()
@@ -191,10 +201,16 @@ class SettingsActivity : ComponentActivity() {
 
         // 表单里的主题值优先：它一改就立刻重排，不必等 500ms 防抖落盘
         val themedSettings = form?.settings ?: stored
-        DeskLinkTheme(mode = themeModeOf(themedSettings.appearance.themeMode)) {
+        val themeMode = themeModeOf(themedSettings.appearance.themeMode)
+        DeskLinkTheme(mode = themeMode) {
+            // 任务 90JJ：主题运行中切换（含「系统导航方式」页里来回切深浅）时，
+            // 系统栏图标要立刻跟着换明暗，否则浅色主题下白图标压白底等于消失。
+            SystemBarIconsEffect(themeMode)
             val t = LocalTokens.current
             Surface(modifier = Modifier.fillMaxSize(), color = t.page) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                // 底色 Surface 铺满整屏（含状态栏 / 导航栏底下），内容列只让开底部导航栏；
+                // 顶部由 ListTopBar 自己让（它的面色要一直铺到状态栏下面，才不会有断层）
+                Column(modifier = Modifier.fillMaxSize().pageBottomInset()) {
                     ListTopBar(
                         title = stringResource(R.string.settings_title),
                         onBack = { finish() }
@@ -1864,7 +1880,14 @@ internal val ListCaptionStyle = TextStyle(
 internal fun ListTopBar(title: String, onBack: () -> Unit) {
     val t = LocalTokens.current
     Surface(color = t.surface) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // 任务 90JJ：Surface 从屏幕最顶上开始画，所以顶栏的面色会一直铺到状态栏底下；
+                // 这里再让开状态栏与刘海的内缝。两个内缝在同一条链上，重叠部分只算一次。
+                .statusBarsPadding()
+                .displayCutoutPadding()
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

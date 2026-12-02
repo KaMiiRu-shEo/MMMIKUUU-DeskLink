@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -12,9 +11,7 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -29,12 +26,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -82,7 +76,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
 import com.mmmikuuu.desklink.BuildConfig
 import com.mmmikuuu.desklink.R
 import com.mmmikuuu.desklink.core.LaunchMethod
@@ -120,9 +113,11 @@ import com.mmmikuuu.desklink.ui.panel.shouldShowLastOnlineLine
 import com.mmmikuuu.desklink.ui.panel.uiModeText
 import com.mmmikuuu.desklink.ui.theme.DeskLinkTheme
 import com.mmmikuuu.desklink.ui.theme.LocalTokens
-import com.mmmikuuu.desklink.ui.theme.ThemeMode
+import com.mmmikuuu.desklink.ui.theme.SystemBarIconsEffect
 import com.mmmikuuu.desklink.ui.theme.TitleFont
 import com.mmmikuuu.desklink.ui.theme.Tokens
+import com.mmmikuuu.desklink.ui.theme.applyDeskLinkSystemBars
+import com.mmmikuuu.desklink.ui.theme.pageContentInsets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -209,20 +204,13 @@ class MainActivity : ComponentActivity() {
         // 用弱引用：绝不会因为这张登记表把 Activity 泄漏到进程结束。
         aliveInstance = WeakReference(this)
 
-        // 任务 25A：全面屏适配的第一步 —— 必须在 setContent 之前调用。
-        // 它做两件事：① 让窗口内容画到状态栏 / 导航条 / 刘海底下（底色才能真正铺满整屏）；
-        // ② 系统栏本身变成透明（否则会是一条灰条，样片里没有这条灰条）。
-        // 内容自己再用 statusBarsPadding / navigationBarsPadding / displayCutoutPadding 把
-        // 文字与按钮推进安全区 —— 关掉系统默认适配、再手工加内缝，顺序不能反。
-        //
-        // 系统栏图标的明暗按 **App 主题** 决定（默认深色），不按系统深色开关：
-        // 手机上开的是浅色模式时，自动判定会给黑图标，压在近黑的底色上等于看不见。
-        val shellDark = isDarkShell(
+        // 任务 90JJ：系统栏统一入口（原来这里是本文件私有的一份，和四个列表页各写一套）。
+        // 做的事与 25A 完全一样：内容画到状态栏 / 导航条 / 刘海底下，两根系统栏透明，
+        // 图标明暗按 **App 主题** 定（不按系统深色开关 —— 系统浅色 + App 深色时，
+        // 自动判定会给黑图标，压在近黑底上等于看不见）。
+        // 内容自己再用 pageContentInsets 那套内缝把文字推进安全区，顺序不能反。
+        applyDeskLinkSystemBars(
             themeModeOf(SettingsStore.get(applicationContext).settings.value.appearance.themeMode)
-        )
-        enableEdgeToEdge(
-            statusBarStyle = systemBarStyle(shellDark),
-            navigationBarStyle = systemBarStyle(shellDark)
         )
 
         // 任务 90JL8「退出动画按进入倒放」的关键一步（2026-11-29 真机修正）：
@@ -260,9 +248,9 @@ class MainActivity : ComponentActivity() {
             DeskLinkTheme(mode = themeMode) {
                 // 主题可能在运行中切换（设置页改「主题」、系统深色开关）：系统栏图标要跟着走，
                 // 否则浅色主题下白图标压在白底上同样看不见。初始值已经在 onCreate 里设过一次。
-                LaunchedEffect(themeMode) {
-                    applySystemBarIcons(isDarkShell(themeMode))
-                }
+                // 任务 90JJ：这段原来调本文件私有的 applySystemBarIcons + isDarkShell，
+                // 现在统一走 ui/theme/SystemBars.kt —— 六个页面同一份口径。
+                SystemBarIconsEffect(themeMode)
                 MainPanelScreen(
                     appearance = appearance,
                     lastOnlineAt = settings.lastOnlineAt
@@ -414,37 +402,6 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * App 主题是不是深色（任务 25A：系统栏图标明暗的唯一判据）。
-     *
-     * 口径与 ui/theme/Design.kt 的 DeskLinkTheme 一致：SYSTEM 交给系统的深色开关，
-     * LIGHT / DARK 是写死的模式。这里不读令牌、不读 MaterialTheme —— 它要在 setContent 之前
-     * 就能算出答案，那时还没有 Compose 上下文。
-     */
-    private fun isDarkShell(mode: ThemeMode): Boolean = when (mode) {
-        ThemeMode.SYSTEM -> (resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-    }
-
-    /**
-     * 系统栏样式：透明栏 + 与底色相配的图标明暗。
-     *
-     * 深色底 → [SystemBarStyle.dark]（亮图标）；浅色底 → [SystemBarStyle.light]（深图标）。
-     * 两个系统栏用同一口径：本页面铺满整屏，状态栏与导航条底下都是页面底色。
-     */
-    private fun systemBarStyle(dark: Boolean): SystemBarStyle =
-        if (dark) {
-            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        } else {
-            SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            )
-        }
-
-    /**
      * 「从时钟页返回主面板」这一条路的转场（任务 90JL8）。
      *
      * 口径：**主面板不动、时钟页倒放**。34+ 用新 API，26–33 退回 `overridePendingTransition`
@@ -470,18 +427,6 @@ class MainActivity : ComponentActivity() {
             "从时钟页返回主面板：主面板淡入 180ms + 时钟页倒放 180ms" +
                 "（reduceMotion=$reduceMotion，资源 enter=$enter exit=$exit）"
         )
-    }
-
-    /**
-     * 只改系统栏图标的明暗，不动边到边设置（边到边在 onCreate 里设过一次就不再变）。
-     *
-     * 主题切到浅色时必须把图标换深色，否则白图标会消失在白底上 —— 这是「全面屏适配」的另一半：
-     * 内容让开了内缝，系统栏自己也得看得清。
-     */
-    private fun applySystemBarIcons(dark: Boolean) {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
     }
 
     /**
@@ -745,12 +690,12 @@ class MainActivity : ComponentActivity() {
             // 三个都要加：① 竖屏的刘海与状态栏同在顶部（Compose 会扣掉重叠部分，不会叠成两份）；
             // ② 导航条 / 手势条在底部；③ 横屏时刘海在左（或右）边 ——
             //    只有 displayCutoutPadding 能让开左右侧的黑边，statusBarsPadding 管不到。
+            // 任务 90JJ：这三条内缝收进 ui/theme/SystemBars.kt 的 pageContentInsets()，
+            // 顺序与取值一字未变（仍是 状态栏 → 导航栏 → 刘海），所以主面板观感零变化。
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .displayCutoutPadding()
+                    .pageContentInsets()
             ) {
                 val landscape = mainPanelOrientation(maxWidth.value, maxHeight.value) ==
                     MainPanelOrientation.LANDSCAPE
