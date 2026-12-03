@@ -1,3 +1,6 @@
+> **提示**：本项目的完成度仅为**基本可用**，且可能不会继续维护。如果你有类似的需求，建议改用完成度更高、更优质的作品：
+> [github.com/ersinkoc/phonebox](https://github.com/ersinkoc/phonebox) —— 本项目绝大多数功能都已在其中实现，而且**不需要 root**。
+
 # MMMIKUUU（DeskLink）
 
 **用手机远程给电脑开机，电脑开关机时手机自动亮屏/熄屏并切换「桌搭模式」** —— 一台已 root 的 Android 手机 + 一个跑在 Windows 上的常驻小程序。
