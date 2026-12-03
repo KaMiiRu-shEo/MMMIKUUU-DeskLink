@@ -18,10 +18,14 @@ $root = Split-Path -Parent $PSScriptRoot
 
 # ---------------------------------------------------------------- E2 Android SDK
 Head "E2 Android SDK（platforms;android-34 + build-tools;34.0.0 + platform-tools）"
-$sdk = '<ANDROID_SDK>\Sdk'
+# SDK 根目录优先读环境变量：本机路径属于个人信息，不写死在公开仓库里。
+# 没设环境变量时用占位符，脚本会提示“目录不存在”，按 docs/SETUP.md 设好即可。
+$sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT }
+       elseif ($env:ANDROID_HOME) { $env:ANDROID_HOME }
+       else { '<ANDROID_SDK>' }
 if (-not (Test-Path $sdk)) {
     Bad "Android SDK 目录不存在：$sdk"
-    Info '安装方法见 docs/SETUP.md：cmdline-tools 解压到 <ANDROID_SDK>\Sdk\cmdline-tools\latest，再跑 sdkmanager'
+    Info '安装方法见 docs/SETUP.md：先把 SDK 解压到任意目录（示例：<ANDROID_SDK>\cmdline-tools\latest），再把 ANDROID_SDK_ROOT 环境变量指向它，最后跑 sdkmanager'
 } else {
     Info "SDK 根目录：$sdk"
     if (Test-Path (Join-Path $sdk 'platforms\android-34\android.jar')) { Ok 'platforms;android-34 已安装（android.jar 存在）' }
@@ -42,11 +46,12 @@ $adb = $null
 $sdkAdb = $null
 if (Test-Path $sdk) { $sdkAdb = Join-Path $sdk 'platform-tools\adb.exe' }
 $pathAdb = (Get-Command adb -ErrorAction SilentlyContinue).Source
-foreach ($p in @($sdkAdb, '<PLATFORM_TOOLS>\adb.exe', $pathAdb)) {
+# 只认 SDK 自带的 adb 与 PATH 里的 adb；不再写死某个盘符下的解压目录
+foreach ($p in @($sdkAdb, $pathAdb)) {
     if ($p -and (Test-Path $p)) { $adb = $p; break }
 }
 if (-not $adb) {
-    Bad 'adb.exe 找不到（SDK、<PLATFORM_TOOLS>、PATH 都没有）'
+    Bad 'adb.exe 找不到（SDK 的 platform-tools、PATH 都没有；可把 adb 所在目录加进 PATH）'
 } else {
     Info "adb：$adb"
     # 解析 adb devices：序列号 + 状态列。无线设备的序列号形如 IPv4:端口，同样算 device。
@@ -113,17 +118,20 @@ if (-not $adb) {
 }
 
 # ---------------------------------------------------------------- E3 JDK 17
-Head "E3 JDK 17（<JDK_HOME>\17）"
-$jdk = '<JDK_HOME>\17'
+Head "E3 JDK 17"
+# JDK 路径同样只从环境变量读，避免把本机安装目录写进公开仓库
+$jdk = if ($env:JDK17_HOME) { $env:JDK17_HOME }
+       elseif ($env:JAVA_HOME) { $env:JAVA_HOME }
+       else { '<JDK_HOME>' }
 if (Test-Path (Join-Path $jdk 'bin\java.exe')) {
     Ok "JDK 17 已存在：$jdk"
-    Info '构建时由 android\gradle.properties 的 org.gradle.java.home 指定，本脚本不改系统 JAVA_HOME'
+    Info '构建时由用户级 %USERPROFILE%\.gradle\gradle.properties 的 org.gradle.java.home 指定，本脚本不改系统 JAVA_HOME'
     if ($env:JAVA_HOME -and ($env:JAVA_HOME.TrimEnd('\') -ne $jdk.TrimEnd('\'))) {
         Info "提示：当前 JAVA_HOME=$env:JAVA_HOME（任务 02 会在工程内覆盖，不在这里改）"
     }
 } else {
     Bad "JDK 17 不存在：$jdk\bin\java.exe"
-    Info '放在 <JDK_HOME>\17 即可，不需要改 JAVA_HOME'
+    Info '把 JDK 17 解压到任意目录（示例：<JDK_HOME>），再把 JAVA_HOME 指向它即可'
 }
 
 # ---------------------------------------------------------------- E4 Python 3.12 + venv

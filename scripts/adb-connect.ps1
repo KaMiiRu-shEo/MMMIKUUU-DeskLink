@@ -75,8 +75,7 @@ function Find-Adb {
     $candidates = @()
     if ($env:ANDROID_SDK_ROOT) { $candidates += (Join-Path $env:ANDROID_SDK_ROOT 'platform-tools\adb.exe') }
     if ($env:ANDROID_HOME)     { $candidates += (Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe') }
-    $candidates += '<ANDROID_SDK>\Sdk\platform-tools\adb.exe'
-    $candidates += '<PLATFORM_TOOLS>\adb.exe'
+    # 不再写死某个盘符下的 adb 解压目录：本机路径属于个人信息，不进公开仓库
     $cmd = Get-Command adb -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) { $candidates += $cmd.Source }
     foreach ($p in $candidates) {
@@ -338,7 +337,7 @@ function Show-Failure {
 $adb = Find-Adb
 if (-not $adb) {
     Write-Host ""
-    Bad '找不到 adb.exe（<ANDROID_SDK>\Sdk\platform-tools、<PLATFORM_TOOLS>、PATH 都没有）'
+    Bad '找不到 adb.exe（ANDROID_SDK_ROOT / ANDROID_HOME 下的 platform-tools、PATH 都没有；可把 adb 所在目录加进 PATH）'
     Info '安装方法见 docs/SETUP.md；本脚本不会改 PATH。'
     exit 1
 }
