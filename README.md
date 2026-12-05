@@ -411,4 +411,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build-exe.ps1
 
 ## 许可
 
-源码用于个人自用与学习。第三方组件许可见各自仓库（Kotlin/Compose、aiohttp、pystray、pywin32、zxing、霞鹜文楷等），分发前请自行核对。
+本项目采用 **MIT** 许可，完整正文见 [LICENSE](LICENSE)。
+
+第三方组件的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；霞鹜文楷字体的 OFL-1.1 全文见 [LICENSES/LXGW-WenKai-OFL.txt](LICENSES/LXGW-WenKai-OFL.txt)。
+
+> **免责声明**：本项目涉及 **root 授权、冻结/解冻应用、WOL 远程开机** 等高风险操作，可能改变设备状态、导致应用不可用或造成数据丢失。本项目按「现状」提供，不提供任何明示或默示的保证；使用前请自行了解风险并做好备份，**一切后果由使用者自行承担**。作者与贡献者不对因使用、修改或分发本项目产生的任何损失负责。
