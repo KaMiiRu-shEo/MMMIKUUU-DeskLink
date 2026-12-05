@@ -403,8 +403,6 @@ powershell -ExecutionPolicy Bypass -File scripts\build-exe.ps1
 | 文档                                       | 内容                                  |
 | ---------------------------------------- | ----------------------------------- |
 | [docs/SETUP.md](docs/SETUP.md)           | 环境安装（SDK / Python / 真机 / 防火墙 / WOL） |
-| [docs/工作流程/](docs/工作流程/)                 | 逐卡任务书（含提示词与验收标准）                    |
-| [docs/验收报告/](docs/验收报告/)                 | 每张卡的验收报告与真机截图                       |
 
 ## 许可
 
