@@ -402,9 +402,6 @@ powershell -ExecutionPolicy Bypass -File scripts\build-exe.ps1
 
 | 文档                                       | 内容                                  |
 | ---------------------------------------- | ----------------------------------- |
-| [任务书.md](任务书.md)                         | 技术设计书 v1.2：字段名、状态机、协议的唯一权威来源        |
-| [PLAN.md](PLAN.md)                       | 实施计划（任务卡、契约、验收口径）                   |
-| [FEASIBILITY.md](FEASIBILITY.md)         | 可行性复核与 F-01…F-22 问题清单               |
 | [docs/SETUP.md](docs/SETUP.md)           | 环境安装（SDK / Python / 真机 / 防火墙 / WOL） |
 | [docs/工作流程/](docs/工作流程/)                 | 逐卡任务书（含提示词与验收标准）                    |
 | [docs/验收报告/](docs/验收报告/)                 | 每张卡的验收报告与真机截图                       |

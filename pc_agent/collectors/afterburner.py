@@ -1,6 +1,6 @@
 """MSI Afterburner Remote Server 采集器（T1.5 / T8.2，首版默认关闭）。
 
-启用条件（缺一不可，见 FEASIBILITY C-2 / F-18）：
+启用条件（缺一不可）：
 1. Afterburner 设置里开启 *Remote Server*，端口默认 **82**（不是 8765）；
 2. 用户名固定 ``MSIAfterburner``，密码在 Remote Server 页生成；
 3. ``http://<pc>:82/mahm`` 返回 XML，且 XML 里的条目是

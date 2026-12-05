@@ -204,8 +204,6 @@ else { Warn '没有缓存的 Gradle 发行版，首次构建要多下约 130MB' 
 Head "仓库文档"
 $md = Get-ChildItem $root -Filter '*.md' -ErrorAction SilentlyContinue
 if ($md) { $md | ForEach-Object { Info ("{0}  {1} 字节" -f $_.Name, $_.Length) } }
-$hasPlan = @($md | Where-Object { $_.Name -eq 'PLAN.md' }).Count -gt 0
-if ($hasPlan) { Ok 'PLAN.md 存在' } else { Bad 'PLAN.md 缺失' }
 
 # ---------------------------------------------------------------- 权限
 Head "当前 shell 权限"

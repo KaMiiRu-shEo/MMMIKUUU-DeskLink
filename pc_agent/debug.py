@@ -1,4 +1,4 @@
-"""电脑端 Debug 命令通道（T1.6，默认关闭，FEASIBILITY F-09）。
+"""电脑端 Debug 命令通道（T1.6，默认关闭）。
 
 ``debug.enabled=false`` 时：收到 ``debug`` 帧**完全忽略** —— 不回复、不建队列、只打 debug 日志。
 ``debug.enabled=true`` 时支持：
